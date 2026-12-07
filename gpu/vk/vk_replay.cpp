@@ -7761,37 +7761,53 @@ bool present_commit(const PendingPresent& p) {
     return shown;
 }
 
+// Under the swapchain's presentation lock (presenter_queue_mu), on either present path.
+static void present_hdr_metadata(VkSwapchainKHR sc, uint64_t generation, int peak_setting) {
+    if (!dev.hdr_metadata || !dev.hdr || !vkx::vkSetHdrMetadataEXT || !sc ||
+        sc != dev.swapchain || generation != dev.swapchain_generation) return;
+    const int peak = std::clamp(peak_setting, 400, 10000);
+    static struct {
+        VkSwapchainKHR sc;
+        uint64_t generation;
+        int peak;
+    } sent{};
+    if (sent.sc == sc && sent.generation == generation && sent.peak == peak) return;
+
+    VkHdrMetadataEXT meta{VK_STRUCTURE_TYPE_HDR_METADATA_EXT};
+    meta.maxLuminance = static_cast<float>(peak);
+    meta.minLuminance = 0.05f;
+    // The presented frames have no measured content light levels. Zero signals unknown in HDR10.
+    meta.maxContentLightLevel = meta.maxFrameAverageLightLevel = 0.0f;
+    meta.displayPrimaryRed = {0.708f, 0.292f};
+    meta.displayPrimaryGreen = {0.170f, 0.797f};
+    meta.displayPrimaryBlue = {0.131f, 0.046f};   // Rec. 2020
+    meta.whitePoint = {0.3127f, 0.3290f};          // D65
+    vkx::vkSetHdrMetadataEXT(dev.device, 1, &sc, &meta);
+    if (!sent.sc)
+        logf("vk: HDR metadata sent - maxLuminance=%.1f, minLuminance=%.2f", meta.maxLuminance, meta.minLuminance);
+    sent = {sc, generation, peak};
+}
+
 // The present of a swapchain image whose copy is submitted, as present_image ended before; qk holds dev.present_mu
 static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu)>& qk, OutputTrialSource trial, bool preview_path) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("present_out");
 #endif
+    const bool hand_off = present_copy_done && present_thread_on();
+    if (!hand_off && present_thread_on()) {   // (make the earlier present first, with the queue's lock let go)
+        qk.unlock();
+        if (!present_thread_drain()) {
+            // The copied image is still acquired. Request recreation without waiting for the presenter's queue lock.
+            uint64_t empty = 0;
+            dev.swap_resize.compare_exchange_strong(empty, (uint64_t)dev.swap_extent.width << 32 | dev.swap_extent.height,
+                                                    std::memory_order_release, std::memory_order_relaxed);
+            return false;
+        }
+        qk.lock();
+    }
     VkResult res;
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     pi.pNext = reflex_present_id(nullptr);   // (NVIDIA Reflex: the frame's present id, and its present's markers)
-    const bool hand_off = present_copy_done && present_thread_on();
-    // (longshot) HDR metadata for tone mapping (VK_EXT_hdr_metadata) - only when not handing off to presenter thread
-    // Render thread path: dev.swapchain is always current here, so no generation check needed
-    if (dev.hdr_metadata && dev.hdr && dev.swapchain && !hand_off) {
-        const LsSettings& s = settings_now();
-        VkHdrMetadataEXT hdr_meta{VK_STRUCTURE_TYPE_HDR_METADATA_EXT};
-        hdr_meta.maxLuminance = static_cast<float>(std::clamp(s.hdr_peak_brightness, 400, 10000));
-        hdr_meta.minLuminance = 0.05f;   // typical OLED black level
-        hdr_meta.maxContentLightLevel = hdr_meta.maxLuminance;   // conservative estimate
-        hdr_meta.maxFrameAverageLightLevel = static_cast<float>(std::clamp(s.hdr_paper_white, 80, 500));   // typical average
-        // Rec. 2020 color primaries (HDR10 standard)
-        hdr_meta.displayPrimaryRed.x = 0.708f, hdr_meta.displayPrimaryRed.y = 0.292f;
-        hdr_meta.displayPrimaryGreen.x = 0.170f, hdr_meta.displayPrimaryGreen.y = 0.797f;
-        hdr_meta.displayPrimaryBlue.x = 0.131f, hdr_meta.displayPrimaryBlue.y = 0.046f;
-        hdr_meta.whitePoint.x = 0.3127f, hdr_meta.whitePoint.y = 0.3290f;   // D65
-        static int told;
-        if (!told) {
-            told = true;
-            logf("vk: HDR metadata sent - maxLuminance=%.1f, minLuminance=%.2f",
-                 hdr_meta.maxLuminance, hdr_meta.minLuminance);
-        }
-        vkx::vkSetHdrMetadataEXT(dev.device, 1, &dev.swapchain, &hdr_meta);
-    }
     OutputTrialFrame frame;
     if (trial.generation) {
         const bool fifo_shown = preview_path && hand_off && !pi.pNext && dev.present_wait &&
@@ -7809,11 +7825,6 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
         qk.unlock();
         present_hand_off(index, present_copy_done, reflex_id, antilag_id, frame, gate);
         return true;   // (taken as shown: only present_commit's presents, never handed over, read it)
-    }
-    if (present_thread_on()) {   // (one handed over before, made first: the presents in order; the queue's lock let go meanwhile)
-        qk.unlock();
-        present_thread_drain();
-        qk.lock();
     }
     pi.waitSemaphoreCount = 1;
     pi.pWaitSemaphores = &dev.swap_rendered[index];
@@ -7837,13 +7848,18 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
     // (RX_VK_PRESENT_PROBE: with the probe's two timestamps around it)
     const bool probed = probe_ready(probe_family());
     probe_note(probed);
+    const int hdr_peak = dev.hdr_metadata && dev.hdr ? settings_now().hdr_peak_brightness : 0;
     // (frame generation's presents on the Present queue row's compute queue only: the present gate's queue, the replay family's
     // second, is for the presenter's game frames; a second graphics queue made frame generation's presents later, above)
     if (dev.present_queue_supported && dev.present_family != dev.queue_family) {
         qk.unlock();
         std::lock_guard pq(dev.present_queue_mu);
+        std::lock_guard pr(dev.presenter_queue_mu);
+        present_hdr_metadata(dev.swapchain, dev.swapchain_generation, hdr_peak);
         res = probed ? probe_present(dev.present_queue, pi, index, reflex_present_frame) : vkQueuePresentKHR(dev.present_queue, &pi);
     } else {
+        std::lock_guard pr(dev.presenter_queue_mu);
+        present_hdr_metadata(dev.swapchain, dev.swapchain_generation, hdr_peak);
         res = probed ? probe_present(dev.queue, pi, index, reflex_present_frame) : vkQueuePresentKHR(dev.queue, &pi);
     }
     if (res == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) res = VK_ERROR_OUT_OF_DATE_KHR;
@@ -7918,6 +7934,7 @@ struct Presenter {
     uint64_t reflex_id = 0;          // (NVIDIA Reflex's present id for it, 0 none: present_out)
     uint64_t antilag_id = 0;         // (AMD Anti-Lag 2's frame index for it, 0 none: present_out)
     uint64_t generation = 0;         // (dev.swapchain_generation of swapchain)
+    int hdr_peak = 0;                // (the HDR peak setting at hand-over)
     int64_t game_at = 0;             // (when the game's thread presented the frame, bh_now's clock, 0 not known: the pacer's)
     int64_t game_wait = 0;           // (and how long that thread then waited in its present: the pacer's)
     int64_t pace_period = 0;         // (the pacer's period for this frame, pace_cap_period at the hand-over: 0 none)
@@ -8017,6 +8034,7 @@ void presenter_loop() {
         const uint64_t reflex_id = presenter.reflex_id;
         const uint64_t antilag_id = presenter.antilag_id;
         const uint64_t generation = presenter.generation;
+        const int hdr_peak = presenter.hdr_peak;
         const int64_t game_at = presenter.game_at, game_wait = presenter.game_wait, pace_period = presenter.pace_period;
         const OutputTrialFrame trial = presenter.trial;
         const uint64_t gate_value = presenter.gate_value;
@@ -8065,34 +8083,13 @@ void presenter_loop() {
                 antilag_present();
                 antilag_present_frame = kAntiLagThisFrame;
             }
-            // (longshot) HDR metadata for tone mapping (VK_EXT_hdr_metadata) - presenter thread path
-            // Only set HDR metadata if this swapchain is still current (not retired during SDR→HDR transition)
-            if (dev.hdr_metadata && dev.hdr && sc && generation == dev.swapchain_generation) {
-                const LsSettings& s = settings_now();
-                VkHdrMetadataEXT hdr_meta{VK_STRUCTURE_TYPE_HDR_METADATA_EXT};
-                hdr_meta.maxLuminance = static_cast<float>(std::clamp(s.hdr_peak_brightness, 400, 10000));
-                hdr_meta.minLuminance = 0.05f;   // typical OLED black level
-                hdr_meta.maxContentLightLevel = hdr_meta.maxLuminance;   // conservative estimate
-                hdr_meta.maxFrameAverageLightLevel = static_cast<float>(std::clamp(s.hdr_paper_white, 80, 500));   // typical average
-                // Rec. 2020 color primaries (HDR10 standard)
-                hdr_meta.displayPrimaryRed.x = 0.708f, hdr_meta.displayPrimaryRed.y = 0.292f;
-                hdr_meta.displayPrimaryGreen.x = 0.170f, hdr_meta.displayPrimaryGreen.y = 0.797f;
-                hdr_meta.displayPrimaryBlue.x = 0.131f, hdr_meta.displayPrimaryBlue.y = 0.046f;
-                hdr_meta.whitePoint.x = 0.3127f, hdr_meta.whitePoint.y = 0.3290f;   // D65
-                static int told;
-                if (!told) {
-                    told = true;
-                    logf("vk: HDR metadata sent - maxLuminance=%.1f, minLuminance=%.2f",
-                         hdr_meta.maxLuminance, hdr_meta.minLuminance);
-                }
-                vkx::vkSetHdrMetadataEXT(dev.device, 1, &sc, &hdr_meta);
-            }
             {   // (on the queue the presents use (the replay's, or the Present queue row's), its lock held for the call only:
                 // the copy is done by now, so the call does not wait for the GPU (NVIDIA's driver on Linux would, ~4.5 ms, with
                 // the replay's submits held behind it). Lock order: the queue's, then presenter_queue_mu (the swapchain's)
                 const bool own = dev.present_queue && dev.present_queue_supported;
                 std::unique_lock q(own ? dev.present_queue_mu : dev.present_mu);
                 std::lock_guard pq(dev.presenter_queue_mu);
+                present_hdr_metadata(sc, generation, hdr_peak);
                 res = vkQueuePresentKHR(own ? dev.present_queue : dev.queue, &pi);
             }
             if (!gate_signalled) gate_signal();
@@ -8208,6 +8205,7 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
     presenter.reflex_id = reflex_id;
     presenter.antilag_id = antilag_id;
     presenter.generation = dev.swapchain_generation, presenter.ahead = present_acquire_ahead;
+    presenter.hdr_peak = dev.hdr_metadata && dev.hdr ? settings_now().hdr_peak_brightness : 0;
     presenter.trial = trial;
     presenter.copy_done_at = 0;
     presenter.gate_value = gate;   // (the present gate: present_gate_arm, presenter_loop signals it)

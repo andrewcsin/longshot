@@ -36,19 +36,23 @@ def main():
     main_cpp = (vk / "vk_main.cpp").read_text(encoding="utf-8")
 
     out = block(replay, "static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu)>& qk, OutputTrialSource trial, bool preview_path) {")
-    hand = out[: out.index("present_hand_off(")]
-    need("const bool hand_off = present_copy_done && present_thread_on();" in hand and "if (hand_off) {" in hand, "a present is handed over from frame generation")
+    hand = block(out, "if (hand_off) {")
+    need("const bool hand_off = present_copy_done && present_thread_on();" in out[:out.index(hand)],
+         "a present is handed over from frame generation")
+    call = "present_hand_off(index, present_copy_done, reflex_id, antilag_id, frame, gate);"
+    need(call in hand, "the present is handed over without its Reflex or Anti-Lag id")
+    before_call = hand[:hand.index(call)]
     # (NVIDIA Reflex: its present id goes with the present; the game's thread lets go of the present marker, the presenter
     # presents with that id and marks the present's end)
-    need("static_cast<const VkPresentIdKHR*>(pi.pNext)->pPresentIds[0]" in hand and
-         "if (reflex_id) reflex_present_handed_off();" in hand,
+    need("static_cast<const VkPresentIdKHR*>(pi.pNext)->pPresentIds[0]" in before_call and
+         "if (reflex_id) reflex_present_handed_off();" in before_call,
          "with NVIDIA Reflex the present's id is not handed over with it, or the game's thread keeps its present marker")
-    need("present_hand_off(index, present_copy_done, reflex_id, antilag_id, frame, gate);" in out, "the present is handed over without its Reflex or Anti-Lag id")
-    need("qk.unlock();" in hand, "the queue's lock is held while the game's thread hands a present over")
-    rest = out[out.index("present_hand_off("):]
-    need("qk.unlock();\n        present_thread_drain();\n        qk.lock();" in rest and
-         rest.index("present_thread_drain();") < rest.index("vkQueuePresentKHR"),
-         "a present made directly may go out before the one handed over, or waits for it with the queue's lock held")
+    need("qk.unlock();" in before_call, "the queue's lock is held while the game's thread hands a present over")
+    drain = block(out, "if (!hand_off && present_thread_on()) {")
+    need(drain.index("qk.unlock();") < drain.index("if (!present_thread_drain())") <
+         drain.index("dev.swap_resize.compare_exchange_strong(") < drain.index("return false;") < drain.index("qk.lock();") and
+         out.index(drain) < out.index("vkQueuePresentKHR"),
+         "a direct present must drain in order and request a resize on timeout before taking the queue's lock again")
 
     image = block(replay, "void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view,\n                              bool source_srgb, bool allow_scale, OutputTrialSource trial, VkFormat framegen_format) {")
     need("present_copy_done = probe.copy_fence = f.done;\n    present_out(index, qk, trial, preview_path);\n"

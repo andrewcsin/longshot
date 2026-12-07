@@ -109,9 +109,12 @@ struct Policy {   // (device_policy.h's acquire_ahead: the PC's default, acquire
     bool set(Sw) const { return by_switch; }
 };
 struct Device { int device = 1; VkSwapchainKHR swapchain = 1; uint64_t swapchain_generation = 0; Extent swap_extent;
+    bool hdr_metadata = false, hdr = false;
     struct { uint32_t vendorID = 0; } props;
     std::vector<VkSemaphore> swap_rendered{901, 902, 903, 904}; QueueLock present_mu, presenter_queue_mu, present_queue_mu;
     VkPresentModeKHR swap_mode = VK_PRESENT_MODE_IMMEDIATE_KHR; Policy policy; } dev;
+struct { int hdr_peak_brightness = 1000; } settings;
+const auto& settings_now() { return settings; }
 struct Frame { VkCommandPool pool = 11; VkCommandBuffer cmd = 12; VkFence done = 13; VkSemaphore acquired = 0, retired_acquire = 0; };
 namespace fps_stats { enum { kGpuWait, kPace }; }
 namespace gpu_wait_stats { struct Exclude { Exclude() {} }; }

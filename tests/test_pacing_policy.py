@@ -2,7 +2,8 @@
 
 The game's own limiter, its nominal rate and the frame's step are the game side's (game/game.h game_presented, which
 realtime_step calls with the cap it paces at: game/crates/game-core's video.rs, whose tests check the limiter, the rate and
-the step); here a spy checks the host hands it the cap of each row.
+the step); here a spy checks the host hands it the cap of each row, and a present reads the cap once (hos_vi_native_presented:
+its period and the game's step at the same cap).
 
 Run with python -I -B tests/test_pacing_policy.py [--cxx clang++].
 The Windows and non-Windows selection branches run against the same fake
@@ -169,7 +170,9 @@ void host_row(char** args) {
     expect(slept_ns == tick, name, "first ticker period");
     expect(hos_vi_native_interval(nullptr, 2) == 2 && present_interval == interval, name, "requested and effective VI interval");
     slept_ns = 0;
+    fps_refreshes = 0;
     schedule_show(clock_ns);
+    expect(fps_refreshes == 1, name, "the cap read once per present");
     hos_vi_native_acquire(1);
     // (a movie raises the game's limiter and ticker to 240 whatever the cap; its presents are 60 a second)
     const bool movie_raised = host_cap == 240 && movie_age_ns >= 0 && movie_age_ns < 250000000;
@@ -386,7 +389,9 @@ def source_cuts():
     selection = between(main, "    VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;",
                         "    ci.imageFormat = fmt.format;").replace("#ifdef _WIN32", "#if TEST_WINDOWS")
     return "\n".join([
-        between(host, "enum { FPS_UNCAPPED", "static int64_t next_frame_at"),
+        between(host, "enum { FPS_UNCAPPED", "static int64_t next_frame_at").replace(
+            "static void fps_refresh(void) {", "static int fps_refreshes;   // (the present's reads of the cap)\n"
+            "static void fps_refresh(void) {\n    ++fps_refreshes;"),
         block(host, "static DWORD WINAPI vsync_main("),
         between(host, "static volatile int present_interval", "/* (longshot) The frame rate cap"),
         "[[maybe_unused]] " + between(host, "static int64_t next_frame_at", "static volatile LONG64 presents;"),

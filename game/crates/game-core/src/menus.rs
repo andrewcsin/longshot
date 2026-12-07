@@ -204,24 +204,21 @@ fn button_rect(button: u64) -> Option<Rect> {
 }
 
 /// A pause menu slot's box: its frame as drawn ([`PAUSE_SLOTS`]) about its slot layout's root pane, through that
-/// pane's matrix; a slot not listed, its hit box as the game has it. `None` when it has neither.
+/// pane's matrix. `None` for a slot not listed (a mod's), or with no root pane shown: it keeps the box the mouse took
+/// before ([`button_rect`], then [`list_boxes`]).
 fn slot_rect(button: u64) -> Option<Rect> {
     let bx = layout::BUTTON_BOX.read(button).unwrap_or(0);
     let name = text_at(layout::PANE_NAME.read(button).unwrap_or(0), 64);
     let root = layout::LAYOUT_PANES.read(layout::BOX_LAYOUT.read(bx).unwrap_or(0)).unwrap_or(0);
-    let shape = PAUSE_SLOTS.iter().find(|(names, _)| names.contains(&name.as_str()));
-    match (shape, peek_f32s::<12>(root.wrapping_add(layout::BOX_MATRIX))) {
-        (Some(&(_, [x0, x1, y0, y1])), Some(m)) if m[0] > 1e-3 && m[4] > 1e-3 => {
-            let (sx, sy, tx, ty) = (m[0], m[4], m[9], m[10]);
-            Some(Rect {
-                x0: tx + sx * f32::from(x0),
-                x1: tx + sx * f32::from(x1),
-                y0: ty + sy * f32::from(y0),
-                y1: ty + sy * f32::from(y1),
-            })
-        }
-        _ => pane_rect(bx),
-    }
+    let &(_, [x0, x1, y0, y1]) = PAUSE_SLOTS.iter().find(|(names, _)| names.contains(&name.as_str()))?;
+    let m = peek_f32s::<12>(root.wrapping_add(layout::BOX_MATRIX)).filter(|m| m[0] > 1e-3 && m[4] > 1e-3)?;
+    let (sx, sy, tx, ty) = (m[0], m[4], m[9], m[10]);
+    Some(Rect {
+        x0: tx + sx * f32::from(x0),
+        x1: tx + sx * f32::from(x1),
+        y0: ty + sy * f32::from(y0),
+        y1: ty + sy * f32::from(y1),
+    })
 }
 
 /// The pause menu's slots' frames as drawn (an item or its count reaching past its frame is not the slot's: the Deku
@@ -538,7 +535,8 @@ fn pause_page(button: u64) -> Option<usize> {
 /// (the focused button's): a page it has turned away from keeps its buttons' boxes where it was last drawn, partway
 /// through its slide, and a picture wider than 16:9 shows the mouse over them (at 21:9 on Collection, the Items
 /// page's slots at the right, over Collection's own column and past it). A page's slot takes the mouse over its frame
-/// as drawn ([`slot_rect`]), and only there: the slots' gaps are no slot's.
+/// as drawn ([`slot_rect`]), and only there: the slots' gaps are no slot's. A slot the table doesn't list keeps its
+/// box as before.
 fn hit_test(screen: u64, h: &mut Hit) {
     h.n = 0;
     h.hit = 0;
@@ -554,8 +552,9 @@ fn hit_test(screen: u64, h: &mut Hit) {
             && (shown.is_none() || page.is_none_or(|p| Some(p) == shown))
             && let Some(r) = button_rect(button)
         {
-            h.rect[h.n] = if page.is_some() { slot_rect(button).unwrap_or(r) } else { r };
-            h.fixed[h.n] = page.is_some();
+            let frame = if page.is_some() { slot_rect(button) } else { None };
+            h.rect[h.n] = frame.unwrap_or(r);
+            h.fixed[h.n] = frame.is_some();
             h.button[h.n] = button;
             h.n += 1;
         }

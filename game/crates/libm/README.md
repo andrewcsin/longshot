@@ -8,7 +8,7 @@ The builder emits each selected entry hook when it lifts the SDK. The switch is 
 
 The dispatcher checks x86-64-v3 support before calling the vendored code. It accepts FPCR zero or FZ alone and preserves MXCSR. The Rust lift leaves cumulative FPSR flags unchanged, so the hook preserves the incoming FPSR for every call. It declines NaNs, FZ subnormal inputs, and FZ results smaller in magnitude than twice the smallest normal (including zero and the entire bottom normal binade). This covers the tiny-before-rounding boundary where the Arm and lift can disagree. The symbol hook also declines the cheap shortcuts for powers with exponent ±1, logs of 1 and inverse cosine at ±1.
 
-Code mods can patch main. The SDK and its internal callees are outside that patchable range. When a mod redirects a call in main, that call bypasses the original SDK export and its native hook.
+**Patched code.** A hook answers only for the game's own code (`native-hook`'s README, "Patched code runs translated"). The six wired routines and their internal callees are in the SDK module (`sdk`), and no patch the build takes writes it: a mod's ExeFS patch file applies only when its build id is main's and every write falls inside main (`game_files::patches`), and a mod's replacement `sdk` is never loaded (`game_files::modules`). So the SDK's code is always the game's own, `exefs_ranges.txt` (offsets in main) never covers it, and the hooks have no patch check. The entry hooks sit on the SDK's own exports (`edits::entry_hooks::MODULE`): a mod module's function of the same name keeps its own code. When a mod redirects a call in main, that call bypasses the original SDK export and its native hook.
 
 ## Entry selection
 

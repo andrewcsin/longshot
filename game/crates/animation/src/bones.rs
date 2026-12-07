@@ -221,7 +221,8 @@ impl Whole for Bones {
         let mut why: c_int = 0;
         s.res = BonesResult::default();
         SERVED.set((pose, copies));
-        let done = kernel()(&call, &mut s.res, &mut why);
+        // (at the float control its proof had: native_hook::fp)
+        let done = native_hook::fp::at_default(|| kernel()(&call, &mut s.res, &mut why));
         SERVED.set((0, [(0, 0, core::ptr::null()); 2]));
         if done == 0 {
             return Err(Reason::Kernel(why));

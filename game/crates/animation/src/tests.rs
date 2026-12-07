@@ -1207,3 +1207,106 @@ fn patched_or_unknown_code_runs_each_wired_piece_translated() {
         assert_eq!(stats::total(w.piece, S::Checked), 0, "{}", w.site);
     }
 }
+
+thread_local! {
+    /// The MXCSR the last planted kernel below was entered at.
+    static SEEN: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+fn seen_rows(res: *const u8, out: *mut u8, sc: *const u8, cc: *const u8) -> c_int {
+    SEEN.set(native_hook::fp::mxcsr());
+    (rotations::Kernels::REAL.rows)(res, out, sc, cc)
+}
+
+fn seen_curves(anim: u64, result: u64, cache: u64, frame: f32, plan: *mut CurvesPlan) -> c_int {
+    SEEN.set(native_hook::fp::mxcsr());
+    curves::real_kernel(anim, result, cache, frame, plan)
+}
+
+fn seen_palette(obj: u64, out: u64, scratch: *mut u8, room: usize, bytes: &mut u32) -> c_int {
+    SEEN.set(native_hook::fp::mxcsr());
+    palette::real_kernel(obj, out, scratch, room, bytes)
+}
+
+fn seen_world(call: &WorldCall, o: *mut WorldOut, why: &mut c_int) -> c_int {
+    SEEN.set(native_hook::fp::mxcsr());
+    world::real_kernel(call, o, why)
+}
+
+fn seen_bones(call: &BonesCall, res: &mut BonesResult, why: &mut c_int) -> c_int {
+    SEEN.set(native_hook::fp::mxcsr());
+    bones::real_kernel(call, res, why)
+}
+
+/// The test thread's MXCSR at a word until dropped; its own put back then (after a failed assert too).
+#[cfg(target_arch = "x86_64")]
+struct AtWord(u32);
+
+#[cfg(target_arch = "x86_64")]
+impl AtWord {
+    fn set(word: u32) -> Self {
+        let own = native_hook::fp::mxcsr();
+        // SAFETY: a valid word; the thread's own is put back on drop.
+        unsafe { native_hook::fp::set_mxcsr(word) };
+        Self(own)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Drop for AtWord {
+    fn drop(&mut self) {
+        // SAFETY: the word this thread had.
+        unsafe { native_hook::fp::set_mxcsr(self.0) };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn on_a_game_threads_float_control_each_kernel_runs_at_its_proofs_and_the_callers_comes_back() {
+    use native_hook::fp::{DEFAULT, mxcsr};
+    // a game thread under FZ since #2235: FTZ and DAZ, with a flag (precision) raised; and one at the default
+    const GAME: u32 = 0x9FC0 | 0x20;
+    let _g = test_start(Mode::On);
+    rotations::KERNELS.set(rotations::Kernels { rows: seen_rows, ..rotations::Kernels::REAL });
+    curves::KERNEL.set(seen_curves);
+    palette::KERNEL.set(seen_palette);
+    world::KERNEL.set(seen_world);
+    bones::KERNEL.set(seen_bones);
+    let fma = ffi::kernels_fma();
+    for w in &WIRED {
+        let mut got = Vec::new();
+        for word in [DEFAULT, GAME] {
+            let mut c = (w.call)();
+            c.fpcr = 1 << 24; // (FZ, as the game runs)
+            SEEN.set(0);
+            let at = AtWord::set(word);
+            let answered = run(w.site, &mut c);
+            let after = mxcsr();
+            drop(at);
+            assert_eq!(after, word, "{}: the caller's word back", w.site);
+            assert_eq!(SEEN.get(), DEFAULT | (word & 0x3f), "{}: the kernel entered at the default", w.site);
+            assert_eq!(answered, i32::from(fma || !w.fma), "{}", w.site);
+            got.push((answered, fake::read(w.out.0, w.out.1), c.x, c.vreg, c.fpsr, c.n, c.z));
+        }
+        assert!(got[0] == got[1], "{}: the same answer and bytes at {GAME:#x} as at {DEFAULT:#x}", w.site);
+    }
+    // check mode: the kernel at the default, the lifted routine at the thread's word, the two equal
+    crate::MODE.store(Mode::Check as u8, Relaxed);
+    let mut c = world_call();
+    c.fpcr = 1 << 24;
+    let want = world_kernel(1).expect("the kernel does this call under FZ");
+    let lifted_at = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+    let l = lifted_at.clone();
+    fake::add_function(WORLD_FN, move |_| {
+        l.store(mxcsr(), Relaxed);
+        fake::write(WORLD + 64, &want);
+        host_sys::call::CallResult { x0: POSE, s0: 0.0, s1: 0.0 }
+    });
+    SEEN.set(0);
+    let at = AtWord::set(GAME);
+    assert_eq!(run("animation.world", &mut c), 1);
+    let after = mxcsr();
+    drop(at);
+    assert_eq!((after, SEEN.get(), lifted_at.load(Relaxed)), (GAME, DEFAULT | 0x20, GAME));
+    assert_eq!((stats::total(Piece::World, S::Checked), stats::total(Piece::World, S::Mismatch)), (1, 0));
+}

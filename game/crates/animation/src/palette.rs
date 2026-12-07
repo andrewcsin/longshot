@@ -118,7 +118,9 @@ fn answer(c: &Ctx, scratch: &mut [u8]) -> Result<(*mut u8, usize), Reason> {
     }
     let (obj, out) = (c.x[OBJ_X], c.x[PALETTE_OUT_X]);
     let mut bytes = 0u32;
-    if kernel()(obj, out, scratch.as_mut_ptr(), scratch.len(), &mut bytes) == 0 {
+    let (at, room) = (scratch.as_mut_ptr(), scratch.len());
+    // (at the float control its proof had: native_hook::fp)
+    if native_hook::fp::at_default(|| kernel()(obj, out, at, room, &mut bytes)) == 0 {
         return Err(Reason::Kernel(0));
     }
     let n = bytes as usize;

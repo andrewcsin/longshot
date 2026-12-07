@@ -266,7 +266,9 @@ impl Whole for RotRows {
             let cc = host(ca, COEF_BYTES as u64).ok_or(Reason::Range)?;
             (sc.cast_const(), cc.cast_const())
         };
-        if (kernels().rows)(r.as_ptr(), s.rows.as_mut_ptr(), sc, cc) == 0 {
+        // (at the float control its proof had: native_hook::fp)
+        let rows = kernels().rows;
+        if native_hook::fp::at_default(|| rows(r.as_ptr(), s.rows.as_mut_ptr(), sc, cc)) == 0 {
             return Err(Reason::Kernel(0));
         }
         s.at = out;

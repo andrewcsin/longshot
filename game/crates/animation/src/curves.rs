@@ -89,7 +89,9 @@ impl Whole for Curves {
     fn answer(c: &Ctx, s: &mut Staged) -> Result<(), Reason> {
         let (anim, result, cache) = (c.x[ANIM_X], c.x[CURVES_RESULT_X], c.x[CACHE_X]);
         let frame = f32::from_bits(c.vreg[FRAME_V][0] as u32);
-        if kernel()(anim, result, cache, frame, &raw mut *s.plan) == 0 {
+        let plan = &raw mut *s.plan;
+        // (at the float control its proof had: native_hook::fp)
+        if native_hook::fp::at_default(|| kernel()(anim, result, cache, frame, plan)) == 0 {
             return Err(Reason::Kernel(0));
         }
         (s.result, s.cache) = (result, cache);

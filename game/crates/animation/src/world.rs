@@ -82,7 +82,9 @@ impl Whole for World {
             store: crate::store,
         };
         let mut why: c_int = 0;
-        if kernel()(&call, &raw mut **s, &mut why) == 0 {
+        let o = &raw mut **s;
+        // (at the float control its proof had: native_hook::fp)
+        if native_hook::fp::at_default(|| kernel()(&call, o, &mut why)) == 0 {
             return Err(Reason::Kernel(why));
         }
         Ok(())

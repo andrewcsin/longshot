@@ -2533,7 +2533,7 @@ shape = "event"
 thread = "worker"
 args = ["x0:ptr:module"]
 signature_offset = 0x14
-signature = "b4000001/ff00001f b9400828 6b02011f 54000001/ff00001f f9400008 b4000008/ff00001f"   # (cbz x1, *; ldr w8, [x1, #8]; cmp w8, w2; b.ne *; ldr x8, [x0]; cbz x8, *)
+signature = "b4000001/ff00001f b9400008/ffc0001f 6b02011f 54000001/ff00001f f9400008 b4000008/ff00001f"   # (cbz x1, *; ldr w8, [*]; cmp w8, w2; b.ne *; ldr x8, [x0]; cbz x8, *)
 builds.e0f3ccfa = { fn = "f_833316a0" }
 
 # ---- the mod API's sites that hand registers to the game side (game/crates/game-core: texts, rays, items, actors), placed

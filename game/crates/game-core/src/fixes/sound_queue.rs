@@ -23,15 +23,23 @@
 //!
 //! `HOS_SOUND_QUEUE_LOCK=0` turns it off (a kill switch, read once): the adder runs with no lock, as the game shipped.
 
-use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use crate::layout::fixes::sound_queue as layout;
 
-static ADDS: AtomicU64 = AtomicU64::new(0);
-static WAITS: AtomicU64 = AtomicU64::new(0);
-/// The longest of the counted waits, in microseconds.
-static LONGEST_US: AtomicU64 = AtomicU64::new(0);
+/// The locked adds so far: the log line gives one snapshot of all three.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stats {
+    adds: u64,
+    /// The adds whose lock found the mutex owned by another thread.
+    waits: u64,
+    /// The longest of those waits, in microseconds.
+    longest_us: u64,
+}
+
+static STATS: Mutex<Stats> = Mutex::new(Stats { adds: 0, waits: 0, longest_us: 0 });
 /// `HOS_SOUND_QUEUE_LOCK` as read: -1 not yet, 0 off, 1 on.
 static MODE: AtomicI32 = AtomicI32::new(-1);
 
@@ -76,20 +84,27 @@ fn add_with(module: u64, on: bool, lock: impl FnOnce(u64) -> bool, unlock: impl 
     let wait = start.elapsed();
     body();
     unlock(mutex);
-    // (counted and logged after the unlock: nothing of it inside the queue's critical section)
-    let adds = ADDS.fetch_add(1, Ordering::Relaxed) + 1;
-    if waited {
-        let us = u64::try_from(wait.as_micros()).unwrap_or(u64::MAX);
-        let longest = LONGEST_US.fetch_max(us, Ordering::Relaxed).max(us);
-        let waits = WAITS.fetch_add(1, Ordering::Relaxed) + 1;
-        if is_power_of_ten(waits) {
-            host_sys::log::info(&format!(
-                "sound queue: the stop queue's adder found its lock owned by another thread {waits} times in {adds} \
-                 adds, the longest wait {longest} us (the queue's update or another user running then): it waited, \
-                 where the game's own adder ran on (#3455)"
-            ));
-        }
+    // (counted and logged after the unlock: nothing of it inside the queue's critical section; the line is formatted
+    // and written from a snapshot, after the counters' own lock is given back)
+    let waited = waited.then(|| u64::try_from(wait.as_micros()).unwrap_or(u64::MAX));
+    if let Some(Stats { adds, waits, longest_us }) = count(waited) {
+        host_sys::log::info(&format!(
+            "sound queue: the stop queue's adder found its lock owned by another thread {waits} times in {adds} adds, \
+             the longest wait {longest_us} us (the queue's update or another user running then): it waited, where the \
+             game's own adder ran on (#3455)"
+        ));
     }
+}
+
+/// Counts a locked add (`waited`: its wait in microseconds when another thread owned the mutex), all three counters
+/// under one lock; the snapshot to log when this add's wait is the 1st, 10th, 100th ... counted.
+fn count(waited: Option<u64>) -> Option<Stats> {
+    let mut s = STATS.lock().unwrap_or_else(PoisonError::into_inner);
+    s.adds += 1;
+    let us = waited?;
+    s.waits += 1;
+    s.longest_us = s.longest_us.max(us);
+    is_power_of_ten(s.waits).then_some(*s)
 }
 
 /// Whether `n` is 1, 10, 100 ...
@@ -131,21 +146,39 @@ mod tests {
         assert_eq!(run(MODULE, true, false), [format!("lock {mutex}"), "body".to_owned(), format!("unlock {mutex}")]);
     }
 
+    fn stats() -> Stats {
+        *STATS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     #[test]
     fn an_adder_that_waited_for_the_lock_is_counted_after_the_unlock() {
-        let before = WAITS.load(Ordering::Relaxed);
+        let before = stats().waits;
         let counted_inside = RefCell::new(None);
         add_with(
             MODULE,
             true,
             |_| true,
             |_| {
-                counted_inside.replace(Some(WAITS.load(Ordering::Relaxed) - before));
+                counted_inside.replace(Some(stats().waits - before));
             },
             || {},
         );
         assert_eq!(counted_inside.into_inner(), Some(0), "nothing is counted or logged before the unlock");
-        assert!(WAITS.load(Ordering::Relaxed) > before, "a wait for the lock is counted");
+        assert!(stats().waits > before, "a wait for the lock is counted");
+    }
+
+    #[test]
+    fn a_logged_snapshot_is_taken_under_one_lock() {
+        // (the counters are shared with the other tests, which may count meanwhile: each snapshot is checked alone)
+        let before = stats();
+        assert_eq!(count(None), None, "an add that did not wait logs nothing");
+        let logged: Vec<Stats> = [5, 700, 30].into_iter().filter_map(|us| count(Some(us))).collect();
+        let after = stats();
+        assert!(after.adds >= before.adds + 4 && after.waits >= before.waits + 3, "{before:?} then {after:?}");
+        assert!(after.longest_us >= 700, "the longest wait is kept: {after:?}");
+        for s in logged {
+            assert!(is_power_of_ten(s.waits) && s.waits <= s.adds, "a snapshot whose counts belong together: {s:?}");
+        }
     }
 
     #[test]
@@ -162,7 +195,26 @@ mod tests {
 
     #[test]
     fn the_switch_off_runs_the_adder_with_no_lock_as_shipped() {
-        assert_eq!(run(MODULE, false, false), ["body"], "HOS_SOUND_QUEUE_LOCK=0: no lock around the adder");
+        // (add_locked itself, its switch read afresh from the fake host's switches; no other test reads the switch)
+        fake::reset();
+        fake::set_switch("HOS_SOUND_QUEUE_LOCK", "0");
+        MODE.store(-1, Ordering::Release);
+        let calls = RefCell::new(Vec::new());
+        add_locked(
+            MODULE,
+            |m| {
+                calls.borrow_mut().push(format!("lock {m:#x}"));
+                false
+            },
+            |m| calls.borrow_mut().push(format!("unlock {m:#x}")),
+            || calls.borrow_mut().push("body".to_owned()),
+        );
+        MODE.store(-1, Ordering::Release);
+        assert_eq!(calls.into_inner(), ["body"], "HOS_SOUND_QUEUE_LOCK=0: no lock around the adder");
+        assert!(
+            fake::log_lines().iter().any(|(_, l)| l.contains("HOS_SOUND_QUEUE_LOCK=0")),
+            "the log says the adder runs with no lock"
+        );
     }
 
     #[test]

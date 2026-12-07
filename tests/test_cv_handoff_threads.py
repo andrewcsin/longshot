@@ -50,10 +50,10 @@ With HOS_NO_HANDOFF=1 there are no reservations, and B gets the mutex first in a
   when there is one; four threads timed-acquire 2,000 counts released one at a time, all taken, none left.
 - The host's lock of a guest mutex (hos_guest_mutex_lock and hos_guest_mutex_unlock, the sound stop queue's fix,
   game_core::fixes::sound_queue): free, it takes the mutex and says it did not wait; while another thread holds the
-  mutex through the game's LockMutex, the host's lock waits until UnlockMutex, then says it waited; it is recursive for
-  its own thread (a second lock counts 2, one unlock leaves it held); and while the host's lock holds it, the game's
-  LockMutex waits for the host's unlock. Broken variants: a host lock that does not wait for the owner, and one that
-  says it did not wait.
+  mutex through the game's LockMutex, the host's lock sleeps on it until UnlockMutex, then says it waited; it is
+  recursive for its own thread (a second lock counts 2, one unlock leaves it held); and while the host's lock holds it,
+  the game's LockMutex sleeps on it until the host's unlock (each unlock made once the other thread is asleep). Broken
+  variants: a host lock that does not wait for the owner, and one that says it did not wait.
 - bury_locked (its own fixture, the real struct and code over a fake clock): an object dead 30 s with a condition
   variable waiter still in is not made a spare (its lock and condition variable made again under the waiter); it is
   looked at again, and made a spare once the waiter is out.
@@ -115,7 +115,7 @@ FUNCS = ["static int handoff_on(void) {", "static int cv_signal_always(void) {",
          "static int cv_leave(Obj *cv, Obj *m, uint64_t gen, unsigned life) {", "static void cv_reserve(Obj *cv) {",
          "static int wait_until(Obj *o, int64_t deadline) {",
          "static int mutex_take(Obj *m, HosThread *self) {", "static int mutex_take_owed(Obj *m, HosThread *self) {",
-         "static void mutex_give(Obj *m) {", "static void mutex_lock(Obj *m, uint64_t guest, Ctx *c) {",
+         "static void mutex_give(Obj *m) {", "static void mutex_lock(Obj *m, uint64_t guest, uint64_t lr) {",
          "static void mutex_lock_owed(Obj *m, uint64_t guest, int owed) {", "static int mutex_unlock(Obj *m) {",
          "static int mutex_release_all(Obj *m) {", "static void sema_release(Obj *s, int n) {",
          "static int sema_acquire_for(Obj *s, int64_t ns) {"]
@@ -978,7 +978,7 @@ static void host_lock_cases(void) {
     pthread_t t;
     __atomic_store_n(&hl_entered, 0, __ATOMIC_SEQ_CST);
     CHECK(pthread_create(&t, NULL, hl_adder, NULL) == 0);
-    sleep_ms(100);
+    CHECK(wait_sleepers(&mo.cv, 1));   /* (the adder asleep on the mutex) */
     CHECK(!__atomic_load_n(&hl_entered, __ATOMIC_SEQ_CST));   /* (the host's lock waits for UnlockMutex) */
     unlock_m();
     CHECK(pthread_join(t, NULL) == 0);
@@ -987,7 +987,7 @@ static void host_lock_cases(void) {
     CHECK(hos_guest_mutex_lock(0x2000, 0) == 0);   /* (the host's lock holds it) */
     __atomic_store_n(&gl_entered, 0, __ATOMIC_SEQ_CST);
     CHECK(pthread_create(&t, NULL, gl_update, NULL) == 0);
-    sleep_ms(100);
+    CHECK(wait_sleepers(&mo.cv, 1));   /* (the update asleep on the mutex) */
     CHECK(!__atomic_load_n(&gl_entered, __ATOMIC_SEQ_CST));   /* (the game's LockMutex waits for the host's unlock) */
     hos_guest_mutex_unlock(0x2000, 0);
     CHECK(pthread_join(t, NULL) == 0);
@@ -1196,8 +1196,8 @@ def main():
                "a TimedWait not telling cv_leave the life it came in at passes", "remade")
         broken("release-no-wake", "@FUNCS@", "    WakeAllConditionVariable(&s->cv);\n    poke_multiwait(s);",
                "    poke_multiwait(s);", "acq_done", "a semaphore release that does not wake a timed acquire passes", "sema")
-        broken("host-lock-no-wait", "@HOSTLOCK@", "        else mutex_lock(m, guest, NULL);", "        else m->count = 1;",
-               "!__atomic_load_n(&hl_entered | __atomic_load_n(&mo.owner, __ATOMIC_SEQ_CST) == hos_self() && mo.count == 1",
+        broken("host-lock-no-wait", "@HOSTLOCK@", "        else mutex_lock(m, guest, lr);", "        else m->count = 1;",
+               "wait_sleepers(&mo.cv, 1) | __atomic_load_n(&mo.owner, __ATOMIC_SEQ_CST) == hos_self() && mo.count == 1",
                "a host lock that goes on while the game's update holds the mutex passes",
                "hostlock")
         broken("host-lock-no-say", "@HOSTLOCK@", "            if (!took) seen = none;", "", "hl_said == 1",

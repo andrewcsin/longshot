@@ -7,7 +7,7 @@
 // x16. Raw Vulkan, as the allocator is made later (replay_start), and everything freed after. Then the OS's link, by the
 // device's PCI address (VK_EXT_pci_bus_info): Linux's sysfs (current_ and max_link_speed and _width of each PCI device
 // from the GPU's up to its root port), or on Windows the PCI bus driver's DEVPKEY_PciDevice_ properties of the GPU's device
-// node and its parents (cfgmgr32, loaded here: the renderer's DLL does not link it).
+// node, the only one on the path that has them (cfgmgr32, loaded here: the renderer's DLL does not link it).
 #include "pcie_link.h"
 
 #include <algorithm>
@@ -217,8 +217,7 @@ pcie_link::Negotiated os_link(const VkPhysicalDevicePCIBusInfoPropertiesEXT& pci
     const auto list = cfg ? (decltype(&CM_Get_Device_ID_ListW))(void*)GetProcAddress(cfg, "CM_Get_Device_ID_ListW") : nullptr;
     const auto locate = cfg ? (decltype(&CM_Locate_DevNodeW))(void*)GetProcAddress(cfg, "CM_Locate_DevNodeW") : nullptr;
     const auto prop = cfg ? (decltype(&CM_Get_DevNode_PropertyW))(void*)GetProcAddress(cfg, "CM_Get_DevNode_PropertyW") : nullptr;
-    const auto parent = cfg ? (decltype(&CM_Get_Parent))(void*)GetProcAddress(cfg, "CM_Get_Parent") : nullptr;
-    if (!list_size || !list || !locate || !prop || !parent) {
+    if (!list_size || !list || !locate || !prop) {
         n.why = "cfgmgr32 was not loaded";
         return n;
     }
@@ -254,22 +253,13 @@ pcie_link::Negotiated os_link(const VkPhysicalDevicePCIBusInfoPropertiesEXT& pci
         n.why = "no display device at the GPU's PCI address";
         return n;
     }
-    // (from the GPU up: each node with a link speed of its own, the bridges and the root port; the walk ends at the first
-    // without, the PCI bus's root)
-    DEVINST node = gpu;
-    for (int up = 0; up < 16; up++) {
-        uint32_t sn = 0, wn = 0, sm = 0, wm = 0;
-        const bool now = u32(node, speed_now, sn) && u32(node, width_now, wn);
-        const bool most = u32(node, speed_most, sm) && u32(node, width_most, wm);
-        if (!now && !most) break;
-        char where[24];
-        if (up) snprintf(where, sizeof where, "%d up from the GPU", up);
-        else snprintf(where, sizeof where, "the GPU");
-        n.add(pcie_link::code_gts(sn), wn, pcie_link::code_gts(sm), wm, where);
-        DEVINST next = 0;
-        if (parent(&next, node, 0) != CR_SUCCESS) break;
-        node = next;
-    }
+    // (the GPU's end of its link only: Windows gives these to endpoints, not to the root port or a switch's ports above, so
+    // the other end, and a narrower link further up, are not known: pcie_link.h's os_text says one end was read)
+    const auto get = [&](const DEVPROPKEY& key) {
+        uint32_t v = 0;
+        return u32(gpu, key, v) ? v : 0u;
+    };
+    n.add(pcie_link::code_gts(get(speed_now)), get(width_now), pcie_link::code_gts(get(speed_most)), get(width_most), "the GPU");
     if (!n.hops) n.why = "Windows gives no link speed for the GPU";
     return n;
 }

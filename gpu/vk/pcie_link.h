@@ -1,6 +1,7 @@
 // (longshot) The PCIe link between the CPU and a discrete GPU, as the start sees it (vk_pcie_link.cpp pcie_link_probe): the
 // GB/s a short probe measures each way once the device is made, the link the OS says was negotiated (Linux: sysfs, from the
-// GPU up to its root port; Windows: the PCI bus driver's link properties, the same way up). One "vk: pcie link:" line says
+// GPU up to its root port; Windows: the PCI bus driver's link properties of the GPU alone, as the root port and a switch's
+// ports have none, so the link's ceiling and a narrower one further up are not known there). One "vk: pcie link:" line says
 // all of it, for a player's report: the mirrors (vk_memory.cpp mirror_sync) bring the pages the CPU wrote to VRAM every
 // submission, and the write-backs bring the GPU's back, and on a card behind a narrow link (a laptop's x8, a x4 slot, an
 // eGPU) that traffic costs a lot more than on a x16 one. Nothing changes with the link: the line only says what it is.
@@ -96,14 +97,22 @@ inline void hop_text(char* out, size_t size, const Hop& h) {
     if (h.gbps() > 0) snprintf(out, size, "%g GT/s x%u (%.1f GB/s, %s)", h.gts, h.width, h.gbps(), h.where);
     else snprintf(out, size, "not known");
 }
-/// The OS's part of the "vk: pcie link:" line (pcie_link_probe)
+/// The OS's part of the "vk: pcie link:" line (pcie_link_probe). Each link has two ends that each give its speed (now:
+/// the same at both; at most: what that end supports, the link's being the lower), and the path from a GPU to its root
+/// port has both ends of each of its links: the links are half the hops. One hop read is one end alone (Windows: the
+/// GPU's), whose "at most" is that end's, not the link's
 inline void os_text(char* out, size_t size, const Negotiated& n) {
-    if (n.hops) {
-        char now[96], most[96], own_now[96], own_most[96];
-        hop_text(now, sizeof now, n.now), hop_text(most, sizeof most, n.most);
+    char now[96], most[96];
+    hop_text(now, sizeof now, n.now), hop_text(most, sizeof most, n.most);
+    if (n.hops >= 2) {
+        char own_now[96], own_most[96];
         hop_text(own_now, sizeof own_now, n.own_now), hop_text(own_most, sizeof own_most, n.own_most);
-        snprintf(out, size, "the OS's link over %d hops: narrowest now %s, at most %s; the GPU's own now %s, at most %s", n.hops,
-                 now, most, own_now, own_most);
+        const int links = (n.hops + 1) / 2;
+        snprintf(out, size, "the OS's link over %d link%s: narrowest now %s, at most %s; the GPU's own now %s, at most %s", links,
+                 links == 1 ? "" : "s", now, most, own_now, own_most);
+    } else if (n.hops) {
+        snprintf(out, size, "the OS's link, one end read: now %s, and that end supports up to %s (the OS gives no speed for the "
+                 "other end, so the link itself can top out lower)", now, most);
     } else {
         snprintf(out, size, "the OS's link not read (%s)", n.why);
     }

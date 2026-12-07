@@ -41,6 +41,7 @@ static void ReleaseSRWLockExclusive(SRWLOCK *lock) { lock->unlock(); }
 static volatile int present_interval = 1;
 static int movie_raised;   /* (no movie here) */
 static int menu_mhz;   /* (nor a menu) */
+static int title_up;   /* (nor the title screen) */
 static int game_loading(void) { return 0; }
 static int64_t next_frame_at, window_start, frames_in_window, shown_at[16];
 static volatile LONG64 presents, shown_count;

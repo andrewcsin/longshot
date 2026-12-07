@@ -771,6 +771,18 @@ int main() {
         expect(on && back == 12'500'000'000 && io.asked[0].second == PEAK && io.unreads == 1,
                "worker: read again, the peak asked at the next two looks' end (12.5 s)");
     }
+    {   // (the level unread at a change, then someone's level when it is read again: theirs all the same, the adapting
+        // ends, nothing asked)
+        FakeIo io;
+        Worker<FakeIo> wk(io, STANDARD);
+        io.lvl = nullptr;
+        bool on = true;
+        while (on && !io.unreads && io.t < 10 * s) on = tick(wk, 0.12);   // (unread at 4.5 s)
+        io.lvl = "high";
+        while (on && io.t < 20 * s) on = tick(wk, 0.12);
+        expect(!on && io.t == 8'500'000'000 && io.asked.empty() && io.unreads == 1 && io.theirs_n == 1,
+               "worker: someone's level read after an unread one: theirs, the adapting ends at 8.5 s, nothing asked");
+    }
     // (no thread for the rule: the start's standard is not left without it)
     {
         FakeIo io;

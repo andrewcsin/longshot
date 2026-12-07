@@ -241,15 +241,35 @@ def check_source():
 
     # (the rule's thread: gpu_clock::Worker ticked every half second until it ends, the waits timed from before it starts
     # until it ends; no thread: gpu_clock::no_worker, the waits no longer timed)
-    adapt = body(clock, "void adapt_start(")
-    # (the level's path handed to the thread's Io by value, before the thread: an empty one would read no level, ever)
-    in_order("adapt_start", adapt, "DrmIo io{fd, id, {}};", 'snprintf(io.path.data(), io.path.size(), "%s", path);', "try {")
-    in_order("adapt_start", adapt, "gpu_clock_adapting.store(true, std::memory_order_relaxed);", "std::thread([io, start]() mutable {",
-             "gpu_clock::Worker<DrmIo> w(io, start);",
-             "do std::this_thread::sleep_for(std::chrono::milliseconds(500)); while (w.tick());",
-             "gpu_clock_adapting.store(false, std::memory_order_relaxed); }).detach();",
-             "} catch (const std::exception& e) {", "gpu_clock_adapting.store(false, std::memory_order_relaxed);",
-             "switch (gpu_clock::no_worker(io, start)) {")
+    # (whole, its logs out, as reviewed: the level's path handed to the thread's Io by value before the thread (an empty
+    # one would read no level, ever); the file and the context left open for the thread (closed, the clock goes back to
+    # the driver and the thread asks on nothing); no thread: gpu_clock::no_worker)
+    adapt = drop_logs(body(clock, "void adapt_start("))
+    whole_adapt = """void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {
+        gpu_clock_adapting.store(true, std::memory_order_relaxed);
+        DrmIo io{fd, id, {}};
+        snprintf(io.path.data(), io.path.size(), "%s", path);
+        try {
+            std::thread([io, start]() mutable {
+                gpu_clock::Worker<DrmIo> w(io, start);
+                do std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                while (w.tick());
+                gpu_clock_adapting.store(false, std::memory_order_relaxed);
+            }).detach();
+        } catch (const std::exception& e) {
+            gpu_clock_adapting.store(false, std::memory_order_relaxed);
+            switch (gpu_clock::no_worker(io, start)) {
+            case gpu_clock::NoWorker::peak: break;
+            case gpu_clock::NoWorker::unread: break;
+            case gpu_clock::NoWorker::theirs: break;
+            case gpu_clock::NoWorker::refused: break;
+            }
+        }
+    }"""
+    if squash(adapt) != squash(whole_adapt):
+        mine, theirs = squash(adapt), squash(whole_adapt)
+        at = next((k for k, (x, y) in enumerate(zip(mine, theirs)) if x != y), min(len(mine), len(theirs)))
+        raise SystemExit("adapt_start: no longer as reviewed, from: " + mine[max(0, at - 60):at + 60])
     io = body(clock, "struct DrmIo {")
     # (the paths' room, for any render node's numbers: a level's path cut short in the thread's copy reads no level, ever)
     need("vk_gpu_clock.cpp", clock, ["constexpr size_t kLevelPath = 96, kNodePath = 48;",

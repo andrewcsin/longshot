@@ -272,6 +272,24 @@ export default {
     assert.ok(game.ui.text().includes("Cliff Chest"), "and comes back with it cleared");
   },
 
+  "a flag that changes on the frame after the first read shows without a check or a load": async (game, assert) => {
+    game.enterMap("GerudoValley");
+    game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    game.setSetting("progress_corner", 0);
+    game.setSetting("progress_marks", false);
+    await game.frames(120);
+    // (the window's first read comes as it opens; the game's watch of the flags is set a frame after it)
+    await game.frames(1);
+    game.input.holdKey("F2");
+    await game.frames(1);
+    game.input.releaseKey("F2");
+    game.setFlag(CLIFF_CHEST, 1, { kind: "bool" });
+    await game.frames(60);
+    await drawn(game);
+    assert.ok(game.ui.window(TITLE)?.open, "the window is open");
+    assert.ok(!game.ui.text().includes("Cliff Chest"), "the chest's flag set a frame after the first read leaves what is feasible");
+  },
+
   // (HUD roots are drawn under the windows and the window's card is 90% opaque: the panel showed through it)
   "the corner panel always shown goes while the window is open, and comes back once it closes": async (game, assert) => {
     game.enterMap("GerudoValley");

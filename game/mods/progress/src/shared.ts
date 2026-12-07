@@ -103,7 +103,15 @@ function watch(names: string[]): void {
       for (const fn of onCheckFns)
         fn();
     }, { flags: names });
-    watching = true;
+    // (the game sets the watch at its next acquire and its first poll tells nothing: what changes before it goes
+    // unsignalled, so reads stay whole for two frames: the next one may still run before that acquire)
+    let left = 2;
+    const wait = frame.on(() => {
+      if (--left > 0)
+        return;
+      wait.off();
+      watching = true;
+    });
   } catch {
     // (other mods' flags filling the watch: every read a whole one, as before)
     watching = false;

@@ -77,7 +77,7 @@ def check_source():
                                             '{nullptr, "0", "peak", "standard", "adaptive"}', 'char path[96], level[48] = "";'])
     in_order("gpu_clock_device_created", held, "f.auto_adapt = dev.policy.gpu_clock_adapt;",
              "f.env = setting_word(settings_start().gpu_clock,", "if (!gpu_clock::looked_at(f)) return;",
-             "vkGetPhysicalDeviceProperties2(", "power_dpm_force_performance_level", "f.level = read_line(path, level, sizeof level)",
+             "if (drm) {", "vkGetPhysicalDeviceProperties2(", "if (!node.hasRender) {", "power_dpm_force_performance_level", "f.level = read_line(path, level, sizeof level)",
              "f.render_thread = replay_render_thread_on();", "const gpu_clock::Choice c = gpu_clock::choose(f);",
              "a.in.op = kOpAllocCtx;", "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {",
              "a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = c.pstate;", "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {")

@@ -222,6 +222,11 @@ int main() {
         };
         expect(span({{1, 0}, {-1, 30}}).total == 30, "waits: one wait, its time");
         expect(span({{1, 0}, {1, 0}, {-1, 30}, {-1, 30}}).total == 30, "waits: two threads over the same 30 ms: 30, not 60");
+        constexpr int64_t kWrap = int64_t{1} << 56;   // (the word's clock, modulo 2^56)
+        expect(span({{1, kWrap - 1'000'000}, {-1, kWrap + 1'000'000}, {1, kWrap + 5'000'000}, {-1, kWrap + 7'000'000}}).total ==
+                   4'000'000,
+               "waits: a clock that crosses 2^56 goes on: 2 ms across it, 2 ms after it");
+        expect(span({{1, kWrap / 2 + 10}, {-1, kWrap / 2 + 40}}).total == 30, "waits: a first time past half the word's clock, taken");
         expect(span({{1, 0}, {1, 20}, {-1, 30}, {-1, 50}}).total == 50, "waits: two that overlap: the time either waits");
         expect(span({{1, 0}, {1, 10}, {-1, 20}, {-1, 100}}).total == 100, "waits: one within another: the outer one's time");
         expect(span({{1, 0}, {-1, 10}, {1, 20}, {-1, 30}}).total == 20, "waits: two apart: both, not the time between");
@@ -231,6 +236,11 @@ int main() {
         expect(odd.total == 15 && odd.n == 0, "waits: an end with no begin, or a time read late, counts nothing more");
         const Seen open = span({{1, 0}, {1, 10}, {-1, 40}});
         expect(open.total == 40 && open.n == 1, "waits: counted up to the last begin or end while one is still under way");
+        WaitSpan full;   // (255 under way at most: the next begin is refused, and makes no end)
+        bool all = true;
+        for (int k = 0; k < 255; k++) all = all && full.begin(10 + k) >= 0;
+        const int64_t refused = full.begin(300);
+        expect(all && refused == -1 && full.under_way() == 255, "waits: 255 under way at most, the next begin refused (-1)");
     }
     {   // (the review's case: two threads each wait over the same 30 ms of every half-second tick, 6 % of the time: summed,
         // 12 %, the peak in 4.5 s; as one span, the standard stays)
@@ -246,6 +256,15 @@ int main() {
         }
         expect(one.state == STANDARD && summed.state == PEAK,
                "waits: two threads over the same 30 ms a tick: 6 % of the time as one span (the standard), not 12 % (the peak)");
+    }
+    {   // (a begin refused at 255 under way: gpu_clock_timed makes no end for it, which would end another's wait)
+        mkwvk::gpu_clock_adapting = true;
+        for (int k = 0; k < 255; k++) mkwvk::gpu_clock_waits.begin(mkwvk::gpu_clock_now());
+        mkwvk::gpu_clock_timed(1'000'000'000, [] { return 1; });
+        const int left = mkwvk::gpu_clock_waits.under_way();
+        for (int k = 0; k < 255; k++) mkwvk::gpu_clock_waits.end(mkwvk::gpu_clock_now());
+        expect(left == 255 && mkwvk::gpu_clock_waits.under_way() == 0, "waits: a wait not counted (255 under way) makes no end");
+        mkwvk::gpu_clock_adapting = false;
     }
     {   // (gpu_clock_timed, as the renderer's entries time the game's waits: while adapting, whatever the wait answers)
         mkwvk::gpu_clock_adapting = true;
@@ -276,12 +295,14 @@ int main() {
     }
     {   // (two threads' waits through gpu_clock_timed, one within the other: the outer one's time, not both. The outer wait
         // begins first and ends only after the inner one has, however late either thread runs; each is timed as it ran. The
-        // count lies within the outer call, from just before it to just after it: summed, it would be over that by the inner
-        // wait's 40 ms)
+        // count lies within the outer call, from just before it to just after it, and under the two waits' own times summed,
+        // which a count of each wait's own time would reach whatever the schedule: false only after a stop of the inner
+        // wait's 100 ms between the outer call's clock reads and its wait)
         mkwvk::gpu_clock_adapting = true;
         const int64_t before = mkwvk::gpu_clock_waits.total.load();
         std::atomic<bool> outer_in{false}, inner_done{false};
         int64_t outer_ns = 0, outer_call_ns = 0, inner_ns = 0;
+        int inner_seen = 0;   // (the waits under way in the span, seen from within the inner one: both)
         std::thread outer([&] {
             const int64_t c0 = mkwvk::gpu_clock_now();
             mkwvk::gpu_clock_timed(1'000'000'000, [&] {
@@ -297,16 +318,37 @@ int main() {
         while (!outer_in) std::this_thread::yield();
         mkwvk::gpu_clock_timed(1'000'000'000, [&] {
             const int64_t t0 = mkwvk::gpu_clock_now();
-            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            inner_seen = mkwvk::gpu_clock_waits.under_way();
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
             inner_ns = mkwvk::gpu_clock_now() - t0;
             return 1;
         });
         inner_done = true;
         outer.join();
         const int64_t spent = mkwvk::gpu_clock_waits.total.load() - before;
-        expect(inner_ns >= 40'000'000 && spent >= outer_ns && spent <= outer_call_ns,
+        expect(inner_seen == 2 && inner_ns >= 100'000'000 && spent >= outer_ns && spent <= outer_call_ns &&
+                   spent < outer_ns + inner_ns,
                "waits: a wait within another's, on two threads: counted once (the outer one's time, not both)");
         mkwvk::gpu_clock_adapting = false;
+    }
+    {   // (the span's own adds from threads at once: the total is the sum of what each begin and end answered it counted, none
+        // lost to another's add, and none under way after them)
+        WaitSpan w;
+        std::atomic<int64_t> answered{0};
+        std::vector<std::thread> threads;
+        for (int k = 0; k < 4; k++)
+            threads.emplace_back([&] {
+                int64_t mine = 0;
+                for (int i = 0; i < 100'000; i++) {
+                    const int64_t began = w.begin(mkwvk::gpu_clock_now());   // (a begin counts too, with others under way)
+                    if (began < 0) continue;
+                    mine += began + w.end(mkwvk::gpu_clock_now());
+                }
+                answered.fetch_add(mine);
+            });
+        for (auto& th : threads) th.join();
+        expect(w.total.load() == answered.load() && w.total.load() > 0 && w.under_way() == 0,
+               "waits: from threads at once, the total is every change's count, none lost");
     }
     {   // (the span from threads at once: 4 threads of 100,000 waits; after them none under way, and never more than the time)
         mkwvk::gpu_clock_adapting = true;

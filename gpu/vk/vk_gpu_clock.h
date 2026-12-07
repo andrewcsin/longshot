@@ -25,7 +25,7 @@ inline int64_t gpu_clock_now() {
 template <class Wait>
 int gpu_clock_timed(uint64_t timeout_ns, Wait&& wait) {
     if (!timeout_ns || !gpu_clock_adapting.load(std::memory_order_relaxed)) return wait();
-    gpu_clock_waits.begin(gpu_clock_now());
+    if (gpu_clock_waits.begin(gpu_clock_now()) < 0) return wait();   // (255 under way: this one not counted, and no end)
     const int r = wait();
     gpu_clock_waits.end(gpu_clock_now());
     return r;

@@ -2210,13 +2210,18 @@ bool read_as_submitted(MemCtx& mc, uint64_t gpu, void* dst, uint64_t n) {
 }  // namespace
 bool memory_read_as_submitted(uint64_t gpu, void* dst, uint64_t n) {
     // (no capture to look in: guest memory as it is, and no context taken)
-    if (!n || !capture_on() || !captures_seen.load(std::memory_order_relaxed)) return host->gpu_read(gpu, dst, n);
+    if (!n || !capture_on() || !captures_seen.load(std::memory_order_relaxed) || engine::engine_list_of_ctx())
+        return host->gpu_read(gpu, dst, n);
     return read_as_submitted(mcx(), gpu, dst, n);
 }
 /// Several replay reads at once (a draw's uniform ranges, uniform_range): each as memory_read_as_submitted, with pools_mu
 /// taken once for all of them that need the captures, not once for each. The lock and its release were two thirds of a
 /// uniform snapshot's time on an Arc B580 (about 10,000 a frame in the Market, 4 a draw)
 void memory_read_as_submitted_many(const SubmittedRead* reads, size_t count) {
+    if (engine::engine_list_of_ctx()) {
+        for (size_t i = 0; i < count; i++) host->gpu_read(reads[i].gpu, reads[i].dst, reads[i].n);
+        return;
+    }
     MemCtx& mc = mcx();
     constexpr size_t kMost = 64;
     uint64_t guests[kMost];

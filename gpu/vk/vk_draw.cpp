@@ -5330,7 +5330,7 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
 /// Resolves a read-only UBO/SSBO GPU range through the per-thread 64x2-way L1 ReadSpanTable when
 /// RX_VK_UBO_SSBO_FAST is on, validating 1:1 parity against gpu_buffer_bind in =check mode.
 [[gnu::always_inline]] inline BufferRef fast_read_bind(DrawCtx& dx, uint64_t addr, uint64_t size) {   // (dx: the build's context)
-    if (ubo_ssbo_fast_mode == 0) return gpu_buffer_bind(addr, size, false);
+    if (ubo_ssbo_fast_mode == 0 || engine::engine_list_of_ctx()) return gpu_buffer_bind(addr, size, false);
     const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
     ReadSpanTable& tl_read_span_table = dx.tl_read_span_table;
     if (ubo_ssbo_fast_mode == 1) {
@@ -5487,8 +5487,9 @@ VkDescriptorBufferInfo uniform_range(DrawCtx& dx, const NvnState& s, const Stage
         }
         // (updates the stream made to this range in this submission or ones still in flight: a copy with them in)
         // (room first: the overlay copies into the stream's mapping, which a move to a bigger stream in the middle would change)
+        const bool in_eng = engine::engine_list_of_ctx() != nullptr;
         const bool ub_may_overlap = ubo_ssbo_fast_mode == 0 || ub_active_may_overlap(u.addr, n);
-        if (ubo_ssbo_fast_mode != 1 || ub_may_overlap) {
+        if (!in_eng && (ubo_ssbo_fast_mode != 1 || ub_may_overlap)) {
             if (stream_reserve_in(cur, n, align))
                 if (const uint64_t at = ub_overlay(u.addr, n, cur->mapped, stream_alloc, align); at != UINT64_MAX) {
                     if (ubo_ssbo_fast_mode == 2 && !ub_may_overlap) {
@@ -5960,6 +5961,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
     const uint64_t salign = storage_binding_align();   // (the translator's: vk_internal.h)
     const uint64_t bd_ub_gen = out.ubo_delta_safe ? ub_generation() : 0;
     const uint64_t bd_cap_view = out.ubo_delta_safe ? memory_capture_view() : 0;
+    const bool in_eng = engine::engine_list_of_ctx() != nullptr;
     for (size_t si = 0; si < p.stages.size(); si++) {
         const Stage& st = p.stages[si];
         const Shader::Info& info = st.info;
@@ -5983,7 +5985,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
             w.pBufferInfo = &out.bufs[first];
             out.writes.push_back(w);
         }
-        const int sm_mode = (!info.storage_buffers_descriptors.empty() && tex_desc_memo_mode != 0 && !dump_on() &&
+        const int sm_mode = (!in_eng && !info.storage_buffers_descriptors.empty() && tex_desc_memo_mode != 0 && !dump_on() &&
                              !watch_prog() && !stats_frame_now())
                                 ? tex_desc_memo_mode
                                 : 0;
@@ -6370,7 +6372,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
         };
         texel_views(info.texture_buffer_descriptors, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, false);
         texel_views(info.image_buffer_descriptors, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, true);
-        const int tm_mode = (!info.texture_descriptors.empty() && tex_desc_memo_mode != 0 && !dump_on() && !watch_prog() &&
+        const int tm_mode = (!in_eng && !info.texture_descriptors.empty() && tex_desc_memo_mode != 0 && !dump_on() && !watch_prog() &&
                              !sampler_book.watching.load(std::memory_order_relaxed))
                                 ? tex_desc_memo_mode
                                 : 0;

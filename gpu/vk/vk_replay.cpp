@@ -2187,6 +2187,7 @@ uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, uint64_t (*alloc)(
 /// the stream made before this place over it. For what the replay reads on the CPU for
 /// the GPU's sake (handles in uniform and storage buffers): the game's memory now may be its next frames'.
 bool ub_read(uint64_t addr, void* dst, uint64_t n) {
+    if (engine::engine_list_of_ctx()) return host->gpu_read(addr, dst, n);
     ReplayCtx& rc = rcx();   // (the context and the stream block, taken once for the helpers below)
     const ReplayStream& rs = rstream();
     const std::deque<UbUpdate>& ub_updates = rs.ub_updates;

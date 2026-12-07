@@ -5,13 +5,33 @@
 //  code holds none of them (fx_gap), as another thread's click could come there; never inside one, where it would wait)
 static thread_local int fx_locks;
 static std::function<void()> fx_gap;
-static int fx_gaps;
+static int fx_gaps, fx_gap_at = -1;   // (the gaps met so far; the one to click at, -1 every one)
 static void fx_at_gap() {
     if (fx_locks || !fx_gap) return;
+    const int at = fx_gaps++;
+    if (fx_gap_at >= 0 && at != fx_gap_at) return;
     std::function<void()> g = std::move(fx_gap);   // (not again inside the click's own locks)
-    fx_gap = nullptr, fx_gaps++;
+    fx_gap = nullptr;
     g();
     fx_gap = std::move(g);
+}
+// (a transition probed at each of its gaps in turn, every run from the same start and with one click alone, so no earlier
+//  probe's press stands in for the state a real click would meet there: the number of gaps)
+static int fx_each_gap(const std::function<void()>& start, const std::function<void()>& step,
+                       const std::function<void()>& click, const std::function<void(int)>& check) {
+    start();
+    fx_gaps = 0, fx_gap_at = 1 << 30, fx_gap = click;   // (counted, none clicked at)
+    step();
+    const int n = fx_gaps;
+    for (int k = 0; k < n; k++) {
+        start();
+        fx_gaps = 0, fx_gap_at = k, fx_gap = click;
+        step();
+        fx_gap = nullptr, fx_gap_at = -1;
+        check(k);
+    }
+    fx_gap = nullptr, fx_gap_at = -1;
+    return n;
 }
 static void fx_acquire_ex(SRWLOCK* l) { fx_at_gap(); (AcquireSRWLockExclusive)(l); fx_locks++; }
 static void fx_release_ex(SRWLOCK* l) { (ReleaseSRWLockExclusive)(l); fx_locks--; fx_at_gap(); }
@@ -563,27 +583,40 @@ int main() {
     win::now_ns+=300000000;   // (no answer in 0.3 s: a stalled UI)
     win::left_event(win::hwnd,MAKELPARAM(400,300));CHECK(win::mouse_captured);
     win::button_event(win::hwnd,WM_LBUTTONUP,0,MAKELPARAM(400,300));win::mouse_capture(win::hwnd,0);
-    // (a click on the scene at each point of the two transitions where the host holds no lock of its own: the read that
-    //  marks a press waiting, and the answer that clears it bringing the focus's whole picture. Each is the UI's: a
-    //  click never sees the press neither unread nor waiting, nor the answer without the rectangles it brings)
-    TELL_HITS(told, 1280, 720, false);
-    win::left_event(win::hwnd,MAKELPARAM(40,50));win::button_event(win::hwnd,WM_LBUTTONUP,0,MAKELPARAM(40,50));   // (unread)
-    int win_took = 0;
+    // (one click on the scene at one point of a transition where the host holds no lock of its own, each run from the
+    //  same start: the read that marks a press waiting, and the answer that clears it bringing the focus's whole
+    //  picture. Each is the UI's: a click never sees the press neither unread nor waiting, nor the answer without the
+    //  rectangles it brings)
+    int win_took = 0, win_clicks = 0;
     const auto win_scene = [&] {
+        win_clicks++;
         win::left_event(win::hwnd,MAKELPARAM(400,300));
         win_took |= win::mouse_captured;
         win::button_event(win::hwnd,WM_LBUTTONUP,0,MAKELPARAM(400,300));
         if (win::mouse_captured) win::mouse_capture(win::hwnd,0);
     };
-    fx_gaps = 0, fx_gap = win_scene;
-    CHECK(win::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT);
-    fx_gap = nullptr;
-    CHECK(fx_gaps >= 2 && !win_took);   // (the read)
-    win::hos_mouse_pointer(&out);TELL_HITS(told, 1280, 720, true);   // (the gaps' own clicks read: one press waiting)
-    fx_gaps = 0, fx_gap = win_scene;
-    TELL_HITS(focused, 1280, 720, false);
-    fx_gap = nullptr;
-    CHECK(fx_gaps >= 2 && !win_took);   // (the answer)
+    // (the start: the window's rectangle alone, nothing waiting, an empty mailbox, the mouse free; a click on the window,
+    //  not read yet)
+    const auto win_unread = [&] {
+        // (told twice: the renderer tells the host only a change, and a run's read left it waiting)
+        TELL_HITS(told, 1280, 720, true);TELL_HITS(told, 1280, 720, false);hos_pointer_reset(&win::pointer);win::mouse_capture(win::hwnd,0);
+        win::left_event(win::hwnd,MAKELPARAM(40,50));win::button_event(win::hwnd,WM_LBUTTONUP,0,MAKELPARAM(40,50));
+        win_took = win_clicks = 0;
+    };
+    // (... and read: one press waiting, the mailbox empty, the window's rectangle alone)
+    const auto win_waiting = [&] {
+        win_unread();win::hos_mouse_pointer(&out);TELL_HITS(told, 1280, 720, true);
+        win_took = win_clicks = 0;
+    };
+    const auto win_one = [&](const char* what) {
+        return [&, what](int k) {
+            if (win_clicks != 1 || win_took) printf("FAIL: Windows, %s, gap %d: %d click(s), the camera %s\n", what, k, win_clicks, win_took ? "took it" : "did not");
+            CHECK(win_clicks == 1 && !win_took);
+        };
+    };
+    CHECK(fx_each_gap(win_unread, [&] { CHECK(win::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT); },
+                      win_scene, win_one("the read")) >= 2);
+    CHECK(fx_each_gap(win_waiting, [&] { TELL_HITS(focused, 1280, 720, false); }, win_scene, win_one("the answer")) >= 2);
     win::hos_mouse_pointer(&out);TELL_HITS(told, 1280, 720, false);hos_pointer_reset(&win::pointer);
     TELL_HITS(none, 1280, 720, false);win::menu_open=1;
     hos_pointer_reset(&sdl::pointer);sdl::ww=sdl::pw=1280;sdl::wh=sdl::ph=720;sdl::ptr_held=0;
@@ -621,26 +654,33 @@ int main() {
     sdl::down(400,300);sdl::up(400,300);CHECK(sdl::mouse_captured);
     sdl::mouse_capture(0);sdl::ptr_held=0;sdl::hos_display_ui_hits(UI_HITS_ARGS(drawn,1,1280,720,0));
     hos_pointer_reset(&sdl::pointer);
-    // (the same two transitions on Linux, a click at each point where the host holds no lock of its own)
-    sdl::hos_display_ui_hits(UI_HITS_ARGS(drawn,1,1280,720,0));
-    sdl::down(40,50);sdl::up(40,50);   // (unread)
-    int sdl_took = 0;
+    // (the same two transitions on Linux, one click at one gap a run, each run from the same start)
+    int sdl_took = 0, sdl_clicks = 0;
     const auto sdl_scene = [&] {
+        sdl_clicks++;
         sdl::down(400,300);
         sdl_took |= sdl::mouse_captured;
         sdl::up(400,300);
         if (sdl::mouse_captured) sdl::mouse_capture(0);
         sdl::ptr_held = 0;
     };
-    fx_gaps = 0, fx_gap = sdl_scene;
-    CHECK(sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT);
-    fx_gap = nullptr;
-    CHECK(fx_gaps >= 2 && !sdl_took);   // (the read)
-    sdl::hos_mouse_pointer(&out);   // (the gaps' own clicks read: one press waiting)
-    fx_gaps = 0, fx_gap = sdl_scene;
-    sdl::hos_display_ui_hits(UI_HITS_ARGS(focus_rects,2,1280,720,0));
-    fx_gap = nullptr;
-    CHECK(fx_gaps >= 2 && !sdl_took);   // (the answer)
+    const auto sdl_unread = [&] {
+        sdl::hos_display_ui_hits(UI_HITS_ARGS(drawn,1,1280,720,0));hos_pointer_reset(&sdl::pointer);
+        sdl::mouse_capture(0);sdl::ptr_held=0;
+        sdl::down(40,50);sdl::up(40,50);
+        sdl_took = sdl_clicks = 0;
+    };
+    const auto sdl_waiting = [&] { sdl_unread();sdl::hos_mouse_pointer(&out);sdl_took = sdl_clicks = 0; };
+    const auto sdl_one = [&](const char* what) {
+        return [&, what](int k) {
+            if (sdl_clicks != 1 || sdl_took) printf("FAIL: Linux, %s, gap %d: %d click(s), the camera %s\n", what, k, sdl_clicks, sdl_took ? "took it" : "did not");
+            CHECK(sdl_clicks == 1 && !sdl_took);
+        };
+    };
+    CHECK(fx_each_gap(sdl_unread, [&] { CHECK(sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT); },
+                      sdl_scene, sdl_one("the read")) >= 2);
+    CHECK(fx_each_gap(sdl_waiting, [&] { sdl::hos_display_ui_hits(UI_HITS_ARGS(focus_rects,2,1280,720,0)); },
+                      sdl_scene, sdl_one("the answer")) >= 2);
     sdl::hos_mouse_pointer(&out);sdl::hos_display_ui_hits(UI_HITS_ARGS(drawn,1,1280,720,0));hos_pointer_reset(&sdl::pointer);
     sdl::down(40,50,4);sdl::up(40,50,4);   // (a side button: its controls', and the camera takes the mouse, as before)
     CHECK(!sdl::hos_mouse_pointer(&out) || !out.pressed);

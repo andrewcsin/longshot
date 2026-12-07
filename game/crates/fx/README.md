@@ -82,11 +82,10 @@ boundary; a part that cannot be read declines the call before any guest write.
 
 ## The compiler
 
-`build.rs` builds the kernels with clang: the compiler cargo is given for the target when it is clang, else (none given,
-GCC the default, as on many Linux PCs) `clang` from PATH; otherwise it stops with an error naming the compiler. The
-kernels set the x86 float environment (flush-to-zero, denormals-are-zero, and the exception flags they read back)
-around their float operations and were proven exact as clang builds them. Longshot's toolchain is clang on both
-platforms (tools.lock's llvm-mingw on Windows, clang on Linux).
+`build.rs` builds the kernels by native-build's rule (`game/crates/native-build`): always with clang (the compiler
+cargo is given for the target when it is clang, else the clang the game's build needs; MSVC is refused), whatever
+compiler the rest of the build is given. The kernels set the x86 float environment (flush-to-zero, denormals-are-zero,
+and the exception flags they read back) around their float operations and were proven exact as clang builds them.
 
 The trigger kernels are built at the game's level (`-Ctarget-cpu`'s; the target's baseline when cargo is run without
 one) and have plain x86-64 forms beside their AVX and FMA ones: they answer at every level. The reverb's kernel works

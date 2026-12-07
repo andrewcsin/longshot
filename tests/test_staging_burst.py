@@ -45,9 +45,7 @@ def main():
     frame = block(tex, "void texture_frame(")
     loop = block(frame, "for (auto it = arenas.begin(); it != arenas.end();) {")
     for needle in ("const bool idle = it->value <= completed && it->value != rec_value;", "destroy_buffer(it->buffer, it->allocation);",
-                   "kept += it->size;",
-                   "const bool short_here = load_keep ? (it->vram && pool_pressure) || held_here : pool_pressure != 0;",
-                   "const bool recent = burst_s && !short_here && ", "const bool loading = load_keep && load_seen.active() && !short_here;",
+                   "kept += it->size;", "const bool recent = burst_s && !short_here && ",
                    "(stale && !loading && kept + it->size > kArena * 2)",
                    "(held_short && warm + it->size > kArena * 2)", "if (idle && held_short) warm += it->size;"):
         if needle not in loop:

@@ -582,11 +582,13 @@ static fx rvl_tick(RvLine *l, fx v) {
     rvl_write(l, v);
     return r;
 }
-static fx rvl_tap(const RvLine *l, int index) {
-    int p = l->in - (index + 1);
+static fx rvl_tap(const RvLine *l, int index) {   /* the sample written index + 1 before the next, within the line */
+    if (l->count <= 0) return 0;
+    /* (a tap past the line's length wraps around the cells it uses, 0 to count - 1: ours, where Eden would read
+       before its buffer; only a pre-delay at its longest reaches one) */
+    int p = (l->in - (index + 1)) % l->count;
     if (p < 0) p += l->count;
-    if (p < 0) p += l->max + 1;     /* (ours: Eden would read before its buffer) */
-    return l->buf[p < 0 ? 0 : p > l->max ? l->max : p];
+    return l->buf[p];
 }
 typedef struct {                    /* the reverb's state */
     int ready;                      /* (its lines allocated) */
@@ -654,7 +656,7 @@ static void rv_update(const RvParam *p, RvState *r) {   /* a new parameter set t
     }
 }
 static int rv_len(float ms, int32_t rate) { return fx_int(fx_mul(fx_tab(ms), rate)); }   /* (rounded, as the console's) */
-static void rv_initialize(const RvParam *p, RvState *r, int long_pre_delay) {   /* a new reverb */
+static int rv_initialize(const RvParam *p, RvState *r, int long_pre_delay) {   /* a new reverb: 1, or 0 (r empty) */
     rv_free(r);
     int ok = 1;
     for (int i = 0; i < 4; i++) {
@@ -665,10 +667,11 @@ static void rv_initialize(const RvParam *p, RvState *r, int long_pre_delay) {   
     ok &= rvl_init(&r->center, (int)((uint64_t)fx_mul(fx_i(5), p->sample_rate) >> 14), fx_f(1.0f));
     if (!ok) {
         rv_free(r);
-        return;
+        return 0;
     }
     r->ready = 1;
     rv_update(p, r);
+    return 1;
 }
 static fx rv_allpass_tick(RvLine *decay, RvLine *fdn, fx mix) {
     const fx val = rvl_read(decay);
@@ -763,24 +766,35 @@ static void dl_set(const DlParam *p, DlState *d) {   /* a new parameter set take
     d->lp_feedback = (int32_t)fx_mul(p->lowpass, fx_f(0.949951171875f));
     d->lp_gain = (int32_t)(fx_f(1.0f) - d->lp_feedback);
 }
-static void dl_initialize(const DlParam *p, DlState *d) {   /* a new delay */
+#define DL_MAX_MS 10000             /* (ours: the longest delay a line is made for, 10 s; the game's is 285 ms) */
+static int dl_initialize(const DlParam *p, DlState *d) {   /* a new delay: 1, or 0 (d empty) */
     dl_free(d);
     const int n = p->channels > FX_MAX_CH ? FX_MAX_CH : p->channels;
+    /* (ours: the delay at most the longest the game added it with, as the SDK asks of it, and that at most DL_MAX_MS) */
+    const int64_t time_max = p->time_max < DL_MAX_MS ? p->time_max : DL_MAX_MS;
+    const int64_t time = p->time < time_max ? p->time : time_max;
     for (int c = 0; c < n; c++) {
         /* at most: 0.064 (Q32.32) x the rate's integer part x the longest delay */
         const int64_t max_q32 = (int64_t)(0.064f * 4294967296.0f);
-        const uint32_t samples_ms = (uint32_t)(p->sample_rate >> 14) * p->time_max;
+        const int64_t samples_ms = (int64_t)(p->sample_rate >> 14) * time_max;
         const int64_t max = (int64_t)(((__int128)max_q32 * samples_ms) >> 32);
-        const int32_t per_ms = (int32_t)fx_div(p->sample_rate, fx_i(1000));
-        int64_t len = (int64_t)(int32_t)fx_mul(fx_i(p->time), per_ms) >> 14;
+        const fx per_ms = fx_div(p->sample_rate, fx_i(1000));
+        int64_t len = fx_mul(fx_i(time), per_ms) >> 14;   /* (whole samples, the Q14 count kept to 64 bits) */
         if (len > max) len = max;
         if (len < 1) len = 1;       /* (a zero delay: a line of one) */
         d->line[c] = calloc((size_t)len, sizeof *d->line[c]);
-        d->line_len[c] = d->line[c] ? (int)len : 0;
+        if (!d->line[c]) {
+            dl_free(d);
+            return 0;
+        }
+        d->line_len[c] = (int)len;
     }
     dl_set(p, d);
+    return 1;
 }
 static int32_t dl_q14(int64_t v, int64_t gain) { return (int32_t)((v * gain) >> 14); }   /* (rounded down) */
+/* (a sum kept to 32 bits as the console's int32 registers keep it, two's complement, never left to the compiler) */
+static int32_t dl_wrap(int64_t v) { return (int32_t)(uint32_t)(uint64_t)v; }
 static void dl_apply(const DlParam *p, DlState *d, int enabled, const int32_t *const *in, int32_t *const *out, int count) {
     const int n = p->channels;
     if (!enabled || !fx_channels_valid(n)) {
@@ -806,20 +820,22 @@ static void dl_apply(const DlParam *p, DlState *d, int enabled, const int32_t *c
         for (int c = 0; c < n; c++) input[c] = (int32_t)((uint32_t)in[c][s] << 6);
         for (int c = 0; c < n; c++) delayed[c] = d->line_len[c] ? (int32_t)d->line[c][d->line_pos[c]] : 0;
         for (int c = 0; c < n; c++) {   /* (the lines crossing into a channel added up, then their gain once) */
-            int32_t cross = 0;
+            int64_t cross = 0;
             int crossed = 0;
             for (int j = 0; j < n; j++)
                 if (j != c && mat[j][c]) cross += delayed[j], crossed = 1;
-            gained[c] = dl_q14(input[c], p->in_gain) + dl_q14(delayed[c], mat[c][c]) + (crossed ? dl_q14(cross, x) : 0);
+            gained[c] = dl_wrap((int64_t)dl_q14(input[c], p->in_gain) + dl_q14(delayed[c], mat[c][c]) +
+                                (crossed ? dl_q14(dl_wrap(cross), x) : 0));
         }
         for (int c = 0; c < n; c++) {
-            d->lp_z[c] = dl_q14(gained[c], d->lp_gain) + dl_q14(d->lp_z[c], d->lp_feedback);
+            d->lp_z[c] = dl_wrap((int64_t)dl_q14(gained[c], d->lp_gain) + dl_q14(d->lp_z[c], d->lp_feedback));
             if (d->line_len[c]) {
                 d->line[c][d->line_pos[c]] = d->lp_z[c];
                 d->line_pos[c] = (d->line_pos[c] + 1) % d->line_len[c];
             }
         }
-        for (int c = 0; c < n; c++) out[c][s] = (dl_q14(input[c], p->dry_gain) + dl_q14(delayed[c], p->wet_gain)) >> 6;
+        for (int c = 0; c < n; c++)
+            out[c][s] = dl_wrap((int64_t)dl_q14(input[c], p->dry_gain) + dl_q14(delayed[c], p->wet_gain)) >> 6;
     }
 }
 
@@ -833,8 +849,9 @@ typedef struct {                    /* the renderer's biquad filter parameter (t
 } BqParam;
 _Static_assert(offsetof(BqParam, b) == 0x10 && offsetof(BqParam, channels) == 0x24 && offsetof(BqParam, state) == 0x25,
                "the renderer's biquad filter parameter");
-static int16_t bq_q14(float v) {
+static int16_t bq_q14(float v) {   /* (ours: a coefficient that is not a number, 0) */
     float s = v * 16384.0f;
+    if (!(s == s)) return 0;
     s = s < -32768.0f ? -32768.0f : s > 32767.0f ? 32767.0f : s;
     return (int16_t)s;
 }
@@ -843,7 +860,11 @@ static void bq_apply(int32_t *out, const int32_t *in, const int16_t b16[3], cons
     const float b[3] = {b16[0] / 16384.0f, b16[1] / 16384.0f, b16[2] / 16384.0f}, a[2] = {a16[0] / 16384.0f, a16[1] / 16384.0f};
     for (int i = 0; i < count; i++) {
         const float x = (float)in[i];
-        const float y = x * b[0] + st[0] * b[1] + st[1] * b[2] + st[2] * a[0] + st[3] * a[1];
+        float y = x * b[0] + st[0] * b[1] + st[1] * b[2] + st[2] * a[0] + st[3] * a[1];
+        if (!isfinite(y)) {   /* (ours: a filter that ran away starts over, silent, as the voices' biquad_frame does) */
+            y = 0;
+            st[0] = st[1] = st[2] = st[3] = 0;
+        }
         out[i] = (int32_t)(y < -2147483648.0f ? -2147483648.0f : y > 2147483520.0f ? 2147483520.0f : y);
         st[1] = st[0];
         st[0] = x;
@@ -860,10 +881,15 @@ static void bq_apply(int32_t *out, const int32_t *in, const int16_t b16[3], cons
    4 (none), late mode 0, decay time and high-frequency ratio 0.1, every other gain 0, its channels all to buffer 0; the
    delay's wet and dry gains 1, every other gain 0, no delay; a biquad filter on no channels until the game names them),
    and a parameter state: a setter marks it updating; enabling it, a new delay time or new reverb or delay channels mark
-   it initialised; RequestUpdateAudioRenderer sends it and marks it updated. The renderer's copy follows at each update
-   (a state it has not acted on yet kept), and each frame runs the effect: initialised, updated or as it stands, then
-   marks its copy updated. HOS_AUDIO_NO_EFFECTS=1: the three left out (the mix as it is), to compare; with
-   HOS_AUDIO_NO_REVERB=1 the reverb passes its input through. */
+   it initialised; RequestUpdateAudioRenderer sends it and marks it updated.
+   The renderer's side acts on that state at the update, under the lock, before the next frame: initialised, a new
+   effect (its lines made in full before they replace the old ones: if memory runs out, the old ones stay and it is tried
+   again at the next update); updating, the new values; then its copy is updated. A state not yet acted on is kept, an
+   initialisation before an update. Each frame then only runs the effects, from a copy of their inputs, so a map that
+   swaps buffers reads none of its own output. An effect switched off copies its input to its output as it is.
+   Remove* and a released mix take effect at the update too, as Aux's do.
+   HOS_AUDIO_NO_EFFECTS=1: the three left out (the mix as it is, nothing made for them), to compare; with
+   HOS_AUDIO_NO_REVERB=1 the reverb passes its input through (and makes no lines). */
 #define MAX_MIX_EFFECTS 32
 enum { FXK_REVERB, FXK_DELAY, FXK_BIQUAD };
 typedef union {
@@ -872,7 +898,7 @@ typedef union {
     BqParam bq;
 } FxParam;
 typedef struct {
-    int used, kind, mix, is_new;
+    int used, released, kind, mix, is_new, alloc_failed;   /* (released: removed by the game, until the next update) */
     uint64_t order, work;           /* (work: the game's work buffer, handed back when removed) */
     int enabled, r_enabled;         /* the game's switch, and the renderer's copy of it */
     FxParam sdk, ren;
@@ -881,83 +907,137 @@ typedef struct {
     float bqs[FX_MAX_CH][4];
 } MixEffect;
 static MixEffect mix_effects[MAX_MIX_EFFECTS];
+static int fx_no_effects(void) {
+    static int v = -1;
+    if (v < 0) v = env_on("HOS_AUDIO_NO_EFFECTS");
+    return v;
+}
+static int fx_no_reverb(void) {
+    static int v = -1;
+    if (v < 0) v = env_on("HOS_AUDIO_NO_REVERB");
+    return v;
+}
 static uint8_t *fx_state(FxParam *p, int kind) { return kind == FXK_REVERB ? &p->rv.state : kind == FXK_DELAY ? &p->dl.state : &p->bq.state; }
 static int fx_channels(const FxParam *p, int kind, const int8_t **in, const int8_t **out) {
     *in = kind == FXK_REVERB ? p->rv.in : kind == FXK_DELAY ? p->dl.in : p->bq.in;
     *out = kind == FXK_REVERB ? p->rv.out : kind == FXK_DELAY ? p->dl.out : p->bq.out;
     return kind == FXK_REVERB ? p->rv.channels : kind == FXK_DELAY ? p->dl.channels : p->bq.channels;
 }
+static void fx_free(MixEffect *e) {   /* its lines and filter history */
+    rv_free(&e->rvs);
+    dl_free(&e->dls);
+    memset(e->bqs, 0, sizeof e->bqs);
+}
+static uint8_t fx_pending(uint8_t a, uint8_t b) {   /* two states not yet acted on, as one: initialised before updating */
+    return a == FX_INITIALIZED || b == FX_INITIALIZED ? FX_INITIALIZED : a == FX_UPDATING || b == FX_UPDATING ? FX_UPDATING : FX_UPDATED;
+}
+static void fx_prepare(MixEffect *e) {   /* the renderer acts on its copy's state (the lock held) */
+    uint8_t *const rs = fx_state(&e->ren, e->kind);
+    if (!e->r_enabled || e->mix < 0 || fx_no_effects() || (e->kind == FXK_REVERB && fx_no_reverb())) {
+        *rs = FX_UPDATED;   /* (switched off, on no mix or left out: nothing to make) */
+        return;
+    }
+    if (*rs == FX_INITIALIZED && e->kind != FXK_BIQUAD) {
+        int ok;
+        if (e->kind == FXK_REVERB) {
+            RvState made = {0};
+            if ((ok = rv_initialize(&e->ren.rv, &made, 1))) {   /* (the long pre-delay: revision 3 on) */
+                rv_free(&e->rvs);
+                e->rvs = made;
+            }
+        } else {
+            DlState made = {0};
+            if ((ok = dl_initialize(&e->ren.dl, &made))) {
+                dl_free(&e->dls);
+                e->dls = made;
+            }
+        }
+        if (!ok) {   /* (out of memory: the old lines go on, and the next update tries again) */
+            if (!e->alloc_failed) hos_log("audio: %s %d: no memory for its lines, tried again at the next update",
+                                          e->kind == FXK_REVERB ? "reverb" : "delay", (int)(e - mix_effects));
+            e->alloc_failed = 1;
+            return;
+        }
+        e->alloc_failed = 0;
+    } else if (*rs == FX_INITIALIZED) memset(e->bqs, 0, sizeof e->bqs);
+    else if (*rs == FX_UPDATING && e->kind == FXK_REVERB) rv_update(&e->ren.rv, &e->rvs);
+    else if (*rs == FX_UPDATING && e->kind == FXK_DELAY) dl_set(&e->ren.dl, &e->dls);
+    *rs = FX_UPDATED;
+}
 static void fx_commit(void) {   /* RequestUpdateAudioRenderer: each effect's parameter to the renderer (the lock held) */
     for (int i = 0; i < MAX_MIX_EFFECTS; i++) {
         MixEffect *e = &mix_effects[i];
         if (!e->used) continue;
+        if (e->released) {   /* removed by the game: gone from the mix now */
+            fx_free(e);
+            memset(e, 0, sizeof *e);
+            continue;
+        }
+        if (e->mix >= 0 && !mixes[e->mix].used) {   /* its mix released (applied just before): the effect on none */
+            e->mix = -1;
+            fx_free(e);
+        }
         uint8_t *const rs = fx_state(&e->ren, e->kind);
-        if (e->is_new) {
-            e->ren = e->sdk;
-            *rs = FX_INITIALIZED;
-            e->is_new = 0;
-        } else if (e->kind == FXK_BIQUAD) e->ren = e->sdk;   /* (its parameter taken whole) */
+        const uint8_t pending = e->is_new ? FX_INITIALIZED : *rs;   /* (what the renderer has not acted on yet) */
+        const uint8_t sent = *fx_state(&e->sdk, e->kind);
+        e->ren = e->sdk;
+        if (e->is_new) *rs = FX_INITIALIZED;
+        else if (e->kind == FXK_BIQUAD) *rs = fx_pending(pending, sent);
         else {
-            const uint8_t old = *rs;
-            e->ren = e->sdk;
             uint16_t *const ch = e->kind == FXK_REVERB ? &e->ren.rv.channels : &e->ren.dl.channels;
             const uint16_t ch_max = e->kind == FXK_REVERB ? e->ren.rv.channels_max : e->ren.dl.channels_max;
             const int valid = fx_channels_valid(*ch);
             if (!valid) *ch = ch_max;
-            if (!valid || old != FX_UPDATED) *rs = old;
+            *rs = valid ? fx_pending(pending, sent) : pending;   /* (channels it cannot take: as the SDK, the state kept) */
         }
+        e->is_new = 0;
         e->r_enabled = e->enabled;
         *fx_state(&e->sdk, e->kind) = FX_UPDATED;
+        fx_prepare(e);
     }
 }
+static int32_t fx_pcm(float sample) {   /* a mix sample as the console holds it: an int32 in PCM16 units */
+    const float s = sample * 32768.0f;
+    return !(s == s) ? 0 : s >= 2147483520.0f ? INT32_MAX : s <= -2147483648.0f ? INT32_MIN : (int32_t)lrintf(s);
+}
 static void mix_effect_frame(MixEffect *e, Mix *m) {   /* (the lock held) */
-    static int no_reverb = -1;
-    if (no_reverb < 0) no_reverb = env_on("HOS_AUDIO_NO_REVERB");
     const int8_t *in, *out;
     const int n = fx_channels(&e->ren, e->kind, &in, &out);
-    uint8_t *const rs = fx_state(&e->ren, e->kind);
     int ok = n > 0 && n <= FX_MAX_CH;
     for (int c = 0; ok && c < n; c++) ok = in[c] >= 0 && in[c] < m->buffers && out[c] >= 0 && out[c] < m->buffers;
-    if (!ok) {
-        *rs = FX_UPDATED;
+    if (!ok) return;
+    const int on = e->r_enabled && (e->kind == FXK_BIQUAD ||
+                                    (fx_channels_valid(n) && (e->kind == FXK_DELAY || (e->rvs.ready && !fx_no_reverb()))));
+    if (!on) {   /* switched off: its input to its output as it is (in floats: nothing rounded) */
+        int same = 1;
+        for (int c = 0; c < n; c++) same &= in[c] == out[c];
+        if (same) return;
+        float copy[FX_MAX_CH][FRAME];   /* (all the inputs first: a map that swaps buffers reads none of its output) */
+        for (int c = 0; c < n; c++) memcpy(copy[c], m->buf[in[c]], sizeof copy[c]);
+        for (int c = 0; c < n; c++) memcpy(m->buf[out[c]], copy[c], sizeof copy[c]);
         return;
     }
-    static int32_t mb[MAX_BUF][FRAME];   /* the mix's buffers the effect uses, as the console holds them */
-    for (int c = 0; c < n; c++)
-        for (int k = 0; k < 2; k++) {
-            const int b = k ? out[c] : in[c];
-            for (int i = 0; i < FRAME; i++) {
-                const float s = m->buf[b][i] * 32768.0f;
-                mb[b][i] = !(s == s) ? 0 : s >= 2147483520.0f ? INT32_MAX : s <= -2147483648.0f ? INT32_MIN : (int32_t)lrintf(s);
-            }
-        }
+    static int32_t ib[FX_MAX_CH][FRAME], ob[FX_MAX_CH][FRAME];   /* its inputs and outputs, as the console holds them */
     const int32_t *ip[FX_MAX_CH];
     int32_t *op[FX_MAX_CH];
-    for (int c = 0; c < n; c++) ip[c] = mb[in[c]], op[c] = mb[out[c]];
-    const int on = e->r_enabled;
-    if (e->kind == FXK_REVERB) {
-        if (on && *rs == FX_INITIALIZED) rv_initialize(&e->ren.rv, &e->rvs, 1);   /* (the long pre-delay: revision 3 on) */
-        else if (on && *rs == FX_UPDATING) rv_update(&e->ren.rv, &e->rvs);
-        rv_apply(&e->ren.rv, &e->rvs, on && !no_reverb, ip, op, FRAME);
-    } else if (e->kind == FXK_DELAY) {
-        if (on && *rs == FX_INITIALIZED) dl_initialize(&e->ren.dl, &e->dls);
-        else if (on && *rs == FX_UPDATING) dl_set(&e->ren.dl, &e->dls);
-        dl_apply(&e->ren.dl, &e->dls, on, ip, op, FRAME);
-    } else if (on) {
-        if (*rs == FX_INITIALIZED) memset(e->bqs, 0, sizeof e->bqs);
+    for (int c = 0; c < n; c++) {
+        for (int i = 0; i < FRAME; i++) ib[c][i] = fx_pcm(m->buf[in[c]][i]);
+        ip[c] = ib[c], op[c] = ob[c];
+    }
+    if (e->kind == FXK_REVERB) rv_apply(&e->ren.rv, &e->rvs, 1, ip, op, FRAME);
+    else if (e->kind == FXK_DELAY) dl_apply(&e->ren.dl, &e->dls, 1, ip, op, FRAME);
+    else {
         const BqParam *q = &e->ren.bq;
         const int16_t b[3] = {bq_q14(q->b[0]), bq_q14(q->b[1]), bq_q14(q->b[2])}, a[2] = {bq_q14(q->a[0]), bq_q14(q->a[1])};
         for (int c = 0; c < n; c++) bq_apply(op[c], ip[c], b, a, e->bqs[c], FRAME);
-    } else fx_copy(ip, op, n, FRAME);
+    }
     for (int c = 0; c < n; c++)
-        for (int i = 0; i < FRAME; i++) m->buf[out[c]][i] = (float)mb[out[c]][i] * (1.0f / 32768.0f);
-    *rs = FX_UPDATED;
+        for (int i = 0; i < FRAME; i++) m->buf[out[c]][i] = (float)ob[c][i] * (1.0f / 32768.0f);
 }
 
 static void effects_frame(int mix) {
     /* Preserve insertion order across effect types, e.g. reverb followed by a CPU delay. */
-    static int no_effects = -1;
-    if (no_effects < 0) no_effects = env_on("HOS_AUDIO_NO_EFFECTS");
+    const int others = !fx_no_effects();   /* (HOS_AUDIO_NO_EFFECTS=1: the three not even looked at) */
     uint64_t previous = 0;
     for (;;) {
         uint64_t next = UINT64_MAX;
@@ -968,13 +1048,13 @@ static void effects_frame(int mix) {
             if (auxes[e].used && auxes[e].mix == mix && auxes[e].order > previous && auxes[e].order < next)
                 next = auxes[e].order, aux = e, reverb = other = -1;
         }
-        for (int e = 0; e < MAX_MIX_EFFECTS; e++)
+        for (int e = 0; others && e < MAX_MIX_EFFECTS; e++)
             if (mix_effects[e].used && mix_effects[e].mix == mix && mix_effects[e].order > previous && mix_effects[e].order < next)
                 next = mix_effects[e].order, other = e, reverb = aux = -1;
         if (reverb < 0 && aux < 0 && other < 0) break;
         if (reverb >= 0) reverb_frame(&reverbs[reverb], &mixes[mix]);
         else if (aux >= 0) aux_frame(&auxes[aux], &mixes[mix]);
-        else if (!no_effects) mix_effect_frame(&mix_effects[other], &mixes[mix]);
+        else mix_effect_frame(&mix_effects[other], &mixes[mix]);
         previous = next;
     }
 }
@@ -2853,9 +2933,11 @@ HLE(_ZN2nn5audio25GetI3dl2ReverbInputOutputEPKNS0_15I3dl2ReverbTypeEPaS4_Pii) {
 /* ---- Reverb, Delay, BiquadFilter: AddReverb(config, ReverbType*, buffer, size, SubMixType* / FinalMixType*, channels),
    AddDelay(config, DelayType*, buffer, size, mix, TimeSpan longest delay, channels), AddBiquadFilter(config,
    BiquadFilterType*, mix), their setters, Remove*. As the SDK keeps them: see "the three on the mixes" above. */
-static MixEffect *fx_of(uint64_t obj, int kind) {
+static MixEffect *fx_of(uint64_t obj, int kind) {   /* (a removed one no longer counts; its handle's word in the guest) */
+    if (!obj || !hos_guest_range(obj, 8)) return NULL;
     const int i = get_handle(obj, kind == FXK_REVERB ? K_REVERB : kind == FXK_DELAY ? K_DELAY : K_BIQUAD);
-    return i >= 0 && i < MAX_MIX_EFFECTS && mix_effects[i].used && mix_effects[i].kind == kind ? &mix_effects[i] : NULL;
+    return i >= 0 && i < MAX_MIX_EFFECTS && mix_effects[i].used && !mix_effects[i].released && mix_effects[i].kind == kind
+               ? &mix_effects[i] : NULL;
 }
 static int32_t fx_q14_of(float f) {   /* a float to Q14: toward zero, saturated (NaN: 0) */
     const double d = (double)f * 16384.0;
@@ -2868,18 +2950,18 @@ static void fx_touch(MixEffect *e) {   /* a setter: updating, unless not yet sen
 static const char *const fx_name[3] = {"reverb", "delay", "biquad filter"};
 static void fx_add(Ctx *c, int kind) {
     au_lock();
-    const int m = mix_index(ARG(kind == FXK_BIQUAD ? 2 : 4));
+    const uint64_t mix_obj = ARG(kind == FXK_BIQUAD ? 2 : 4);
+    const int m = mix_obj && hos_guest_range(mix_obj, 8) ? mix_index(mix_obj) : -1;
     int e = 0;
     while (e < MAX_MIX_EFFECTS && mix_effects[e].used) e++;
-    if (e == MAX_MIX_EFFECTS || m < 0) {
+    if (e == MAX_MIX_EFFECTS || m < 0 || !ARG(1) || !hos_guest_range(ARG(1), 8)) {
         au_unlock();
         AUT("audio: %s refused (mix %d)", fx_name[kind], m);
         RET(0x1A9 << 9 | 153);   /* (out of effects: an audio result) */
         return;
     }
     MixEffect *x = &mix_effects[e];
-    rv_free(&x->rvs);
-    dl_free(&x->dls);
+    fx_free(x);
     memset(x, 0, sizeof *x);
     x->used = x->is_new = x->enabled = 1;
     x->kind = kind;
@@ -2898,7 +2980,8 @@ static void fx_add(Ctx *c, int kind) {
         DlParam *p = &x->sdk.dl;
         x->work = ARG(2);
         p->channels_max = p->channels = (uint16_t)ARG(6);
-        p->time_max = (uint32_t)((int64_t)ARG(5) / 1000000);
+        const int64_t time_max = (int64_t)ARG(5) / 1000000;   /* (ours: 0 to DL_MAX_MS) */
+        p->time_max = (uint32_t)(time_max < 0 ? 0 : time_max > DL_MAX_MS ? DL_MAX_MS : time_max);
         p->sample_rate = RATE << 14;
         p->wet_gain = p->dry_gain = 1 << 14;
         put_handle(ARG(1), K_DELAY, e);
@@ -2907,15 +2990,13 @@ static void fx_add(Ctx *c, int kind) {
     AUT("audio: %s %d on mix %d (%d channels)", fx_name[kind], e, m, kind == FXK_REVERB ? (int)ARG(5) : kind == FXK_DELAY ? (int)ARG(6) : 0);
     RET(0);
 }
-static void fx_remove(Ctx *c, int kind) {   /* Remove*(config, type, mix): the work buffer back */
+static void fx_remove(Ctx *c, int kind) {   /* Remove*(config, type, mix): the work buffer back; gone at the update */
     au_lock();
     MixEffect *x = fx_of(ARG(1), kind);
     uint64_t work = 0;
     if (x) {
         work = x->work;
-        rv_free(&x->rvs);
-        dl_free(&x->dls);
-        memset(x, 0, sizeof *x);
+        x->released = 1;   /* (the mixer runs it until the next update, as Aux: fx_commit) */
         G64(ARG(1)) = 0;
     }
     au_unlock();
@@ -2963,17 +3044,21 @@ static void fx_io(Ctx *c, int kind) {   /* Set*InputOutput(type, const int8 *in,
         int8_t *in = kind == FXK_REVERB ? x->sdk.rv.in : kind == FXK_DELAY ? x->sdk.dl.in : x->sdk.bq.in;
         int8_t *out = kind == FXK_REVERB ? x->sdk.rv.out : kind == FXK_DELAY ? x->sdk.dl.out : x->sdk.bq.out;
         int cap = FX_MAX_CH;
-        if (kind != FXK_BIQUAD) {   /* (at most the channels it was added with; initialised again) */
+        if (kind != FXK_BIQUAD) {   /* (at most the channels it was added with) */
             const int max = kind == FXK_REVERB ? x->sdk.rv.channels_max : x->sdk.dl.channels_max;
             cap = max < FX_MAX_CH ? max : FX_MAX_CH;
-            *fx_state(&x->sdk, kind) = FX_INITIALIZED;
         }
         const int n = (int)ARG(3) < cap ? (int)ARG(3) : cap;
+        /* (both maps read whole from the guest before anything changes: a map it cannot read, the call ignored) */
+        if (n > 0 && (!ARG(1) || !ARG(2) || !hos_guest_range(ARG(1), (uint64_t)n) || !hos_guest_range(ARG(2), (uint64_t)n))) {
+            au_unlock();
+            AUT("audio: %s %d: channel maps not in guest memory, ignored", fx_name[kind], (int)(x - mix_effects));
+            return;
+        }
+        if (kind != FXK_BIQUAD) *fx_state(&x->sdk, kind) = FX_INITIALIZED;   /* (initialised again) */
         if (n > 0) {
-            for (int k = 0; k < n; k++) {
-                in[k] = *(const int8_t *)GP(ARG(1) + k);
-                out[k] = *(const int8_t *)GP(ARG(2) + k);
-            }
+            memcpy(in, GP(ARG(1)), (size_t)n);
+            memcpy(out, GP(ARG(2)), (size_t)n);
             if (kind == FXK_REVERB) x->sdk.rv.channels = (uint16_t)n;
             else if (kind == FXK_DELAY) x->sdk.dl.channels = (uint16_t)n;
             else x->sdk.bq.channels = (int8_t)n;
@@ -3021,11 +3106,17 @@ HLE(_ZN2nn5audio20GetReverbInputOutputEPKNS0_10ReverbTypeEPaS4_Pii) {
     au_lock();
     MixEffect *x = fx_of(ARG(0), FXK_REVERB);
     const int n = x ? x->sdk.rv.channels : 0;
-    for (int k = 0; k < n && k < (int)ARG(4) && k < FX_MAX_CH; k++) {
-        *(int8_t *)GP(ARG(1) + k) = x->sdk.rv.in[k];
-        *(int8_t *)GP(ARG(2) + k) = x->sdk.rv.out[k];
+    int k = n < (int)ARG(4) ? n : (int)ARG(4);   /* (the maps' bytes written: at most the count the game gives) */
+    if (k > FX_MAX_CH) k = FX_MAX_CH;
+    /* (every span checked before anything is written: one not in guest memory, nothing written) */
+    const int maps_ok = k <= 0 || (ARG(1) && ARG(2) && hos_guest_range(ARG(1), (uint64_t)k) && hos_guest_range(ARG(2), (uint64_t)k));
+    if (maps_ok && (!ARG(3) || hos_guest_range(ARG(3), 4))) {
+        if (k > 0) {
+            hos_guest_copy(ARG(1), x->sdk.rv.in, (uint64_t)k);
+            hos_guest_copy(ARG(2), x->sdk.rv.out, (uint64_t)k);
+        }
+        if (ARG(3)) G32(ARG(3)) = (uint32_t)n;
     }
-    if (ARG(3)) G32(ARG(3)) = (uint32_t)n;
     au_unlock();
 }
 
@@ -3033,7 +3124,12 @@ HLE(_ZN2nn5audio8AddDelayEPNS0_19AudioRendererConfigEPNS0_9DelayTypeEPvmPNS0_10S
 HLE(_ZN2nn5audio8AddDelayEPNS0_19AudioRendererConfigEPNS0_9DelayTypeEPvmPNS0_12FinalMixTypeENS_8TimeSpanEi) { fx_add(c, FXK_DELAY); }
 HLE(_ZN2nn5audio11RemoveDelayEPNS0_19AudioRendererConfigEPNS0_9DelayTypeEPNS0_10SubMixTypeE) { fx_remove(c, FXK_DELAY); }
 HLE(_ZN2nn5audio11RemoveDelayEPNS0_19AudioRendererConfigEPNS0_9DelayTypeEPNS0_12FinalMixTypeE) { fx_remove(c, FXK_DELAY); }
-HLE(_ZN2nn5audio16IsDelayRemovableEPKNS0_9DelayTypeE) { RET(1); }
+HLE(_ZN2nn5audio16IsDelayRemovableEPKNS0_9DelayTypeE) {   /* switched off, and an update has taken that (as Aux) */
+    au_lock();
+    const MixEffect *x = fx_of(ARG(0), FXK_DELAY);
+    RET(x && !x->enabled && !x->r_enabled);
+    au_unlock();
+}
 #define DL_AT(f) offsetof(FxParam, dl.f)
 HLE(_ZN2nn5audio14SetDelayInGainEPNS0_9DelayTypeEf) { fx_set(c, FXK_DELAY, DL_AT(in_gain), fx_q14_of(farg(c, 0)), "in gain"); }
 HLE(_ZN2nn5audio20SetDelayFeedbackGainEPNS0_9DelayTypeEf) { fx_set(c, FXK_DELAY, DL_AT(feedback), fx_q14_of(farg(c, 0)), "feedback"); }
@@ -3041,10 +3137,16 @@ HLE(_ZN2nn5audio15SetDelayDryGainEPNS0_9DelayTypeEf) { fx_set(c, FXK_DELAY, DL_A
 HLE(_ZN2nn5audio21SetDelayChannelSpreadEPNS0_9DelayTypeEf) { fx_set(c, FXK_DELAY, DL_AT(spread), fx_q14_of(farg(c, 0)), "channel spread"); }
 HLE(_ZN2nn5audio21SetDelayLowPassAmountEPNS0_9DelayTypeEf) { fx_set(c, FXK_DELAY, DL_AT(lowpass), fx_q14_of(farg(c, 0)), "low-pass amount"); }
 HLE(_ZN2nn5audio12SetDelayTimeEPNS0_9DelayTypeENS_8TimeSpanE) {   /* whole ms; a new line: initialised */
-    fx_set(c, FXK_DELAY, DL_AT(time), (int32_t)((int64_t)ARG(1) / 1000000), "time (ms)");
-    au_lock();
+    au_lock();   /* (the time and its new line together: no update between them) */
     MixEffect *x = fx_of(ARG(0), FXK_DELAY);
-    if (x) x->sdk.dl.state = FX_INITIALIZED;
+    if (x) {
+        /* (ours: 0 to the longest delay it was added with, as the SDK asks of it) */
+        const int64_t ms = (int64_t)ARG(1) / 1000000, max = x->sdk.dl.time_max;
+        const uint32_t time = (uint32_t)(ms < 0 ? 0 : ms > max ? max : ms);
+        if (x->sdk.dl.time != time) AUT("audio: delay %d time (ms) %u", (int)(x - mix_effects), time);
+        x->sdk.dl.time = time;
+        x->sdk.dl.state = FX_INITIALIZED;
+    }
     au_unlock();
 }
 HLE(_ZN2nn5audio12GetDelayTimeEPKNS0_9DelayTypeE) {
@@ -3066,7 +3168,7 @@ HLE(_ZN2nn5audio18RemoveBiquadFilterEPNS0_19AudioRendererConfigEPNS0_16BiquadFil
 HLE(_ZN2nn5audio24SetBiquadFilterParameterEPNS0_16BiquadFilterTypeERKNS0_22TBiquadFilterParameterIfEE) {
     au_lock();
     MixEffect *x = fx_of(ARG(0), FXK_BIQUAD);
-    if (x && ARG(1)) {
+    if (x && ARG(1) && hos_guest_range(ARG(1), 24)) {   /* (the whole parameter in guest memory) */
         const int on = *(const uint8_t *)GP(ARG(1)) & 1;
         uint8_t *const s = &x->sdk.bq.state;
         if (*s != FX_INITIALIZED) *s = (x->enabled | !on) ? FX_UPDATING : FX_INITIALIZED;

@@ -4,7 +4,8 @@ host/nn_audio.c, on authored samples: no game, SDK or audio device (tests/audio_
 
 A call host/nn_audio.c does not implement gets the generic import stub's behaviour (x0 = 0, nothing else), as the game
 gets it: before the effects were implemented the mix stayed dry, and the check fails on its first early reflection.
-Then the same with HOS_AUDIO_NO_EFFECTS=1, where every mix is left as it is.
+Each run has both switches cleared but the one it checks: none (every case), HOS_AUDIO_NO_EFFECTS=1 (every mix left
+as it is) and HOS_AUDIO_NO_REVERB=1 (the reverb passes its input, the delay and the filter still run).
 
 python -I -B tests/test_audio_effects.py [--cc clang] [--source host/nn_audio.c]   (default: $CC, else gcc, else clang)
 """
@@ -12,12 +13,15 @@ import argparse
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/compiler_command.py: python -I leaves this folder off)
+from compiler_command import compiler_command, parse_compiler   # noqa: E402
 
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
+SWITCHES = ("HOS_AUDIO_NO_EFFECTS", "HOS_AUDIO_NO_REVERB")
 # (every call the test makes; one the source does not implement is the import stub's)
 CALLS = [
     "_ZN2nn5audio9AddReverbEPNS0_19AudioRendererConfigEPNS0_10ReverbTypeEPvmPNS0_10SubMixTypeEi",
@@ -42,6 +46,11 @@ CALLS = [
     "_ZN2nn5audio15AddBiquadFilterEPNS0_19AudioRendererConfigEPNS0_16BiquadFilterTypeEPNS0_10SubMixTypeE",
     "_ZN2nn5audio26SetBiquadFilterInputOutputEPNS0_16BiquadFilterTypeEPKaS4_i",
     "_ZN2nn5audio24SetBiquadFilterParameterEPNS0_16BiquadFilterTypeERKNS0_22TBiquadFilterParameterIfEE",
+    "_ZN2nn5audio20GetReverbInputOutputEPKNS0_10ReverbTypeEPaS4_Pii",
+    "_ZN2nn5audio21SetDelayChannelSpreadEPNS0_9DelayTypeEf",
+    "_ZN2nn5audio15SetDelayEnabledEPNS0_9DelayTypeEb",
+    "_ZN2nn5audio16IsDelayRemovableEPKNS0_9DelayTypeE",
+    "_ZN2nn5audio18RemoveBiquadFilterEPNS0_19AudioRendererConfigEPNS0_16BiquadFilterTypeEPNS0_10SubMixTypeE",
 ]
 HLE_SECTION = "/* ---- Reverb, Delay, BiquadFilter: AddReverb("
 
@@ -56,15 +65,14 @@ def function(source, marker):
     return source[start:end]
 
 
-def default_cc():
-    return os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "cc"
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default=default_cc())
+    parser.add_argument("--cc")
     parser.add_argument("--source", type=Path, default=ROOT / "host/nn_audio.c")
     args = parser.parse_args()
+    cc = parse_compiler(args.cc) if args.cc is not None else compiler_command("CC", "gcc", "clang")
+    if not cc or not cc[0]:
+        raise SystemExit("missing C compiler (set CC or install gcc or clang)")
     source = args.source.read_text(encoding="utf-8")
     chunks = [
         source[source.index("#define FRAME"):source.index("/* ---- wave buffers")],
@@ -82,13 +90,15 @@ def main():
         directory = Path(tmp)
         (directory / "audio_effects.inc").write_text("\n".join(chunks), encoding="utf-8")
         exe = directory / "audio_effects.exe"
-        subprocess.run([args.cc, "-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+        subprocess.run(cc + ["-std=gnu11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                         "-include", str(ROOT / "gpu/vk/compat/longshot_env.h"),
                         "-Wno-unused-function", "-Wno-unused-variable", "-Wno-unused-parameter",
                         "-I" + str(directory), str(ROOT / "tests/audio_effects_test.c"), "-lm", "-o", str(exe)],
                        check=True, creationflags=flags)
-        for command, env in (([str(exe)], None), ([str(exe), "dry"], dict(os.environ, HOS_AUDIO_NO_EFFECTS="1"))):
-            result = subprocess.run(command, env=env, creationflags=flags, capture_output=True, text=True,
+        clean = {k: v for k, v in os.environ.items() if k.upper() not in SWITCHES}   # (none from the caller's shell)
+        for mode, switch in (("all", None), ("dry", "HOS_AUDIO_NO_EFFECTS"), ("noreverb", "HOS_AUDIO_NO_REVERB")):
+            env = dict(clean, **({switch: "1"} if switch else {}))
+            result = subprocess.run([str(exe), mode], env=env, creationflags=flags, capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", timeout=120)
             print(result.stdout, end="")
             print(result.stderr, end="", file=sys.stderr)

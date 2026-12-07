@@ -438,6 +438,10 @@ pub fn complete(d: &[u8], item: &Item) -> Result<Vec<u8>> {
     }
     let Some(start) = keys_start(d) else { return fail("the key list is missing") };
     let Some((mut keys, end)) = key_list(d, start) else { return fail("the key list is cut short") };
+    // (the list grows by 8 bytes a key: whatever followed it would move, and a table offset pointing there would be wrong)
+    if end != d.len() {
+        return fail("the save has data after the key list");
+    }
     // where each value sits in the table; the first pair of a hash wins, as the game reads it
     let mut place: HashMap<u32, usize> = HashMap::new();
     for (o, sec, h, _) in pairs(d) {
@@ -559,7 +563,6 @@ pub fn complete(d: &[u8], item: &Item) -> Result<Vec<u8>> {
     for k in keys.iter().chain([&0]) {
         out.extend(k.to_le_bytes());
     }
-    out.extend(&d[end..]); // nothing follows the list in the game's files; kept if it ever does
     match Save::read(&out) {
         Some(s) if item.done(&s) => Ok(out),
         _ => fail("the change does not read back"),

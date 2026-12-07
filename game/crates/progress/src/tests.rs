@@ -135,6 +135,18 @@ fn completing_a_line_writes_what_the_game_gives() {
 }
 
 #[test]
+fn completing_a_line_refuses_a_save_with_data_after_the_key_list() {
+    let chest = 1;
+    let l = line(&format!("bool {chest} 0"), "", &format!("set {chest} 1 ; key 5"));
+    let d = save(&[(chest, 0)], &[], &[9]);
+    assert!(complete(&d, &l).is_ok());
+    // the list grows by a key: what follows it would move under any offset that pointed there
+    let mut after = d.clone();
+    after.extend([1u8; 8]);
+    assert!(complete(&after, &l).is_err_and(|e| e.to_string().contains("after the key list")));
+}
+
+#[test]
 fn completing_a_line_by_names_writes_the_named_fields() {
     let (chest, quest) = (hash(b"IsTreasureBoxOpen.Example"), hash(b"Step_Example"));
     let (start, done) = (hash(b"Start"), hash(b"Done"));

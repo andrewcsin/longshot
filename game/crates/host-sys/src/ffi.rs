@@ -268,6 +268,10 @@ unsafe extern "C" {
     /// The frames presented after `since_ns` (the host's clock), oldest first, the last 4 s at most (version 87): their count, `out`
     /// filled up to `cap` of them (the newest).
     pub fn rx_frame_samples(out: *mut crate::settings_link::LsStatsColumn, cap: c_int, since_ns: i64) -> c_int;
+    /// The Insert menu is open: 1, else 0.
+    pub fn rx_menu_open() -> c_int;
+    /// The window's display's refresh in mHz (version 98), 0 not known.
+    pub fn rx_display_refresh_mhz() -> c_int;
     /// A mod's screen effects (version 74): their count, `out` filled up to `cap` of them.
     pub fn rx_renderer_effects(mod_id: *const c_char, out: *mut crate::settings_link::LsEffectStatus, cap: c_int) -> c_int;
 

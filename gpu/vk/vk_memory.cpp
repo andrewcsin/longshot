@@ -1275,20 +1275,6 @@ void memory_stamp_gpu(uint64_t guest, uint64_t size) {
     for (uint64_t p = p0; p <= p1; p++) gpu_pages[(uint32_t)p] = gen_now;
     if (gpu_pages.size() > 2000000) gpu_pages.clear();
 }
-void memory_eng_direct_write(uint64_t guest, uint64_t size) {
-    if (!size) return;
-    {
-        std::lock_guard lk(pools_mu);
-        Pool* p = pool_of(mcx(), guest, size);
-        if (p) {
-            const uint64_t off = guest - p->lo;
-            note_direct_write(*p, off, size, mstream().mem_rec_value);
-            shadow_forget(*p, off, std::min(size, p->hi - p->lo - off));
-        }
-    }
-    // Mark guest pages dirty so any mirrored pool copies the engine list's direct GPU writes into VRAM on next mirror_sync.
-    memory_stamp(guest, size);
-}
 bool gpu_page(uint64_t page) {
     if (!gpu_pages_on()) return false;
     std::lock_guard lk(gpu_pages_mu);
@@ -6476,6 +6462,21 @@ BufferRef gpu_buffer_bind_with_span(uint64_t gpu, uint64_t size, ReadSpan* span_
     } reset;
     tl_span_out = span_out;
     return gpu_buffer_bind(gpu, size, false);
+}
+
+void memory_eng_direct_write(uint64_t guest, uint64_t size) {
+    if (!size) return;
+    {
+        std::lock_guard lk(pools_mu);
+        Pool* p = pool_of(mcx(), guest, size);
+        if (p) {
+            const uint64_t off = guest - p->lo;
+            note_direct_write(*p, off, size, mstream().mem_rec_value);
+            shadow_forget(*p, off, std::min(size, p->hi - p->lo - off));
+        }
+    }
+    // Mark guest pages dirty so any mirrored pool copies the engine list's direct GPU writes into VRAM on next mirror_sync.
+    memory_stamp(guest, size);
 }
 
 // ---- mirrors given back ----

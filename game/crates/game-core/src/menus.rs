@@ -2343,6 +2343,28 @@ mod tests {
     }
 
     #[test]
+    fn where_the_menus_do_not_point_the_tracker_skips_the_map_page_and_keeps_the_screens_type() {
+        // (Linux: `tick` runs the tracker with the pointing off, only for the screen in front and the carousel; #3501)
+        let _alone = lock(&MENU_STATE);
+        host_sys::fake::reset();
+        host_sys::fake::map(0x8000_0000, 0x1000);
+        MAP_PAGE.store(false, Ordering::Relaxed);
+        let panel = screen(0x8000_0200, layout::PANEL_FRAME_VTABLE);
+        let mut s = Screens { seen: [Seen::EMPTY; 24], front_was: 0, none_since: 0 };
+        s.update(panel, 10_000_000_000, false);
+        assert!(!MAP_PAGE.load(Ordering::Relaxed), "the panel's frame alone: no Map page looked for with no pointing");
+        s.update(panel, 10_000_000_000, true);
+        assert!(MAP_PAGE.load(Ordering::Relaxed), "... and looked for where the menus point (Windows)");
+        MAP_PAGE.store(false, Ordering::Relaxed);
+        // (the carousel by the vtable the tracker read as it came, not read again from the screen)
+        let choice = screen(0x8000_0000, layout::ITEM_CHOICE_VTABLE);
+        let mut s = Screens { seen: [Seen::EMPTY; 24], front_was: 0, none_since: 0 };
+        assert!(s.update(choice, 10_000_000_000, false).0);
+        host_sys::fake::write_u64(choice, 0x8400_0000);
+        assert!(s.front_is_item_choice(), "the carousel in front, by the tracker's own record of its type");
+    }
+
+    #[test]
     fn every_callback_names_a_site_of_the_def() {
         for (site, _) in ENGINE_CALLBACKS {
             assert!(game_sites::SiteId::by_name(site).is_some(), "{site}");

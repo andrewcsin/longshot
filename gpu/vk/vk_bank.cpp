@@ -24,6 +24,7 @@ namespace mkwvk {
 // (longshot) the seed's compute programs (vk_shader.cpp seed_program) have no bound program to read their layout from. Translated
 // with Maxwell's table instead, one kept the right key and the wrong storage buffers, and play would have used it as it was
 thread_local const uint8_t* seed_cs_control = nullptr;
+int kept_control(uint64_t serial, uint16_t stage, uint8_t* ctl);   // (vk_shader.cpp: a released program's kept control section)
 namespace {
 
 struct TexReg {
@@ -75,7 +76,6 @@ CsLayout cs_layout_of(const uint8_t* c) {   // (c: the control section from +0x5
     l.push = ((uint32_t)c[0xa9 - 0x58] * 4 + 15) & ~15u;
     return l;
 }
-int kept_control(uint64_t serial, uint16_t stage, uint8_t* ctl);   // (vk_shader.cpp: a released program's kept control section)
 CsLayout cs_layout(const NvnState& s) {
     if (seed_cs_control) return cs_layout_of(seed_cs_control + 0x58);
     static std::mutex mu;

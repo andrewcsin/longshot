@@ -192,6 +192,7 @@ struct Code {
     // control section +0x5b. Set only in programs that write no depth (+0x58, +0x59 and +0x5f are set in those that do)
     bool early_fragment_tests = false;
     uint8_t sph[sizeof(Shader::ProgramHeader)]{};
+    std::array<uint8_t, kControlSize> control{};   // (longshot) the control section lower_stage lowered it from (kept_control)
     bool ok = false;
     std::string why;   // (longshot) not ok: why, for the log ("1 failed" alone said nothing of which program, or why)
 };
@@ -241,13 +242,6 @@ void dump_stage_bytes(const StageBytes& bytes) {   // (RX_VK_DUMP_STAGES: a stag
     }
 }
 
-Code read_code(const nvn_stage_data& sd) {
-    StageBytes bytes;
-    if (!read_stage_bytes(sd, bytes, host->gpu_read)) return {};
-    dump_stage_bytes(bytes);
-    return parse_code(bytes.control.data(), bytes.area, bytes.key);
-}
-
 using SharedCode = std::shared_ptr<const Code>;
 
 // The serial owns its lowered stages. This lookup keeps up to 2 MiB of code bytes to
@@ -269,13 +263,10 @@ SharedCode lower_stage(StageBytes bytes) {
     }
     Code code = parse_code(bytes.control.data(), bytes.area, bytes.key);
     if (!code.ok) return {};
+    code.control = bytes.control;
     auto lowered = std::make_shared<const Code>(std::move(code));
     if (reuse) slot = {std::move(bytes), dev.native_mma, lowered};
     return lowered;
-}
-SharedCode read_live_code(const nvn_stage_data& sd) {
-    StageBytes bytes;
-    return read_stage_bytes(sd, bytes, host->gpu_read) ? lower_stage(std::move(bytes)) : nullptr;
 }
 
 /// A control section and its code, from the game's memory or the archives (the seed)
@@ -1226,8 +1217,10 @@ std::unordered_map<uint64_t, std::vector<SharedCode>> codes;                    
 /// the stages' bytes read at the release on the game's thread (program_keep: a recording may have bound the program), and their
 /// code lowered, or the code the draws before the release made (program_released). codes_of and cs_layout take it, never the
 /// program's memory, which the game may have written since: a recording made before the release and replayed after it draws
-/// with the program as it was. A stage whose bytes did not read at the release has no code here (bytes holds the others): its
-/// draws go without it, as a live read that fails. Let go at a present once no live recording binds the program and no queue's
+/// with the program as it was. A stage whose bytes did not read at the release has no code here (bytes holds the others), unless
+/// a draw before the release lowered it: its draws go without it, as a live read that fails. The code the draws made is the
+/// serial's code, as program_for's picks by serial have it, and a kept compute stage's layout is its code's control section
+/// (kept_control). Let go at a present once no live recording binds the program and no queue's
 /// state has it bound, its code by serial with it (program_kept_drop)
 struct Kept {
     std::vector<StageBytes> bytes;
@@ -1296,12 +1289,14 @@ const Shader::Profile& profile_graphics(VkShaderStageFlags stage) {
 const std::vector<SharedCode>& codes_of(const NvnState& s) {
     auto& v = codes[s.prog.serial];
     if (v.empty() && !kept_codes(s.prog.serial, v)) {
-        for (uint32_t i = 0; i < s.prog.nstage && i < 6; i++) {
-            if (auto code = read_live_code(s.prog.sd[i])) v.push_back(std::move(code));
-        }
+        std::vector<StageBytes> read;
+        for (uint32_t i = 0; i < s.prog.nstage && i < 6; i++)
+            if (StageBytes b; read_stage_bytes(s.prog.sd[i], b, host->gpu_read)) read.push_back(std::move(b));
         // (released during that read, on the game's thread: the game may have written the memory since; the bytes read at
-        // the release, then)
-        if (std::vector<SharedCode> k; kept_codes(s.prog.serial, k)) v = std::move(k);
+        // the release, then, and nothing lowered or dumped from this read)
+        if (!kept_codes(s.prog.serial, v))
+            for (StageBytes& b : read)
+                if (auto code = lower_stage(std::move(b))) v.push_back(std::move(code));
     }
     return v;
 }
@@ -1385,17 +1380,25 @@ uint64_t mesh_key(const Code* task, const Code& mesh, const Code* fs, const Code
 } // namespace
 
 void log_program_stages(const NvnState& s, const char* why) {
+    {
+        std::lock_guard lk(kept_mu);   // (released: its memory is the game's again, not read for a log)
+        if (kept.count(s.prog.serial)) {
+            logf("vk: %s: program %llx, released: its kept code", why, (unsigned long long)s.prog.serial);
+            return;
+        }
+    }
     char line[1024];
     int n = snprintf(line, sizeof line, "vk: %s: program %llx, %u stages:", why, (unsigned long long)s.prog.serial,
                      s.prog.nstage);
     for (uint32_t i = 0; i < s.prog.nstage && i < 6 && n < (int)sizeof line - 32; i++) {
-        uint8_t ctl[0x60]{};
-        host->gpu_read(s.prog.sd[i].control, ctl, sizeof ctl);
+        uint8_t ctl[0x60]{};   // (read as a release reads: no page committed, nothing dumped; a log only)
+        host->nvn_gpu_snapshot(s.prog.sd[i].control, ctl, sizeof ctl);
         uint16_t st = 0;
         uint32_t magic = 0;
         std::memcpy(&magic, ctl, 4);
         std::memcpy(&st, ctl + 0x56, 2);
-        const Code c = read_code(s.prog.sd[i]);
+        StageBytes b;
+        const Code c = read_stage_bytes(s.prog.sd[i], b, host->nvn_gpu_snapshot) ? parse_code(b.control.data(), b.area, b.key) : Code{};
         uint32_t sph0 = 0;
         if (c.ok && !c.code.empty()) std::memcpy(&sph0, c.code.data(), 4);
         n += snprintf(line + n, sizeof line - n, " [%u: stage %u%s, code %#llx, sph type %u bits24-25 %u, isbe %d payload %u]",
@@ -3061,6 +3064,8 @@ int kept_control(uint64_t serial, uint16_t stage, uint8_t* ctl) {
     std::lock_guard lk(kept_mu);
     const auto it = kept.find(serial);
     if (it == kept.end()) return -1;
+    for (const SharedCode& c : it->second.lowered)   // (the code the dispatches run, the draws' before the release or the kept bytes')
+        if (c && c->stage == stage) return std::memcpy(ctl, c->control.data(), kControlSize), 1;
     for (const StageBytes& b : it->second.bytes) {
         uint16_t st = 0;
         std::memcpy(&st, b.control.data() + 0x56, 2);
@@ -3073,10 +3078,13 @@ KeptDropped program_kept_drop(bool (*bound)(uint64_t serial)) {
     const auto owned = [bound](uint64_t s) { return host->nvn_program_bound(s) == 2 || bound(s); };
     {
         std::lock_guard lk(kept_mu);
-        if (std::none_of(kept.begin(), kept.end(), [&](const auto& kv) { return !owned(kv.first); }))
-            return d.now = kept.size(), d;   // (nothing to let go: shader_mu, held through translations, not waited for)
+        d.now = kept.size();
+        if (std::none_of(kept.begin(), kept.end(), [&](const auto& kv) { return !owned(kv.first); })) return d;
     }
-    std::lock_guard lk(shader_mu);   // (codes, then kept: the code lowered by serial goes with the bytes)
+    // (codes, then kept: the code lowered by serial goes with the bytes. shader_mu is held through whole translations: a present
+    // does not wait for one, a later present lets them go)
+    std::unique_lock lk(shader_mu, std::try_to_lock);
+    if (!lk.owns_lock()) return d;
     std::lock_guard kl(kept_mu);
     for (auto it = kept.begin(); it != kept.end();) {
         if (owned(it->first)) {

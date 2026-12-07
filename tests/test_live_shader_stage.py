@@ -24,7 +24,7 @@ FIXTURE = r'''
 #include <vector>
 
 constexpr uint32_t kControlSize = 216;
-struct Code { bool ok = false; uint64_t key = 0; uint8_t source_byte = 0; };
+struct Code { bool ok = false; uint64_t key = 0; uint8_t source_byte = 0; std::array<uint8_t, kControlSize> control{}; };
 struct nvn_stage_data { uint64_t control, data; };
 struct GuestProgram { uint64_t serial; uint32_t nstage; nvn_stage_data sd[6]; };
 struct NvnState { GuestProgram prog; };

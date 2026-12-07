@@ -48,8 +48,17 @@ pub enum Rule {
     KeepWide,
     /// Grown by the screen's extra width (the item preview's panels).
     Grow,
+    /// A tab of the menus' header, or its L or R sign: at the menus' width factor times its place across, the tab bar
+    /// spread over the header as it reaches the picture's edges (Extended).
+    Spread,
+    /// A tab's highlight: drawn as much wider as its tab's place is spread ([`Rule::Spread`]).
+    SpreadWide,
     /// Kept beside the map on the map page.
     KeepTab,
+    /// In a layout drawn over the whole picture while the menus are in the middle 16:9 (the system overlay, kept whole
+    /// for the item wheel's background): drawn at its own shape in the middle 16:9, its across axis and its place
+    /// across times the middle's share of the width (the overlay's header and its prompt bar).
+    Squeeze,
     /// A strip of pause menu pages.
     Strip,
     /// A pane in a strip whose children are its pages' too.
@@ -168,6 +177,9 @@ pub const FULL_LAYOUTS: [&str; 1] = ["LoadingFade_00"];
 
 /// The panes treated by name: layout, pane, rule.
 pub const RULES: &[(&str, &str, Rule)] = &[
+    // (the system overlay, kept whole: its header and its prompts as the menus are, not stretched)
+    ("SystemOverlay_00", "N_Header_00", Rule::Squeeze),
+    ("SystemOverlay_00", "N_Footer_00", Rule::Squeeze),
     // (the HUD: the left gauges are moved by name, their group stays where the pause menu places part of it)
     ("PlayerStatus_00", "N_ScaleL_00", Rule::KeepLook),
     ("PlayerStatus_00", "N_ScaleL_01", Rule::KeepLook),
@@ -192,6 +204,16 @@ pub const RULES: &[(&str, &str, Rule)] = &[
     ("PlusMenu_00", "P_MenuBgAmiibo_00", Rule::Left),
     ("PlusMenu_00", "P_MenuBgArrow_00", Rule::Left),
     ("PlusMenu_00", "P_SystemBg_00", Rule::Left),
+    // (the menus' header, the pause menu's and the panel's: its tabs and L and R signs spread over it, each tab's
+    // highlight as much wider)
+    ("MenuOverlay_00", "Pa_Category_00", Rule::Spread),
+    ("MenuOverlay_00", "Pa_Category_01", Rule::Spread),
+    ("MenuOverlay_00", "Pa_Category_02", Rule::Spread),
+    ("MenuOverlay_00", "Pa_Category_03", Rule::Spread),
+    ("MenuOverlay_00", "T_BtnL_00", Rule::Spread),
+    ("MenuOverlay_00", "T_BtnR_00", Rule::Spread),
+    ("PaMenuCategory_00", "P_PlusMenuBg_00", Rule::SpreadWide),
+    ("PaMenuCategory_00", "P_MinusMenuBg_00", Rule::SpreadWide),
     ("PaCollectMenu_00", "N_ItemAll_00", Rule::Right),
     ("PaCollectMenu_00", "N_Arrow_00", Rule::Right),
     ("PaItemMenu_00", "N_ItemAll_00", Rule::Left),

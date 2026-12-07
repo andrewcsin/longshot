@@ -370,6 +370,8 @@ WIRED = {
     # (read at each recording's start: 0 runs legacy draw/bind_descriptors/begin_pass; 1 runs lean inline guards and
     # O(1) descriptor/pass fast paths; 2 (=check) validates parity against legacy results)
     "RX_VK_DRAW_OVERHEAD_LEAN": "gpu/vk/vk_draw.cpp",
+    # (read at each recording's start: both ways remember the same words of a full push; =check compares them)
+    "RX_VK_PUSH_WORDS_BULK": "gpu/vk/vk_draw.cpp",
     # (the renderer's, through MkwVkHost.ab_value: read at each recording's start; each recording converts one way whole, the
     # ring's y and z words are 1 for every value (filled once, slots at 48 bytes): tests/test_mesh_conv.py flips it between
     # recordings)
@@ -396,6 +398,9 @@ WIRED = {
     # ub_overlay/gpu_buffer_bind paths; when on, inline active-UB envelope bypass,
     # cached SSBO addr/size reuse, and O(1) 64x2-way L1 ReadSpanTable run)
     "RX_VK_UBO_SSBO_FAST": "gpu/vk/vk_draw.cpp",
+    # (read at each recording's start: on, a read span's hit adds its pool's heat with a relaxed load and store; off, the
+    # locked add)
+    "RX_VK_SPAN_HEAT_PLAIN": "gpu/vk/vk_draw.cpp",
 }
 
 
@@ -415,27 +420,19 @@ def wiring_checks():
     for entry, generation in (("rx_nvn_present", "0"), ("rx_nvn_present_trial", "generation")):
         if f"nvn_present_with_generation(t, crop, {generation});" not in block(backend, f"void {entry}("):
             fail("host/rx_backend.c: " + entry + " does not use the shared present dispatch")
-    wrong = host_sets(host_table(backend), [("ab_frame", "hos_ab_frame"), ("mod_keys", "game_mod_keys"),
-                                            ("mods_state", "game_mods_state"), ("ab_value", "host_ab_value")])
+    wrong = host_sets(host_table(backend), [("ab_frame", "hos_ab_frame"), ("ab_value", "host_ab_value")])
     if wrong:
-        fail("host/rx_backend.c: vk_host does not set ab_frame to hos_ab_frame (version 34), the Mods tab's functions to "
-             "the game side's, and ab_value to host_ab_value (version 36): %r" % wrong)
+        fail("host/rx_backend.c: vk_host does not set ab_frame to hos_ab_frame (version 34) "
+             "and ab_value to host_ab_value (version 36): %r" % wrong)
     if "static int host_ab_value(const char *name, int normal) { return hos_ab_value(name, normal); }" not in backend:
         fail("host/rx_backend.c: host_ab_value is not hos_ab_value")
     api = (ROOT / "gpu/vk/vk_api.h").read_text(encoding="utf-8")
     if int(re.search(r"#define MKWVK_API_VERSION (\d+)", api).group(1)) < 36 or \
-            not re.search(r"int \(\*ab_frame\)\(int64_t from_ns, int64_t to_ns\);\n    /\* \(version 63, longshot\) .*?\*/\n"
-                          r"    size_t \(\*mod_keys\)\(", api, re.S) or \
+            "int (*ab_frame)(int64_t from_ns, int64_t to_ns);\n" not in api or \
             ("int (*ab_value)(const char *name, int normal);\n"
              "    /* Version 41: request a live output preview. */\n"
-             "    int (*output_preview_request)(uint32_t width, uint32_t height);\n") not in api or \
-            not re.search(r"int \(\*output_preview_request\)\(uint32_t width, uint32_t height\);\n    /\* \(version 42, longshot\)"
-                          r".*?\*/\n    int \(\*input_record\)\(int start\);\n    int \(\*input_play\)\(int start, int sync, const char \*path\);\n"
-                          r"    void \(\*input_status\)\(MkwVkInputStatus \*out\);\n"
-                          r"    int \(\*input_recording\)\(int i, char \*out, size_t cap\);\n", api, re.S) or \
-            not re.search(r"\(\*game_settings_changed\)\(char \*out, size_t cap\);\s*int \(\*keyboard_counts\)\(int key\);",
-                          re.sub(r"/\*.*?\*/", "", block(api, "typedef struct MkwVkHost {"), flags=re.S)):
-        fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 right before the Mods tab's functions, and "
+             "    int (*output_preview_request)(uint32_t width, uint32_t height);\n") not in api:
+        fail("gpu/vk/vk_api.h: MkwVkHost does not have ab_frame at version 34 and "
              "ab_value (version 36) before the output preview callback")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     if "host->ab_frame ? host->ab_frame(l_at, at) : -1" not in replay:

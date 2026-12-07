@@ -21,6 +21,7 @@ pub const FAKE: bool = cfg!(feature = "fake");
 
 pub mod bindings;
 pub mod ctx;
+pub mod devices;
 #[cfg(feature = "fake")]
 pub mod fake;
 // (generated from host/game_host.h by game/tools/ffi-gen, left as it writes it)
@@ -52,6 +53,9 @@ fn host_str(p: *const c_char) -> Option<String> {
     // function; it is copied out at once.
     Some(unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
 }
+
+/// The calling guest thread's own state, as the game's SDK calls keep it (at a hook site: the game's thread).
+pub mod thread;
 
 /// Guest memory: the host's window over the guest's address space.
 pub mod mem;

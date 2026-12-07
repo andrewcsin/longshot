@@ -48,6 +48,7 @@ struct Texture {
     VkSparseImageMemoryRequirements sparse_req{};
     uint32_t sparse_type = 0;
     VkDeviceSize sparse_align = 0;
+    uint64_t sparse_tl = 0;   // (the binds' timeline value its latest bind signals: its memory is not freed before it)
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     bool cube = false;        // CUBE_COMPATIBLE
     bool astc = false;        // ASTC blocks decoded into RGBA8 (block_w x block_h)
@@ -70,6 +71,7 @@ struct Texture {
     uint32_t runs_maps_gen = ~0u;             // (the GPU mappings' generation the runs were made at)
     bool gpu_written = false; // the GPU rendered, copied or stored into it: the image is the content
     bool only_cleared = false; // (longshot) all the GPU did was clear it: what the CPU writes after still counts (a font cache's glyphs)
+    bool image_empty = false;  // (RX_VK_ASTC_BC1, RX_VK_ASTC_BC5) its image made again holds nothing: the next upload is whole
     uint64_t gpu_gen = 0;     // (the memory generation when the GPU last wrote it: CPU writes after it are taken)
     bool released = false;    // its texture was finalized after the GPU wrote it: CPU writes count again
     uint64_t release_gen = 0;
@@ -129,7 +131,12 @@ bool texture_uploads_recorded();
 void texture_upload_chunk_ending();
 /// The recording's upload command buffer, to record into (its first use orders it after the work before)
 VkCommandBuffer upload_command_buffer();
-/// A copy of an RGBA8 region (decoded ASTC kept as RGBA8) into a texture kept as BC3: through the encoder
+/// Before a texture copy writes a texture kept as BC, or reads one whose blocks a raw copy or blit would not take as they are:
+/// one kept as BC1 or BC5 is made BC3 (BC7 where that is on) and uploaded whole; any other is left as it is. false: it could
+/// not be, and the copy is not to be made
+bool texture_for_copy(Texture* tex);
+/// A copy of an uncompressed region (decoded ASTC kept as RGBA8, or another colour texture) into a texture kept as BC3 (BC7):
+/// through the encoder
 bool texture_copy_into_bc(VkCommandBuffer cmd, Texture* src, uint32_t src_level, uint32_t src_layer, int sx, int sy,
                           Texture* dst, uint32_t dst_level, uint32_t dst_layer, int dx, int dy, uint32_t w, uint32_t h,
                           uint32_t layers);
@@ -280,6 +287,11 @@ extern thread_local bool upload_defer_ok;
 /// The barrier a draw pass starts with: vk_texture.cpp, the rule above its definition (full where anything but draw passes came
 /// since the last full barrier on cmd; else every earlier write made visible to the pass's fragment-side stages)
 void pass_start_barrier(VkCommandBuffer cmd);
+/// The game's barrier with fragment ordering only, made on the same rule (RX_VK_GAME_BARRIER_FRAG): true when made so,
+/// false when it must be a full one
+bool game_fragment_barrier(VkCommandBuffer cmd, int32_t bits);
+/// The game's barriers made so, since the start
+int64_t game_barriers_relaxed();
 /// Pass starts with the fragment-stage barrier, since the start
 int64_t pass_barriers_relaxed();
 void texture_stats(int64_t* uploads, int64_t* astc_gpu, int64_t* bytes_uploaded);

@@ -25,7 +25,7 @@ use crate::wide::{HUD_FULL, HUD_MAX, UiShape};
 use crate::hud::{DEFAULT_PLACEMENT, HudTransform, IDENTITY, hud_transform};
 use crate::names::{Class, Group, LayoutKind, Rule};
 use crate::panes::PaneMem;
-use crate::picture::{KEEP_LOADING_FADE, KEEP_SYSTEM_OVERLAY};
+use crate::picture::{KEEP_COMMON, KEEP_LOADING_FADE, KEEP_SYSTEM_OVERLAY};
 
 /// The most panes noted at once.
 pub const NODES: usize = 1 << 16;
@@ -189,10 +189,17 @@ pub struct Shape {
     pub mex: f32,
     /// A spanning menu pane's width factor.
     pub mwx: f32,
+    /// The width factor a list kept at the screen's width is set up at, whatever Ultrawide menus is: the picture's
+    /// ratio over 16:9 on a wider picture (Extended's [`Shape::mwx`]), 1 otherwise. Its engine counts its item slots
+    /// from that width once; Extended chosen later must find them all there.
+    pub list_wx: f32,
     /// The menus are placed as the HUD is (Extended, on a wider screen).
     pub menus: bool,
     /// The system overlay's layout is planned as a menu's.
     pub overlay: bool,
+    /// The share of the width the middle 16:9 is while the system overlay is kept whole and the menus are not
+    /// ("Centred" on a wider picture): its [`Rule::Squeeze`] panes drawn at that across; 1 otherwise.
+    pub whole_squeeze: f32,
     /// The loading fade's screen is not kept whole: its spanning pane is drawn over the whole picture.
     pub fade_planned: bool,
     /// ... and on a narrower screen its icon is placed as the HUD's.
@@ -224,8 +231,10 @@ impl Default for Shape {
             fill_y: 1.0,
             mex: 0.0,
             mwx: 1.0,
+            list_wx: 1.0,
             menus: false,
             overlay: false,
+            whole_squeeze: 1.0,
             title_ex: 0.0,
             fade_planned: false,
             fade_icon_planned: false,
@@ -261,6 +270,9 @@ pub struct TickOut {
     pub qy: f32,
     /// The log's line when the shape changed.
     pub line: Option<String>,
+    /// The shape changed at this present: the panes of the layouts noted are to make their transforms again
+    /// ([`Ui::remake_all`]), a menu closed now too.
+    pub changed: bool,
 }
 
 /// The plan's work, one entry a node.
@@ -340,7 +352,11 @@ pub struct Ui {
     pub(crate) group_plan: [HudTransform; 3],
     /// The minimap's placement, packed.
     pub(crate) minimap_placement: i32,
-    last: Option<[u32; 14]>,
+    last: Option<[u32; 15]>,
+    /// The [`Rule::Squeeze`] panes of the layouts built, with their layout's address (noted at the build).
+    pub(crate) squeezed: Vec<(u64, u64)>,
+    /// The lists kept at the screen's width whose engines were set up at [`Shape::list_wx`] ([`Ui::list_setup`]).
+    pub(crate) kept: Vec<crate::panes::Kept>,
     last_map_placement: i32,
     tab_layouts: Vec<u64>,
     s: Scratch,
@@ -369,6 +385,8 @@ impl Ui {
             group_plan: [IDENTITY; 3],
             minimap_placement: DEFAULT_PLACEMENT,
             last: None,
+            squeezed: Vec::new(),
+            kept: Vec::new(),
             last_map_placement: DEFAULT_PLACEMENT,
             tab_layouts: Vec::new(),
             s: Scratch::default(),
@@ -465,6 +483,9 @@ impl Ui {
         }
         let overlay = ui.menus && keep_mask & KEEP_SYSTEM_OVERLAY == 0;
         let fade_free = keep_mask & KEEP_LOADING_FADE == 0;
+        let overlay_whole = keep_mask & KEEP_SYSTEM_OVERLAY != 0 && !overlay;
+        let whole_squeeze =
+            if r > GAME * 1.001 && overlay_whole && keep_mask & KEEP_COMMON == 0 { GAME / r } else { 1.0 };
         let title_ex = if moves { title_reach(r, ui.ex) } else { 0.0 };
         if custom {
             self.viewport = (
@@ -502,10 +523,17 @@ impl Ui {
             ui.mex,
             flag(overlay),
             title_ex,
+            whole_squeeze,
         ]
         .map(f32::to_bits);
+        // (the menus' prompt clicks: the system overlay's units span the whole picture while it is kept whole)
+        let overlay_units = if r > 0.0 && keep_mask & KEEP_SYSTEM_OVERLAY != 0 && !overlay { GAME / r } else { 1.0 };
+        game_core::menus::set_system_overlay_units(overlay_units);
+        // (... and the tabs' clicks: the tab bars spread as the plan spreads them, Extended)
+        game_core::menus::set_tab_spread(if ui.menus { ui.mwx() } else { 1.0 });
         let mut line = None;
-        if self.last != Some(now) {
+        let changed = self.last != Some(now);
+        if changed {
             if self.shape.menus != ui.menus {
                 self.menu_generation = self.menu_generation.wrapping_add(1);
             }
@@ -520,8 +548,10 @@ impl Ui {
                 fill_y: ui.fill_y,
                 mex: ui.mex,
                 mwx: ui.mwx(),
+                list_wx: if on && r > GAME * 1.001 { r / GAME } else { 1.0 },
                 menus: ui.menus,
                 overlay,
+                whole_squeeze,
                 fade_planned: fade_free,
                 fade_icon_planned: fade_free && r > 0.0 && r < GAME * 0.999,
                 title_ex,
@@ -559,7 +589,7 @@ impl Ui {
         if on {
             self.plan(place_groups, mem);
         }
-        TickOut { keep_mask, qx: ui.qx, qy: ui.qy, line }
+        TickOut { keep_mask, qx: ui.qx, qy: ui.qy, line, changed }
     }
 
     // ---- the plan ----
@@ -713,6 +743,8 @@ impl Ui {
                     Rule::Keep
                         | Rule::KeepWide
                         | Rule::Grow
+                        | Rule::Spread
+                        | Rule::SpreadWide
                         | Rule::Left
                         | Rule::Right
                         | Rule::Strip
@@ -995,7 +1027,8 @@ impl Ui {
                     }
                 }
             }
-            // (by name: moved out, unless an ancestor already is; preview panels grown by the screen's extra width)
+            // (by name: moved out, unless an ancestor already is; preview panels grown by the screen's extra width;
+            // the menus' tabs and their L and R signs spread about the middle, each tab's highlight as much wider)
             for &i in &used {
                 let n = self.nodes[i];
                 if !live(&n) || !(n.in_hud || n.in_menu) {
@@ -1003,6 +1036,13 @@ impl Ui {
                 }
                 if n.class.rule == Rule::Grow && n.x1 > n.x0 {
                     self.s.wide_new[i] = (n.x1 - n.x0 + 2.0 * self.shape.mex) / (n.x1 - n.x0);
+                }
+                if n.in_menu && n.class.rule == Rule::Spread {
+                    let mid = if n.x1 > n.x0 { (n.x0 + n.x1) * 0.5 } else { n.ox };
+                    self.s.plan_new[i] = (mid - self.s.rest[i]) * (self.shape.mwx - 1.0);
+                }
+                if n.in_menu && n.class.rule == Rule::SpreadWide {
+                    self.s.wide_new[i] = self.shape.mwx;
                 }
                 if !matches!(n.class.rule, Rule::Left | Rule::Right) {
                     continue;

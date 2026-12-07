@@ -623,7 +623,7 @@ pub fn vk_sources(gpu: &Path) -> Vec<PathBuf> {
         );
     }
     out.extend(sorted_files(&vk, |f| f.ends_with(".cpp") && f != NGX_MSVC_RT));
-    out.extend(sorted_files(&vk.join("menu"), |f| f.ends_with(".cpp")));
+    out.extend(sorted_files(&vk.join("settings"), |f| f.ends_with(".cpp")));
     out.extend(sorted_files(&vk.join("texdecode"), |f| f.ends_with(".cpp")));
     out.sort();
     out
@@ -749,6 +749,13 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String]) -> Result<()>
             pgo_extra.push(("profile".to_string(), sha1_smol::Sha1::from(&bytes).digest().to_string().into_bytes()));
             p.notes.push(format!("the Vulkan back end: built with the profile {}", prof.display()));
         }
+    }
+    if linux && vk_lto() {
+        // (the renderer's own files as ThinLTO bitcode, optimised together at its link: draw's helpers in vk_memory.cpp,
+        // vk_texture.cpp and vk_bank.cpp inlined across files. Market, RTX 3090: +0.7 % fps at 720p, +1.2 % at 4K, 1 % lows
+        // +2 %; its link ~5 s longer on 24 threads. RX_VK_LTO=0: each file on its own, as before)
+        pgo_flags.push("-flto=thin".into());
+        p.notes.push("the Vulkan back end: ThinLTO (RX_VK_LTO=0: off)".into());
     }
     if st.tracy {
         pgo_flags.extend(tracy_flags.iter().cloned());
@@ -1013,7 +1020,7 @@ mod tests {
         for f in [
             "vk/vk_draw.cpp",
             "vk/vk_ngx_msvc_rt.cpp",
-            "vk/menu/threads.cpp",
+            "vk/settings/threads.cpp",
             "vk/texdecode/astc.cpp",
             "vk/texdecode/block_linear.cpp",
             "vk/texdecode/texdecode.h",
@@ -1034,7 +1041,7 @@ mod tests {
             got,
             [
                 "vk/eden/a/b.cpp",
-                "vk/menu/threads.cpp",
+                "vk/settings/threads.cpp",
                 "vk/sirit/src/c.cpp",
                 "vk/texdecode/astc.cpp",
                 "vk/texdecode/block_linear.cpp",
@@ -1147,3 +1154,8 @@ mod tests {
 #[cfg(test)]
 #[path = "host_sources_tests.rs"]
 mod host_sources_tests;
+
+/// The renderer's own files compiled to ThinLTO bitcode and optimised together at its link, unless RX_VK_LTO=0.
+pub(crate) fn vk_lto() -> bool {
+    std::env::var("RX_VK_LTO").map_or(true, |v| v.trim() != "0")
+}

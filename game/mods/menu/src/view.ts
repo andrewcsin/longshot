@@ -11,9 +11,11 @@ import type { ModsEntry, ModsPlace } from "./mods.ts";
 /** The `mod` of a declaration the menu makes itself (a tab, a page, a heading, a link, one of its own lines). */
 export const MENU_OWN = "@menu";
 
-/** The links that show only while a row is shown and on (layout.ts `shownWith`), by the link's key. */
-const SHOWN_WITH: ReadonlyMap<string, string> = new Map([...TABS, ...PAGES].flatMap((p) =>
-  p.entries.flatMap((e) => ("link" in e && e.shownWith ? [[e.link, e.shownWith] as const] : []))));
+/** The links that show only while a row is shown and on (layout.ts `shownWith`), by the link's key; `any`: shown whatever
+ *  the row's value (`whateverValue`). */
+const SHOWN_WITH: ReadonlyMap<string, { readonly key: string; readonly any: boolean }> = new Map([...TABS, ...PAGES].flatMap((p) =>
+  p.entries.flatMap((e) => ("link" in e && e.shownWith
+    ? [[e.link, { key: e.shownWith, any: e.whateverValue === true }] as const] : []))));
 
 /** The links' entries of the layout, by key. */
 const LINKS = new Map([...TABS, ...PAGES].flatMap((p) => p.entries.flatMap((e) => ("link" in e ? [[e.link, e] as const] : []))));
@@ -47,8 +49,9 @@ export function ownedOf(states: readonly (SettingsHostRow | null)[]): string {
   return of ? `${on} / ${of}` : "";
 }
 
-/** The rows a link shows with (SHOWN_WITH's): a page's layout changes with their value, not only with what is shown. */
-export const SHOWN_WITH_ROWS: ReadonlySet<string> = new Set(SHOWN_WITH.values());
+/** The rows a link shows with only while they are on (SHOWN_WITH's): a page's layout changes with their value, not only with
+ *  what is shown. */
+export const SHOWN_WITH_ROWS: ReadonlySet<string> = new Set([...SHOWN_WITH.values()].filter((w) => !w.any).map((w) => w.key));
 
 /** The flags of a declaration of the menu's own: none (one object for all of them). */
 const OWN_FLAGS: SettingsHostDecl["flags"] = Object.freeze({ restart: false, presetExempt: false, stopsAtEnds: false,
@@ -59,7 +62,7 @@ const NONE: readonly never[] = Object.freeze([]);
 function own(kind: "tab" | "page" | "heading" | "link" | "line", key: string, page: string, section: string,
   label: string, opens = "", help = "", at?: { after?: string; before?: string; order?: number }): SettingsHostDecl {
   return { key, page, section, kind, label, help, lo: 0, hi: 0, step: 1, default: 0, choices: NONE, opens,
-    verb: "", confirm: "", picks: "", headings: NONE, unit: null, displayScale: null, mod: MENU_OWN, after: at?.after ?? null,
+    choiceHints: NONE, verb: "", confirm: "", picks: "", headings: NONE, unit: null, displayScale: null, mod: MENU_OWN, after: at?.after ?? null,
     before: at?.before ?? null, order: at?.order ?? 0, notPickable: NONE, shownOrder: NONE, flags: OWN_FLAGS };
 }
 
@@ -362,8 +365,11 @@ export interface Found {
   /** Its key (a result's, once). */
   readonly id: string;
   readonly label: string;
+  /** What the search reads after the label and `keywords`: its help, its hint now, its options' hints. */
   readonly help: string;
-  /** Its key's words and, for a link, its page's: English, found in any menu language. */
+  /** What a result shows as its help. */
+  readonly tip: string;
+  /** Its key's words and, for a link, its page's (English, found in any menu language), then its options' names. */
   readonly keywords: string;
   /** The tab or page of the layout it is on, and its heading there ("" none). */
   readonly panel: string;
@@ -395,10 +401,27 @@ export interface SearchPart {
 /** Some of the Mods tab's entries as a part of the index. */
 export function modsPart(entries: readonly ModsEntry[]): SearchPart {
   return {
-    entries: entries.map((e) => ({ id: e.id, label: e.label, help: e.help, keywords: e.keywords, panel: "", heading: "",
-      focus: "", mods: e })),
+    entries: entries.map((e) => ({ id: e.id, label: e.label, help: e.help, tip: e.help, keywords: e.keywords,
+      panel: "", heading: "", focus: "", mods: e })),
     links: [],
   };
+}
+
+/** What a search reads of a row's values beside its help: its options' names, and their hints with the row's hint now.
+ *  The options offered here, and the one it has: not one this PC cannot pick. */
+function optionTexts(d: SettingsHostDecl, now: SettingsHostRow | null): { names: string; hints: string } {
+  const names: string[] = [];
+  const hints: string[] = [];
+  if (d.kind === "choice")
+    d.choices.forEach((name, i) => {
+      const v = d.lo + i;
+      if (v !== now?.value && (d.notPickable.includes(v) || v > d.hi))
+        return;
+      names.push(name);
+      hints.push(d.choiceHints[i] ?? "");
+    });
+  hints.push(now?.hint ?? "");
+  return { names: names.join(" "), hints: hints.join(" ") };
 }
 
 /** The rows and links of the page `source` (SEARCHED), from its declarations laid out: those shown (as the pages show
@@ -424,8 +447,10 @@ export function searchPart(source: string, decls: readonly SettingsHostDecl[],
         continue;
       // (a binding is on the Keyboard page, listed from the Controls page's)
       const binds = row.kind === "binding" || row.key === "bindings_reset";
-      entries.push({ id: row.key, label: row.label, help: row.help,
-        keywords: `${row.key} ${row.opens}`.replace(/[_:-]+/g, " "), panel: binds ? "controls_keys" : panel.key,
+      const options = optionTexts(row, stateOf(row.key));
+      entries.push({ id: row.key, label: row.label, help: `${row.help} ${options.hints}`, tip: row.help,
+        keywords: `${`${row.key} ${row.opens}`.replace(/[_:-]+/g, " ")} ${options.names}`,
+        panel: binds ? "controls_keys" : panel.key,
         heading: binds ? "" : heading, focus: row.kind === "binding" ? `${row.key}:key${BIND.keys[0]}` : row.key });
     }
   }
@@ -565,6 +590,7 @@ export const UPSCALER = {
   XESS: 7,
   XESS_AA: 8,
   SGSR2: 9,
+  MAKO: 10,
 } as const;
 
 /** Fixed Render resolution stop percents by INI value 0..9 (`gpu/vk/upscaler_rows.h kPercent`). */
@@ -614,7 +640,7 @@ export function upscalerLabels(d: SettingsHostDecl, values: readonly number[], t
 }
 
 /** The Upscaler (`dlss`) row's values as it lists them: Off first, then the engines alone (the game's own, DLSS,
- *  FSR 3.1, FSR 4, XeSS, GSR 2), each that runs here (`d.notPickable` leaves out the others, but the engine of `now`). DLAA, FSR 4's and XeSS's
+ *  FSR 3.1, FSR 4, XeSS, GSR 2, MAKO), each that runs here (`d.notPickable` leaves out the others, but the engine of `now`). DLAA, FSR 4's and XeSS's
  *  native AA are their engine's 100% on the Render resolution row, so the row shows their engine while they run. */
 export function upscalerEngines(d: SettingsHostDecl, now: number): number[] {
   const engine = upscalerEngine(now);
@@ -634,7 +660,7 @@ export function upscalerEngines(d: SettingsHostDecl, now: number): number[] {
 export function resolutionStops(upscaler: number): readonly number[] {
   if (nativeUpscalerOf(upscaler) !== null)
     return SLIDER_STOPS;
-  if (upscaler === UPSCALER.FSR3 || upscaler === UPSCALER.SGSR2)
+  if (upscaler === UPSCALER.FSR3 || upscaler === UPSCALER.SGSR2 || upscaler === UPSCALER.MAKO)
     return FSR3_STOPS;
   if (upscaler === UPSCALER.OFF)
     return OFF_STOPS;
@@ -857,8 +883,8 @@ export function pageLines(decls: readonly SettingsHostDecl[], page: string,
       continue;
     const withKey = d.kind === "link" ? SHOWN_WITH.get(d.key) : undefined;
     if (withKey !== undefined) {
-      const w = stateOf(withKey);
-      if (!w || !w.shown || w.value === 0)
+      const w = stateOf(withKey.key);
+      if (!w || !w.shown || (!withKey.any && w.value === 0))
         continue;
     }
     if (pending) {

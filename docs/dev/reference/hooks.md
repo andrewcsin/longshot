@@ -241,8 +241,9 @@ At least one of `calls`, `strings` or `words` is given: those are searched in th
 places first, and the functions those places are in are tested against the rest. More than 256 places for that one is a
 fault (too general). More than one function passing stops the lift, naming them; none stops it with the nearest misses:
 each function that failed, and the tests it failed. Beside a `signature`, a fingerprint is a check: both must find the
-same function. No site of the supported build's needs one yet. A fingerprint is for a second build, where it
-tells the functions apart that a signature would have to find again.
+same function. A fingerprint is for a second build, where it tells the functions apart that a signature would have to
+find again, and for a site whose function is found without instruction words: `actors.guard` is found by its calls
+and its size alone.
 
 ### What a table may hold
 
@@ -765,7 +766,7 @@ game's thread wrapper and its core cache). No game
 address of a build is written in the host's C for these; a build that names none leaves that code inert.
 
 `turf.sceneManager` and `turf.resourceVtable` are still in the list, from the grass system mod's per-area turf profiles;
-those are gone (the simulated turf is the renderer's, `gpu/vk/menu/sim_turf.cpp`), and nothing reads the two now.
+those are gone (the simulated turf is the renderer's, `gpu/vk/settings/sim_turf.cpp`), and nothing reads the two now.
 
 ## Adding a site
 

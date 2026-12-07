@@ -692,15 +692,6 @@ int game_builder_said(const char *key, char *out, size_t cap);
 // 0 (why on stderr, by [`start`]'s log). The host refuses the start on 0.
 int game_builder_started(void);
 
-// The builder's `open` (a link under Longshot's pages, or a log or bug report's file or folder; the builder's rule,
-// build_driver::game_ops): 1 opened, 0 not (refused, busy or failed), -1 when the game has no channel to a builder.
-// The renderer's `MkwVkHost` (host/rx_backend.c) and the host's callers, any thread but a frame's (it waits for the answer).
-//
-// # Safety
-//
-// `what` is null or a NUL-terminated string.
-int game_builder_open(const char *what);
-
 // The builder's `message_box` (build_driver::channel: the game's warning shown by the builder, the sandboxed game
 // running no program for it): 1 shown, 0 not (refused, or none could be shown), -1 when the game has no channel to a
 // builder (the host shows it itself, host/posix/win32_posix.c MessageBoxA). Any thread but a frame's: it waits until
@@ -736,24 +727,6 @@ int game_builder_trust(const char *id, const char *key, const char *value);
 //
 // `path` is null or a NUL-terminated string.
 int game_builder_perf_send(const char *path);
-
-// The builder's `save_download` (build_driver::game_ops): `size` bytes at `data` saved as `name` (a name of Longshot's,
-// `longshot-<...>.zip`) in the player's Downloads folder, the folder opened when `show`. The bytes go as a file of the
-// game's own, never a path: Linux a memory file beside the request; Windows a temporary file the builder duplicates
-// the handle of. 1 saved (`where`: 0 Downloads, 1 the home folder; `dir`, `cap` bytes, the folder), 0 not, -1 no
-// channel to a builder. The renderer's `MkwVkHost`, any thread but a frame's.
-//
-// # Safety
-//
-// `name` is null or a NUL-terminated string; `data` points at `size` readable bytes (or `size` is 0); `dir` is null
-// or points at `cap` writable bytes; `where_` is null or points at a writable c_int.
-int game_builder_save_download(const char *name,
-                               const void *data,
-                               size_t size,
-                               int show,
-                               char *dir,
-                               size_t cap,
-                               int *where_);
 
 // The builder's `bug_report` (build_driver::game_ops, build_driver::bug_report): the Insert menu's Bug report written by
 // the builder from what only the game knows (`version`, `gpu`, `options`: NUL-terminated texts) and the picture
@@ -952,14 +925,30 @@ int game_builder_pad_battery(void *pad);
 // game/game.h `game_builder_pad_touch`: the first finger across the touchpad, 0 to 1000, or -1.
 int game_builder_pad_touch(void *pad);
 
-// game/game.h `game_builder_deck_imu`: the Steam Deck's own sensors wanted from the next poll on (`want`: no pad
-// with sensors of its own and Motion controls on; 0 stops the builder's reader, its setting put back), and the last
-// poll's reading into `accel` and `gyro` (SDL's frame and units: m/s², rad/s): 1, or 0 with none. The poll thread.
+// game/game.h `game_builder_hid_imu`: a controller's own sensors wanted of the builder from the next poll on, read
+// from its HID device (`families`: bit 0 the Steam Deck's built-in controls, 1 the Steam Controller, 2 the
+// DualSense, 0 none, which stops the builder's reader: a Deck's setting put back, a Steam Controller's sensors left
+// as they are; `options` bit 0: a Steam Controller's sensors may be turned on; `prefer`: the Steam
+// Input stand-in pad used last, `vendor << 16 | product`, or 0), and the last poll's reading into `accel` and `gyro`
+// (SDL's frame and units: m/s², rad/s), its `family`, `serial` (another each time the device read changes),
+// `input_age_ms` (since its own buttons or sticks last changed, `UINT32_MAX` never), `device` (the device's id, the
+// same while it stays plugged in, never 0) and `pad` (the id of the pad SDL opened on the same node, as
+// `game_builder_pad_id` gives it: the same controller; 0 none): 1, or 0 with none. The poll thread.
 //
 // # Safety
 //
-// `accel` and `gyro` are each null or point at three writable floats.
-int game_builder_deck_imu(int want, float *accel, float *gyro);
+// `accel` and `gyro` are each null or point at three writable floats; `family`, `serial`, `input_age_ms`, `device` and
+// `pad` each null or point at one writable `uint32_t`.
+int game_builder_hid_imu(uint32_t families,
+                         uint32_t options,
+                         uint32_t prefer,
+                         float *accel,
+                         float *gyro,
+                         uint32_t *family,
+                         uint32_t *serial,
+                         uint32_t *input_age_ms,
+                         uint32_t *device,
+                         uint32_t *pad);
 
 // The live input file's `"!cheat <action>"` (test runs, `host/nn_hid.c`): kept, and taken at the next acquire phase
 // ([`take_live`]); a later one before then takes its place. Any thread.
@@ -1121,6 +1110,14 @@ uint64_t game_clock_read_lr(void);
 // (`host/nn_vi.c`'s `fps_refresh`) counts a movie as playing for a quarter second after it. Any thread.
 int64_t game_movie_seen_ns(void);
 
+// Whether a menu of the game's is up, 1 or 0: the title screen or the file select, the pause menu or the game over
+// screen. The host runs and presents them at the display's refresh (`host/nn_vi.c`'s `fps_refresh`). Any thread.
+int game_menu_up(void);
+
+// Whether a loading screen is up, 1 or 0: a map loads (`Sequence_IsLoadingBanc`) and the title screen, on which the flag
+// stays set, is not up. The host presents it at 60 a second at most (`host/nn_vi.c`'s `present_period`). Any thread.
+int game_loading(void);
+
 // The fast-forward multiplier the host wants this frame, in percent: 100 when the Fast-forward trigger is off or not
 // held, else the Fast-forward speed setting (150 to 400). The host calls it once per present, just before
 // `game_presented`, so the real-time step that frame reads the new speed (`game_core::video::set_fast_forward_percent`).
@@ -1196,6 +1193,26 @@ void game_setting_text(const char *key, int value, char *out, size_t cap);
 // `out` writable for `cap` bytes.
 void game_settings_changed(char *out, size_t cap);
 
+// A present's start, before the renderer takes the UI's keys: the menu's keys and buttons taken and acted on
+// (`flags`: `MKW_UI_BEGIN_*`). `MKW_UI_SHELL_*`; `reserved`: eight words, a bit a virtual-key code that is the game's
+// this present.
+//
+// # Safety
+//
+// `reserved` null or writable for eight words. The renderer's presents, one at a time.
+uint32_t game_ui_begin(uint32_t flags, uint32_t *reserved);
+
+// Whether the Insert menu is open, 1 or 0. Any thread.
+int game_insert_menu_open(void);
+
+// What is up, for the control bridge's status: a JSON object into `out` (`cap` bytes; `{}` when it does not fit), its
+// length. Any thread.
+//
+// # Safety
+//
+// `out` null or writable for `cap` bytes.
+int game_menu_control_state(char *out, int cap);
+
 // The start's own arguments (testing.c's `modrt_tests_args`, dev.c's `modrt_dev_args`): `--mod-dev` is dev mode;
 // `--mod-tests <folder>` (else `HOS_MOD_TESTS`) sets the test mode's switches ([`plan`]) and makes and empties the
 // results' folder. -1: the game starts; 2: a path too long (said on stderr), the run
@@ -1205,23 +1222,6 @@ void game_settings_changed(char *out, size_t cap);
 //
 // `argv` must be null or hold `argc` pointers, each null or a NUL-terminated string (UTF-8).
 int game_start_args(int argc, char *const *argv);
-
-// The serial of the permission prompt waiting for the player's answer (0 none: the renderer opens the menu for the Mods
-// tab system mod to show it) and a number for the mods' order and switches (0 while they are the start's: the restart
-// question names them). Any thread.
-//
-// # Safety
-//
-// Each pointer null or writable.
-void game_mods_state(uint32_t *prompt, uint64_t *changed);
-
-// [`mod_keys`] of the newest snapshot into `out` (`cap` bytes, cut at a line's end when it is too long): the bytes the
-// whole text takes, so a caller with too little room can ask again. The renderer's menu thread.
-//
-// # Safety
-//
-// `out` null or writable for `cap` bytes.
-size_t game_mod_keys(char *out, size_t cap);
 
 // `longshot --version [--json]`, `longshot --help` (and `longshot mod`, which points at the builder): the host's main
 // calls this first, with its own `argc` and `argv`. The command's exit code, or -1 when the command line is not the
@@ -1424,13 +1424,6 @@ int game_prompts_layouts_write(const struct GamePromptsRun *rs,
                                size_t *put_back,
                                size_t *outside);
 
-// The face (`HOS_PROMPT_*`) and the controls (`GAME_PROMPTS_BINDS` ints) the game is to show now.
-//
-// # Safety
-//
-// `bind` readable for `GAME_PROMPTS_BINDS` ints (or null: nothing changes).
-void game_prompts_now(int face, const int *bind);
-
 // The build drew the keyboard face (1) or not (0).
 void game_prompts_keyboard_built(int on);
 
@@ -1444,13 +1437,13 @@ void game_prompts_font_served(uint32_t n, const uint8_t *head);
 // Where the game keeps the served font (`font.glyphRender` found it), 0 not yet.
 uint64_t game_prompts_font_at(void);
 
-// A new font (`otf`, `n` bytes decrypted, behind its header) written where the game keeps it, the keys' codes given
-// out kept: 1 written (the texts follow from now on), 0 the font is no longer there, -1 nothing to write over.
+// Installs the font built for `face` and `bind` and publishes that same mapping for text. Keeps allocated key slots.
+// Returns 1 when written, 0 when the font has moved, and -1 when there is nothing to write over.
 //
 // # Safety
 //
-// `otf` writable for `n` bytes (it is changed: the keys' codes pointed).
-int game_prompts_font_write(uint8_t *otf, size_t n);
+// `otf` writable for `n` decrypted bytes after the file header; `bind` readable for `GAME_PROMPTS_BINDS` ints.
+int game_prompts_font_write(uint8_t *otf, size_t n, int face, const int *bind);
 
 // The face and the controls into the decrypted font's format 4 subtables (`otf`, `n` bytes, behind its header): how
 // many buttons bound.
@@ -1584,6 +1577,15 @@ void hos_wide_ui_tick(struct GameWideSides *out);
 // The HUD toggle's key was pressed (`host/nn_hid.c`): the gameplay HUD hidden or shown again. Nothing while the
 // widescreen mod is off.
 void hos_gameplay_hud_toggle(void);
+
+// A movie file the game opened (`host/nn_fs.c`'s OpenFile, a `.webm` read open, once it is open): which movie the
+// widescreen mod's movie site draws, the title screen's or a story movie (`sysmod_widescreen::movie_opened`). Any
+// thread.
+//
+// # Safety
+//
+// `guest` null or NUL-terminated.
+void hos_movie_opened(const char *guest);
 
 // 0 while no pack has replaced a texture in this run, else a number that changes when the replacements do. Any thread.
 uint64_t game_texture_replacements_generation(void);

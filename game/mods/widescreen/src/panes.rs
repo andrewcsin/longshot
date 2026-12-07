@@ -163,12 +163,22 @@ impl Ui {
     pub fn placed(&mut self, mem: &mut impl PaneMem, pane: u64, parent: u64, scope: Scope) {
         if let Some(i) = self.find(pane) {
             let n = &self.nodes[i];
-            if !self.shape.menus || !n.in_menu || n.wide <= 1.0 {
+            // (a list kept at the screen's width keeps the menus' width given at the change: the plan reaches it
+            // only at the next present, after it has laid its items out as it opens)
+            let kept = self.shape.menus && self.kept.iter().any(|k| k.pane == pane);
+            if !kept && (!self.shape.menus || !n.in_menu || n.wide <= 1.0) {
                 self.restore_width(mem, i, pane);
             }
         }
         if !self.shape.on {
             return; // (off: the transforms are the game's)
+        }
+        let squeeze = self.shape.whole_squeeze;
+        if squeeze < 1.0 && self.squeezed.iter().any(|&(p, l)| p == pane && mem.alive(p, l)) {
+            // (the system overlay's header or prompt bar, its layout drawn over the whole picture: at its own shape in
+            // the middle 16:9, across axis and place across times the middle's share; its panes are made from it)
+            mem.scale_transform(pane, 3, squeeze);
+            mem.set_x(pane, mem.x(pane) * squeeze);
         }
         let pn = self.find(parent).map(|p| self.nodes[p]);
         if parent != 0 && !pn.is_some_and(|p| p.layout != 0 && !p.dead && p.tree) {
@@ -200,6 +210,11 @@ impl Ui {
         let (ax, ay) = (origin % 3, origin / 3 % 3);
         let layout = mem.layout_of(pane);
         let layout_changed = self.nodes[i].layout != layout;
+        if parent == 0 && layout_changed {
+            // (a layout's root first seen: its squeezed panes noted, before the panes made from it are placed. A layout
+            // built before the mod started, as after the mod is switched off and on, gets no ui.layoutBuilt)
+            self.note_squeezed(mem, layout);
+        }
         if layout_changed || self.nodes[i].reclassify {
             let (class, lname) = mem.classify(pane, layout);
             let n = &mut self.nodes[i];
@@ -347,28 +362,70 @@ impl Ui {
         (wide, tall)
     }
 
-    /// A layout's panes just built (`hos_wide_ui_built`, the site `ui.layoutBuilt`): a list kept at the screen's
-    /// width is widened now. It lays out its items by its width as it opens, before it is first placed: widened only
-    /// then, its items stayed where the 16:9 width put them, one item off the selection, until the selection moved.
-    pub fn built(&mut self, mem: &mut impl PaneMem, layout: u64) {
-        if !self.shape.menus {
+    /// A layout's panes just built (the site `ui.layoutBuilt`), or its root first placed ([`Ui::placed`]): its
+    /// [`Rule::Squeeze`] panes noted (the system overlay's header and prompt bar), the ones of layouts let go forgotten.
+    pub fn note_squeezed(&mut self, mem: &impl PaneMem, layout: u64) {
+        self.squeezed.retain(|&(p, l)| l != layout && mem.alive(p, l));
+        let panes = mem.layout_panes(layout);
+        let Some(&root) = panes.first() else { return };
+        if !mem.classify(root, layout).0.overlay {
             return;
         }
-        for pane in mem.layout_panes(layout) {
-            if !self.widen_kept_list(mem, layout, pane) {
-                return;
+        for pane in panes {
+            if mem.classify(pane, layout).0.rule == Rule::Squeeze {
+                self.squeezed.push((pane, layout));
+            }
+        }
+    }
+
+    /// A layout's panes just built (`hos_wide_ui_built`, the site `ui.layoutBuilt`): a list kept at the screen's
+    /// width is given the width of the shape now. It lays out its items by its width as it opens, before it is first
+    /// placed: widened only then, its items stayed where the 16:9 width put them, one item off the selection, until the
+    /// selection moved. With the menus not placed, a list set up wider for its slots ([`Ui::list_setup`]) is put back
+    /// to the game's width, the slots past it cut off.
+    pub fn built(&mut self, mem: &mut impl PaneMem, layout: u64) {
+        if self.shape.menus {
+            for pane in mem.layout_panes(layout) {
+                if !self.widen_kept_list(mem, layout, pane) {
+                    return;
+                }
+            }
+            return;
+        }
+        let wx = self.shape.list_wx;
+        for k in &self.kept {
+            if k.layout == layout && mem.alive(k.pane, k.layout) && mem.w(k.pane) == k.game_w * wx {
+                mem.set_w(k.pane, k.game_w);
             }
         }
     }
 
     /// A list's engine about to be set up (`hos_wide_ui_list_setup`, the site `ui.listSetup`; its layout and its own
-    /// pane): a list kept at the screen's width is widened now, before the layout is built. The engine counts its item
-    /// slots here from its pane's width, once: counted at 16:9, the item quick select's carousel kept 10 slots, and the
-    /// items past them on a wider screen got none and were not drawn (the right side cut off as the selection moved
-    /// right).
+    /// pane): a list kept at the screen's width is widened now, before the layout is built, to the widest shape's
+    /// width ([`crate::ui::Shape::list_wx`]) whatever Ultrawide menus is. The engine counts its item slots here from its
+    /// pane's width, once: counted at 16:9, the item quick select's carousel kept 10 slots, and the items past them on
+    /// a wider screen got none and were not drawn (the right side cut off as the selection moved right), Extended
+    /// chosen in the game too. Its build gives it the width of the shape now ([`Ui::built`]).
     pub fn list_setup(&mut self, mem: &mut impl PaneMem, layout: u64, pane: u64) {
+        let wx = self.shape.list_wx;
+        if wx <= 1.0
+            || (mem.flags(pane) >> 22) & 0xf != TYPE_HOST
+            || mem.classify(pane, layout).0.rule != Rule::KeepWide
+        {
+            return;
+        }
+        // (its width as the game made it: a node's, where ours is on it now)
+        let game_w = self
+            .find(pane)
+            .map(|i| self.nodes[i])
+            .filter(|n| n.size_set != 0.0 && mem.w(pane) == n.size_set)
+            .map_or(mem.w(pane), |n| n.size_game);
+        self.kept.retain(|k| k.pane != pane && mem.alive(k.pane, k.layout));
+        self.kept.push(Kept { pane, layout, game_w });
         if self.shape.menus {
             self.widen_kept_list(mem, layout, pane);
+        } else {
+            mem.set_w(pane, game_w * wx);
         }
     }
 
@@ -401,8 +458,8 @@ impl Ui {
 
 impl Ui {
     /// The mod stops: every pane still noted is put back as the game makes it (a list's width as it was, its
-    /// transform made again by the game at its next calculate pass), and nothing is noted any more. From the main
-    /// thread, between the game's frames.
+    /// transform made again by the game at its next calculate pass), so is every pane of a layout with squeezed panes,
+    /// and nothing is noted any more. From the main thread, between the game's frames.
     pub fn release(&mut self, mem: &mut impl PaneMem) {
         for i in 0..self.nodes.len() {
             let n = self.nodes[i];
@@ -412,8 +469,64 @@ impl Ui {
             self.restore_width(mem, i, n.key);
             mem.mark_transform(n.key);
         }
+        // (the layouts with squeezed panes: every pane of each made again, as the start's forced pass does. The header
+        // and prompt bar are no noted panes, and the game did not remake them from their marked root)
+        let mut squeezed: Vec<u64> = self.squeezed.iter().filter(|&&(p, l)| mem.alive(p, l)).map(|&(_, l)| l).collect();
+        squeezed.sort_unstable();
+        squeezed.dedup();
+        for layout in squeezed {
+            for pane in mem.layout_panes(layout) {
+                mem.mark_transform(pane);
+            }
+        }
         *self = Ui::new();
     }
+
+    /// The shape changed (a row changed while the game runs, [`crate::ui::TickOut::changed`]): every pane of every
+    /// layout noted marked for its transform to be made again. The game makes a pane's transform again only when it is
+    /// marked, and not a marked root's panes; the tick's forced presents reach only the layouts drawn in them, so a menu
+    /// closed then kept the shape it was opened at (Extended chosen in the game left the pause menu and the item wheel
+    /// in the middle 16:9 until the next start). Marked, each is made again the next time it is drawn, by the plan of
+    /// the new shape. From the main thread, between the game's frames.
+    pub fn remake_all(&mut self, mem: &mut impl PaneMem) {
+        let mut layouts: Vec<u64> = self
+            .nodes
+            .iter()
+            .filter(|n| n.key != 0 && !n.dead && n.layout != 0 && mem.alive(n.key, n.layout))
+            .map(|n| n.layout)
+            .collect();
+        layouts.sort_unstable();
+        layouts.dedup();
+        for layout in layouts {
+            for pane in mem.layout_panes(layout) {
+                mem.mark_transform(pane);
+            }
+        }
+        // (a list kept at the screen's width given the new shape's width now, closed or not: it lays its items out
+        // around the selection from its width as it next opens, before the plan reaches it)
+        self.kept.retain(|k| mem.alive(k.pane, k.layout));
+        for k in self.kept.clone() {
+            mem.set_w(k.pane, k.game_w);
+            if let Some(i) = self.find(k.pane) {
+                self.nodes[i].size_set = 0.0;
+            }
+            if self.shape.menus {
+                self.widen_kept_list(mem, k.layout, k.pane);
+            }
+            mem.mark_rect(k.pane);
+        }
+    }
+}
+
+/// A list kept at the screen's width whose engine was set up at [`crate::ui::Shape::list_wx`] ([`Ui::list_setup`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Kept {
+    /// Its own pane.
+    pub pane: u64,
+    /// Its layout.
+    pub layout: u64,
+    /// Its width as the game made it.
+    pub game_w: f32,
 }
 
 #[cfg(test)]
@@ -671,6 +784,166 @@ mod tests {
     }
 
     #[test]
+    fn a_system_overlay_kept_whole_has_its_header_and_prompts_at_their_own_shape_in_the_middle() {
+        const OVERLAY: u64 = 0x4000;
+        const FOOTER: u64 = 0x6_0000;
+        const BACKGROUND: u64 = 0x6_00b0;
+        let mut mem = FakeMem::default();
+        mem.add(0x5_ff00, OVERLAY, ("SystemOverlay_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        mem.add(FOOTER, OVERLAY, ("SystemOverlay_00", "N_Footer_00"), [0.0, 0.0, 3840.0, 200.0]);
+        mem.add(BACKGROUND, OVERLAY, ("SystemOverlay_00", "P_UpSh_00"), [0.0, 0.0, 3840.0, 200.0]);
+        let mut ui = Ui::new();
+        ui.note_squeezed(&mem, OVERLAY);
+        let mut at = |ratio: f32, keep_mask: u32, menus_extended: bool| {
+            let inp = TickIn {
+                ratio,
+                hud_layout: 0,
+                menus_extended,
+                keep_mask,
+                keep_forced: false,
+                placements: [DEFAULT_PLACEMENT; 3],
+            };
+            ui.tick(&inp, &mem);
+            for pane in [FOOTER, BACKGROUND] {
+                let p = mem.panes.get_mut(&pane).unwrap();
+                (p.x, p.xx, p.yy) = (960.0, 1.0, 1.0);
+                ui.placed(&mut mem, pane, 0x5_ff00, Scope::default());
+            }
+            let (f, b) = (mem.get(FOOTER), mem.get(BACKGROUND));
+            assert_eq!((b.x, b.xx), (960.0, 1.0), "the overlay's background stays over the whole picture");
+            assert_eq!(f.yy, 1.0);
+            (f.x, f.xx)
+        };
+        // 21:9, the menus centred: the overlay kept whole (the item wheel's background), its prompts in the middle 16:9
+        let k = (16.0 / 9.0) / (21.0 / 9.0);
+        assert_eq!(at(21.0 / 9.0, 0x15, false), (960.0 * k, k));
+        // Full width asks for the stretch, and 16:9 has none
+        assert_eq!(at(21.0 / 9.0, 0x1f, false), (960.0, 1.0));
+        assert_eq!(at(0.0, 0x15, false), (960.0, 1.0));
+    }
+
+    #[test]
+    fn a_system_overlay_built_before_the_mod_started_has_its_prompts_squeezed_from_its_root_s_first_placing() {
+        // (the mod switched off and on again while SystemOverlay_00 stays built: no ui.layoutBuilt for it, but the
+        // start's forced pass places its root, then the panes made from it)
+        const OVERLAY: u64 = 0x4000;
+        const ROOT: u64 = 0x5_ff00;
+        const FOOTER: u64 = 0x6_0000;
+        const BACKGROUND: u64 = 0x6_00b0;
+        let mut mem = FakeMem::default();
+        mem.add(ROOT, OVERLAY, ("SystemOverlay_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        mem.add(FOOTER, OVERLAY, ("SystemOverlay_00", "N_Footer_00"), [0.0, 0.0, 3840.0, 200.0]);
+        mem.add(BACKGROUND, OVERLAY, ("SystemOverlay_00", "P_UpSh_00"), [0.0, 0.0, 3840.0, 200.0]);
+        let mut ui = Ui::new();
+        let inp = TickIn {
+            ratio: 21.0 / 9.0,
+            hud_layout: 0,
+            menus_extended: false,
+            keep_mask: 0x15,
+            keep_forced: false,
+            placements: [DEFAULT_PLACEMENT; 3],
+        };
+        ui.tick(&inp, &mem);
+        ui.placed(&mut mem, ROOT, 0, Scope::default());
+        for pane in [FOOTER, BACKGROUND] {
+            let p = mem.panes.get_mut(&pane).unwrap();
+            (p.x, p.xx, p.yy) = (960.0, 1.0, 1.0);
+            ui.placed(&mut mem, pane, ROOT, Scope::default());
+        }
+        let k = (16.0 / 9.0) / (21.0 / 9.0);
+        let (f, b) = (mem.get(FOOTER), mem.get(BACKGROUND));
+        assert_eq!((f.x, f.xx, f.yy), (960.0 * k, k, 1.0), "the prompts at their own shape in the middle 16:9");
+        assert_eq!((b.x, b.xx), (960.0, 1.0), "the overlay's background stays over the whole picture");
+        // (placed again, its root seen before: noted once, squeezed once)
+        ui.placed(&mut mem, ROOT, 0, Scope::default());
+        assert_eq!(ui.squeezed.len(), 1);
+    }
+
+    #[test]
+    fn the_mod_stopped_has_the_squeezed_overlay_s_panes_remade_at_the_game_s_shape() {
+        // (the header and prompt bar are no noted panes: marking the noted root alone left them squeezed in game)
+        const OVERLAY: u64 = 0x4000;
+        const OTHER: u64 = 0x8000;
+        const ROOT: u64 = 0x5_ff00;
+        const FOOTER: u64 = 0x6_0000;
+        const PROMPT: u64 = 0x6_0060;
+        const ELSEWHERE: u64 = 0x9_0000;
+        let mut mem = FakeMem::default();
+        mem.add(ROOT, OVERLAY, ("SystemOverlay_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        mem.add(FOOTER, OVERLAY, ("SystemOverlay_00", "N_Footer_00"), [0.0, 0.0, 3840.0, 200.0]);
+        mem.add(PROMPT, OVERLAY, ("SystemOverlay_00", "Pa_Guide_00"), [0.0, 0.0, 200.0, 60.0]);
+        mem.add(ELSEWHERE, OTHER, ("PaShortCutSlideList_00", "N_SlideList_00"), [0.0, 0.0, 1000.0, 100.0]);
+        let mut ui = Ui::new();
+        let inp = TickIn {
+            ratio: 21.0 / 9.0,
+            hud_layout: 0,
+            menus_extended: false,
+            keep_mask: 0x15,
+            keep_forced: false,
+            placements: [DEFAULT_PLACEMENT; 3],
+        };
+        ui.tick(&inp, &mem);
+        ui.note_squeezed(&mem, OVERLAY);
+        ui.placed(&mut mem, FOOTER, ROOT, Scope::default());
+        assert!(mem.get(FOOTER).xx < 1.0, "squeezed while the mod runs");
+        for p in mem.panes.values_mut() {
+            p.dirty = false;
+        }
+        ui.release(&mut mem);
+        for pane in [ROOT, FOOTER, PROMPT] {
+            assert!(mem.get(pane).dirty, "{pane:#x}: its transform made again by the game");
+        }
+        assert!(!mem.get(ELSEWHERE).dirty, "another layout's pane, not noted: left alone");
+        assert!(ui.squeezed.is_empty());
+    }
+
+    #[test]
+    fn a_shape_changed_in_the_game_has_every_pane_of_the_layouts_noted_made_again_a_closed_menu_s_too() {
+        // (Ultrawide menus at Extended chosen in the game: the pause menu, closed through the forced presents, was
+        // opened again at the middle 16:9 it had. Its panes are no noted panes, only its root, and the game makes no
+        // pane again from a marked root)
+        const HUD: u64 = 0x2000;
+        const MENU: u64 = 0x3000;
+        const GONE: u64 = 0x5000;
+        const HUD_ROOT: u64 = 0x1_0000;
+        const MENU_ROOT: u64 = 0x3_0000;
+        const MENU_PANE: u64 = 0x3_0100;
+        const GONE_ROOT: u64 = 0x5_0000;
+        let mut mem = FakeMem::default();
+        mem.add(HUD_ROOT, HUD, ("PlayerStatus_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        mem.add(MENU_ROOT, MENU, ("PaItemMenu_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        mem.add(MENU_PANE, MENU, ("PaItemMenu_00", "N_ItemAll_00"), [-1200.0, 0.0, 800.0, 1200.0]);
+        mem.add(GONE_ROOT, GONE, ("PaCollectMenu_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        let mut ui = Ui::new();
+        let inp = |menus_extended: bool| TickIn {
+            ratio: 21.0 / 9.0,
+            hud_layout: 0,
+            menus_extended,
+            keep_mask: 0x15,
+            keep_forced: false,
+            placements: [DEFAULT_PLACEMENT; 3],
+        };
+        assert!(ui.tick(&inp(false), &mem).changed, "the first shape");
+        for root in [HUD_ROOT, MENU_ROOT, GONE_ROOT] {
+            ui.placed(&mut mem, root, 0, Scope::default());
+        }
+        ui.placed(&mut mem, MENU_PANE, MENU_ROOT, Scope::default());
+        assert!(ui.node(MENU_PANE).is_none(), "a menu's pane is not noted");
+        // (a layout the game let go: its root's address is no longer its)
+        mem.panes.get_mut(&GONE_ROOT).unwrap().layout = 0;
+        assert!(!ui.tick(&inp(false), &mem).changed, "the same shape: nothing to make again");
+        for p in mem.panes.values_mut() {
+            p.dirty = false;
+        }
+        assert!(ui.tick(&inp(true), &mem).changed, "Extended chosen");
+        ui.remake_all(&mut mem);
+        for pane in [HUD_ROOT, MENU_ROOT, MENU_PANE] {
+            assert!(mem.get(pane).dirty, "{pane:#x}: its transform made again when it is next drawn");
+        }
+        assert!(!mem.get(GONE_ROOT).dirty, "a layout let go: left alone");
+    }
+
+    #[test]
     fn a_menus_root_is_drawn_smaller_on_a_narrower_screen() {
         let mut ui = Ui::new();
         let mut mem = FakeMem::default();
@@ -787,5 +1060,130 @@ mod tests {
         assert_eq!(mem.get(ROOT).w, 1000.0 * mwx, "widened as its engine is set up");
         ui.built(&mut mem, HUD);
         assert_eq!(mem.get(ROOT).w, 1000.0 * mwx, "built after: widened once, not twice");
+    }
+
+    /// The item wheel's carousel, 1000 wide, alone in its layout.
+    fn carousel() -> FakeMem {
+        let mut mem = FakeMem::default();
+        mem.add(ROOT, HUD, ("PaShortCutSlideList_00", "N_SlideList_00"), [0.0, 0.0, 1000.0, 100.0]);
+        mem.panes.get_mut(&ROOT).unwrap().flags = TYPE_HOST << 22;
+        mem
+    }
+
+    /// A present at 21:9, with Ultrawide menus Extended or not: whether the shape changed.
+    fn wheel_tick(ui: &mut Ui, mem: &FakeMem, menus_extended: bool) -> bool {
+        let inp = TickIn {
+            ratio: 21.0 / 9.0,
+            hud_layout: 0,
+            menus_extended,
+            keep_mask: if menus_extended { 0x5 } else { 0x15 },
+            keep_forced: false,
+            placements: [DEFAULT_PLACEMENT; 3],
+        };
+        ui.tick(&inp, mem).changed
+    }
+
+    #[test]
+    fn a_carousel_set_up_with_the_menus_centred_counts_the_slots_of_extended_and_is_drawn_at_its_own_width() {
+        let mut ui = Ui::new();
+        let mut mem = carousel();
+        wheel_tick(&mut ui, &mem, false);
+        ui.list_setup(&mut mem, HUD, ROOT);
+        let wide = (21.0 / 9.0) / (16.0 / 9.0);
+        assert_eq!(mem.get(ROOT).w, 1000.0 * wide, "its engine counts the item slots of the widest shape");
+        ui.built(&mut mem, HUD);
+        assert_eq!(mem.get(ROOT).w, 1000.0, "built: drawn at its own width, the slots past it cut off");
+    }
+
+    #[test]
+    fn extended_chosen_with_the_item_wheel_closed_gives_its_carousel_the_wider_width_before_it_opens() {
+        let mut ui = Ui::new();
+        let mut mem = carousel();
+        wheel_tick(&mut ui, &mem, false);
+        ui.list_setup(&mut mem, HUD, ROOT);
+        ui.built(&mut mem, HUD);
+        assert!(wheel_tick(&mut ui, &mem, true), "Extended chosen");
+        ui.remake_all(&mut mem);
+        let mwx = ui.shape().mwx;
+        assert!(mwx > 1.0);
+        // (the wheel lays its items out around the selection from its width as it opens, before it is placed)
+        assert_eq!(mem.get(ROOT).w, 1000.0 * mwx, "at once, closed");
+        ui.placed(&mut mem, ROOT, 0, Scope::default());
+        assert_eq!(mem.get(ROOT).w, 1000.0 * mwx, "placed as it opens, before the plan reaches it: kept");
+        wheel_tick(&mut ui, &mem, true);
+        ui.placed(&mut mem, ROOT, 0, Scope::default());
+        assert_eq!(mem.get(ROOT).w, 1000.0 * mwx, "planned: still the menus' width, not widened twice");
+        assert!(wheel_tick(&mut ui, &mem, false), "Centred again");
+        ui.remake_all(&mut mem);
+        assert_eq!(mem.get(ROOT).w, 1000.0, "its own width again, closed");
+        ui.placed(&mut mem, ROOT, 0, Scope::default());
+        assert_eq!(mem.get(ROOT).w, 1000.0);
+    }
+
+    #[test]
+    fn extended_spreads_the_menus_tabs_and_signs_about_the_middle_and_draws_each_highlight_as_much_wider() {
+        // (MenuOverlay_00, the pause menu's header: its first tab at -690 with its highlight in the tab's own layout,
+        // its second at 0 for the panel's middle tab, and the L sign at -990, as a run's panes showed them)
+        const OVERLAY: u64 = 0x4000;
+        const TAB_LAYOUT: u64 = 0x8000;
+        const ROOT: u64 = 0x5_ff00;
+        const TAB: u64 = 0x6_0000;
+        const MIDDLE_TAB: u64 = 0x6_00b0;
+        const SIGN: u64 = 0x6_0160;
+        const HIGHLIGHT: u64 = 0x9_0000;
+        let mut mem = FakeMem::default();
+        mem.add(ROOT, OVERLAY, ("MenuOverlay_00", "RootPane"), [0.0, 0.0, 3840.0, 2160.0]);
+        mem.add(TAB, OVERLAY, ("MenuOverlay_00", "Pa_Category_00"), [-690.0, 1000.0, 0.0, 0.0]);
+        mem.add(MIDDLE_TAB, OVERLAY, ("MenuOverlay_00", "Pa_Category_01"), [0.0, 1000.0, 0.0, 0.0]);
+        mem.add(SIGN, OVERLAY, ("MenuOverlay_00", "T_BtnL_00"), [-990.0, 1000.0, 58.0, 36.0]);
+        mem.add(HIGHLIGHT, TAB_LAYOUT, ("PaMenuCategory_00", "P_PlusMenuBg_00"), [-690.0, 1000.0, 540.0, 260.0]);
+        let present = |ui: &mut Ui, mem: &FakeMem, menus_extended: bool| {
+            let inp = TickIn {
+                ratio: 21.0 / 9.0,
+                hud_layout: 0,
+                menus_extended,
+                keep_mask: if menus_extended { 0x5 } else { 0x15 },
+                keep_forced: false,
+                placements: [DEFAULT_PLACEMENT; 3],
+            };
+            ui.tick(&inp, mem);
+        };
+        // (a frame of the game's: each pane placed from its parent's place as drawn, the highlight at its tab's)
+        let frame = |ui: &mut Ui, mem: &mut FakeMem| {
+            for (p, x) in [(TAB, -690.0), (MIDDLE_TAB, 0.0), (SIGN, -990.0)] {
+                mem.set_x(p, x);
+            }
+            ui.placed(mem, ROOT, 0, Scope::default());
+            for p in [TAB, MIDDLE_TAB, SIGN] {
+                ui.placed(mem, p, ROOT, Scope::default());
+            }
+            let tab_x = mem.get(TAB).x;
+            mem.set_x(HIGHLIGHT, tab_x);
+            ui.placed(mem, HIGHLIGHT, TAB, Scope::default());
+        };
+        let mut ui = Ui::new();
+        for _ in 0..2 {
+            present(&mut ui, &mem, false);
+            frame(&mut ui, &mut mem);
+        }
+        assert_eq!((mem.get(TAB).x, mem.get(SIGN).x), (-690.0, -990.0), "Centred: the tab bar as the game draws it");
+        assert_eq!(ui.size(HIGHLIGHT).0, None);
+        for _ in 0..2 {
+            present(&mut ui, &mem, true);
+            frame(&mut ui, &mut mem);
+        }
+        let k = ui.shape().mwx;
+        assert_eq!(k, (21.0 / 9.0) / (16.0 / 9.0));
+        assert_eq!(mem.get(TAB).x, -690.0 * k, "Extended: the tab at its place times the menus' width factor");
+        assert_eq!(mem.get(SIGN).x, -990.0 * k, "... the L sign too");
+        assert_eq!(mem.get(MIDDLE_TAB).x, 0.0, "... the middle tab stays");
+        assert_eq!(mem.get(HIGHLIGHT).x, -690.0 * k, "the highlight with its tab, not moved again");
+        assert_eq!(ui.size(HIGHLIGHT).0, Some(k), "... drawn as much wider");
+        for _ in 0..2 {
+            present(&mut ui, &mem, false);
+            frame(&mut ui, &mut mem);
+        }
+        assert_eq!((mem.get(TAB).x, mem.get(SIGN).x), (-690.0, -990.0), "Centred again: as the game draws it");
+        assert_eq!(ui.size(HIGHLIGHT).0, None);
     }
 }

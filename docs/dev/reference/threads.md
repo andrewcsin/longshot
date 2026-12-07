@@ -3,7 +3,7 @@
 What each of the renderer's threads does, how work passes between them, the orders that hold across them, where they run,
 and how to see it in the log. The code is `gpu/vk/vk_replay.cpp` (the render thread and the presenter),
 `gpu/vk/vk_recorder.h` (the recorder thread), `gpu/vk/threaded_rendering.h` (whether the render thread and the recorder
-thread run), and the Threaded rendering row (`gpu/vk/vk_menu.cpp`
+thread run), and the Threaded rendering row (`gpu/vk/settings/settings.cpp`
 `threaded_choice`). The frame's waits, in time, are in [the frame pipeline](architecture.md#the-frame-pipeline); the switches' rows are
 in [switches.md](switches.md).
 
@@ -19,8 +19,8 @@ in [switches.md](switches.md).
 | Thread | Named | Its job |
 |---|---|---|
 | The game's threads | the game's own (main thread, Presentation Thread, job threads) | Record NVN command streams into guest memory. At each submit the host takes the capture of the pages written since the last one and hands the render thread a job (`submit_q`); a present is a job too, handed over after the main thread's CPU signal for its frame |
-| Render thread | `mkw_vk replay` (`replay_thread_main`) | Runs the jobs in hand-over order: the memory work (mirror syncs, write-backs), the replay of each command buffer into recordings, every queue submit (with the recorder thread, each part's submit decided here and made there), the frame's copy into the window. Off (Threaded rendering Off, or Auto under 4 cores): the replay runs on the game's submitting thread instead |
-| Recorder thread | `mkw_vk recorder` (`vk_recorder.h` `Recorder::loop`) | Makes the driver's `vkCmd*` calls the replay thread packed into its ring, in order, then each part's two `vkEndCommandBuffer` and its `vkQueueSubmit2`, while the replay goes on into the next part ([the hand-off by part](#the-hand-off-by-part)). Threaded rendering On, Auto from 4 cores where its mode is safe, or Auto alone with serial replay at 4 or more cores when only buffer-pool mirrors are absent (`RX_VK_RECORDER`) |
+| Render thread | `mkw_vk replay` (`replay_thread_main`) | Runs the jobs in hand-over order: the memory work (mirror syncs, write-backs), the replay of each command buffer into recordings, every queue submit (with the recorder thread, each part's submit decided here and made there), the frame's copy into the window. Off (Threaded rendering Off, or Auto under 4 cores, without buffer-pool mirrors or where its mode is not safe): the replay runs on the game's submitting thread instead |
+| Recorder thread | `mkw_vk recorder` (`vk_recorder.h` `Recorder::loop`) | Makes the driver's `vkCmd*` calls the replay thread packed into its ring, in order, then each part's two `vkEndCommandBuffer` and its `vkQueueSubmit2`, while the replay goes on into the next part ([the hand-off by part](#the-hand-off-by-part)). Threaded rendering On, or Auto where its mode is safe, at any core count (`RX_VK_RECORDER`) |
 | Presenter | `mkw_vk presenter` (`presenter_loop`) | Waits for the copy's fence, then makes the present. On every PC |
 
 Not covered here: frame interpolation's display thread (`gpu/vk/vk_framegen.cpp` `display_main`, which makes its own
@@ -29,11 +29,11 @@ the texture threads.
 
 ## Who records
 
-The render thread replays every command buffer; from 4 cores (`threaded::kAutoCores`), where Auto's mode is safe (the
-buffer pools mirrored, as a discrete GPU's are by default; the capture on: `vk_menu.cpp` `threaded_choice`), the recorder thread makes the driver's
-calls for it. When only buffer-pool mirrors are absent (integrated GPUs where `!f.discrete()`, or `buffer_mirrors=Off`), the
-render thread stays off and Auto runs the recorder thread alone with serial replay at 4 or more physical cores
-(`threaded::kAutoRecorderOnlyCores`), leaving fewer systems off.
+One thread replays every command buffer. Where Auto's mode is safe (the capture on: `settings/settings.cpp` `threaded_choice`), the
+recorder thread makes the driver's calls for it, at any core count. The render thread runs beside it from 4 cores
+(`threaded::kAutoCores`) with the buffer pools mirrored, as a discrete GPU's are by default. With fewer cores, or when only
+buffer-pool mirrors are absent (integrated GPUs where `!f.discrete()`, or `buffer_mirrors=Off`), the render thread stays
+off and the recorder thread runs alone with serial replay. The recorder thread below 4 cores is not measured.
 
 - **The recorder thread** (`RX_VK_RECORDER=thread`) takes the replay's Vulkan calls as packets through a ring and makes
   them in order. It was removed on 2026-11-19 and brought back the same day: without it the render thread makes every one
@@ -79,8 +79,8 @@ Every hand-off is a job or a present, but for the recorder's packets:
    (0x3980 bytes) is read without its wait on every PC (`RX_VK_READBACK_LATE`, `gpu/vk/readback_late.h`): the game reads
    it right after submitting the work that fills it, so on the console it cannot count on that work either, and the
    reads of it were 40 to 45% of the readback wait on a Steam Deck. On a discrete RADV card (RX 9070 XT) a rule naming two further sizes besides the camera block
-   (`RX_VK_READBACK_LATE=3980,40,2000`) lowered the median frame time 3.6-10.7% on five of six legs of a heavy route
-   (`docs/tested/`); the exposure meter's own sizes are left waiting.
+   (`RX_VK_READBACK_LATE=3980,40,2000`) lowered the median frame time 3.6-10.7% on five of six legs of a heavy
+   route; the exposure meter's own sizes are left waiting.
 5. **One queue, one submission order, under `dev.present_mu`.** Every submit to the replay's queue, and a present on it,
    takes that lock. The presenter thread holds the queue's lock only for its `vkQueuePresentKHR` call, after the copy's
    fence, so the call does not wait for the GPU with the replay's submits held behind it. The recorder thread takes it
@@ -115,6 +115,10 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
   ring to empty:
   - a slot's reuse waits for its own last part (`recording_wait`: `rec::wait_part`), then for its fence; its pools'
     resets and begins are then made at once (`OwnSlot`: nothing in the ring names them);
+  - a render target that takes a pooled image's memory by size (`pool_take_memory`) destroys that image and its views
+    at once when the recorder has run past the ring's position at the image's `pool_put` (`Retired`, `ring_mark`):
+    every packet naming a target was written while it was alive, before it was pooled; not past it, or
+    `RX_VK_RECORDER_RETIRED=0`, the destroys wait;
   - a wait on the recordings' timeline (a readback's part, a fence of one queue) waits for that recording's submit
     within its own time (`wait_rec_seq`: `wait_seq_submitted`; not submitted in time, it is a wait that timed out), so
     that a held batch's flush has it;
@@ -142,7 +146,7 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
     give up a wait while the `present_mu` holder waits for `presenter_queue_mu` instead (logged once, counted).
 - **What still drains.** On the render thread, every other boundary call still waits for the recorder to run all it
   was handed: a command buffer's or pool's begin, reset or destruction outside a slot's own (the present's copy,
-  the painter, NGX, FSR, XeSS: `B_DIRECT`), any `vkDestroy*` and `vmaDestroy*`, a sparse bind, a present, an idle
+  the painter, NGX, FSR, XeSS: `B_DIRECT`), any other `vkDestroy*` and `vmaDestroy*`, a sparse bind, a present, an idle
   wait, a call not packed (a fallback), a packet too big for the ring, and the recorder's stop at the device's
   destruction. `replay_mu`'s release publishes and does not wait: the next holder produces after it in the one ring,
   so a thread without the lock waits, at its boundary calls and recorded calls, for what was published before them
@@ -190,11 +194,28 @@ On every PC since 2026-11-19 (`RX_VK_PRESENT_THREAD` is gone). With NVIDIA's dri
 on the CPU until the frame's copy into the window is done on the GPU, on the frame's critical path: ~2.4 ms a frame on an
 RTX 3090 in Kokiri Forest on Wayland (architecture.md, The frame pipeline), 4.5 ms of the copy's fence in [the frame
 pipeline](architecture.md#the-frame-pipeline)'s measurement. The presenter waits for the copy's fence itself, then presents on the presents' own queue:
-the replay's queue under `dev.present_mu`, or the Present queue row's queue under its own lock (`present_queue`).
+the replay's queue under `dev.present_mu`, or a queue of their own under its own lock (`present_queue`: the present gate's, below, or the Present queue row's).
 Elsewhere the call returns at once and the thread costs a hand-off.
 
-- No second queue. The presenter once had a queue of its own (a second queue of the replay's family, else a compute
-  family's); on the GPU it took turns with the replay, and presents came 2 to 4 ms later ([architecture.md, Frame generation's presents](architecture.md#frame-generations-presents)).
+- **The present gate** (on with NVIDIA's driver on Linux, `RX_VK_PRESENT_GATE=0` turns it off, `=1` on elsewhere;
+  `device_policy.h` `present_gate`): the game frames' presents go on a second queue of the replay's family, and the first
+  replay submit after each hand-over waits on the GPU (a timeline semaphore, `present_gate`) until the presenter has made
+  that present, which it signals on its queue right after `vkQueuePresentKHR` returns (before any wait for the frame to be
+  shown). NVIDIA's Linux driver does a present's own GPU work on the queue it is given and waits for it on the CPU: on the
+  replay's queue it came behind whatever of the next frame's work was submitted first, and with Skip Upscaler Wait the
+  game is a frame ahead, so each frame went out 0 to 9 ms late, a different amount each time (Kokiri Forest, 4K DLSS from
+  1080p, an RTX 3090: real present intervals p99 18.1 ms, 1% low 80 fps; gated 9.7 ms and 100 fps, the same fps). No CPU
+  thread waits for the gate: the next frame's work is submitted as before and starts on the GPU ~0.15 ms after the copy.
+  An idle-wait of the whole device (`device_wait_idle_locked`, which holds the presents' queue's lock the presenter would
+  signal under) signals every value handed over first (`present_gate_release_locked`), and the presenter skips a value already
+  signalled: for that one frame the next frame's work may start before its present. Every signal of the gate goes on the
+  presents' queue, so they run in increasing order; one refused is signalled from the CPU once that queue is idle, and the
+  gate's value for a present is armed before the replay's queue lock is let go after the copy (`present_gate_arm`), so no
+  submit slips in between.
+  Without the gate a second queue took turns with the replay on the GPU and presents came 2 to 4 ms later
+  ([architecture.md, Frame generation's presents](architecture.md#frame-generations-presents)); held still, the replay
+  leaves the GPU to the present. Frame generation's presents stay on the replay's queue (or the Present queue row's
+  compute queue). The log: `vk: the present gate: on, ...` at the first present, and `present_gate` in the policy block.
 - One present out at most: the next frame's acquire waits until it is made, so the swapchain is one thread's at a time;
   under V-Sync On (FIFO) with `VK_KHR_present_wait`, until it is shown. `VK_KHR_present_id` and `VK_KHR_present_wait`
   are enabled wherever the driver has them.
@@ -231,7 +252,8 @@ The log lines, in the order they come:
 - `vk: Threaded rendering: ...` at the start: the row, Auto's tier and why, and the cores and logical processors it
   counted, but for a run where the mode is not safe (`Auto: on, the render thread and the recorder thread (4 cores of 8
   logical processors)`, `Auto: the recorder thread only (8 cores of 16 logical processors; the render thread off: the
-  buffer pools have no mirrors)`, `Auto: off (2 cores of 4 logical processors; ...)`, `Auto: off (not safe on this run: ...)`).
+  buffer pools have no mirrors)`, `Auto: the recorder thread only (2 cores of 4 logical processors; the render thread from 4
+  cores)`, `Auto: off (not safe on this run: ...)`).
 - `vk: presenter thread: each present made on a thread of its own once its copy is done`, and `vk: the presenter thread
   waits for its presents to be shown: yes (VK_KHR_present_wait)` or `no`. Every 600 presents: `vk: presenter thread: the
   copy's fence X ms, the present Y ms`, with how long after it the frame was shown under FIFO.

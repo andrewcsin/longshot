@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use api::settings::{OptionsFile, SettingDecl, Store, dlss5, sim_turf};
+use api::settings::{OptionsFile, SettingDecl, Store, dlss5, ray_tracing, sim_turf};
 use host_sys::settings_abi::LsSettings;
 
 use crate::engine_rules::{self, AutoChoice};
@@ -42,6 +42,17 @@ use crate::{fog_profiles, settings_file};
 
 /// How long after a change the file is written: a slider dragged writes once.
 const WRITE_AFTER: Duration = Duration::from_millis(500);
+/// Index of Auto in the Layout preset row. The manual presets keep their original indices.
+const AUTO_LAYOUT: i64 = 5;
+const FACE_CONTROLS: [usize; 4] = [binds::control::A, binds::control::B, binds::control::X, binds::control::Y];
+
+fn controller_preset() -> i64 {
+    use host_sys::input::Device;
+    match host_sys::input::pad_device() {
+        Device::Switch | Device::Keyboard => 0,
+        Device::Xbox | Device::Ps4 | Device::Ps5 | Device::SteamDeck => 1,
+    }
+}
 
 /// The options file as the game owns it.
 pub struct DocOptions {
@@ -113,6 +124,7 @@ impl DocOptions {
         overrides: &[(String, String)],
     ) -> Self {
         let mut doc = OptionsDoc::parse(text);
+        let fog_replaced = fog_profiles::discard_replaced(&mut doc);
         let mut values = options_store::read_values(&doc, &decls);
         let had = doc.has_options();
         let version = doc.value_text("options_version").map_or(0, options_store::atoi);
@@ -123,7 +135,7 @@ impl DocOptions {
         if moved {
             doc.set("options_version", &OPTIONS_VERSION.to_string());
         }
-        Self::with_doc(doc, path, decls, overrides, moved, BTreeMap::new())
+        Self::with_doc(doc, path, decls, overrides, moved || fog_replaced, BTreeMap::new())
     }
 
     /// `settings.toml`'s text read (not TOML: every setting at its default, the file copied beside itself as
@@ -151,7 +163,8 @@ impl DocOptions {
         // (the lines as the renderer and the host read them: always of the current version, and a file there is no
         // first start)
         doc.set("options_version", &OPTIONS_VERSION.to_string());
-        Self::with_doc(doc, path, decls, overrides, false, owners)
+        let fog_replaced = fog_profiles::discard_replaced(&mut doc);
+        Self::with_doc(doc, path, decls, overrides, fog_replaced, owners)
     }
 
     fn with_doc(
@@ -325,6 +338,7 @@ impl DocOptions {
             }
         }
         for (k, t) in overrides.iter() {
+            fog_profiles::discard_previous(&mut doc, "", k);
             doc.set(k, t);
         }
         let mut values = options_store::read_values(&doc, &self.decls);
@@ -462,17 +476,25 @@ impl DocOptions {
                 o.remove(key);
                 changed = true;
             }
+            if let Some(previous) = fog_profiles::previous_key(key) {
+                changed |= o.remove(previous).is_some();
+            }
         }
         let mut doc = self.doc();
         if let Some(field) = fog_field {
             if Self::fog_local(&doc, &lock(&self.overrides)) {
                 let prefix = fog_profiles::area_prefix(&lock(&self.fog_area));
-                if !prefix.is_empty() && fog_profiles::area_value(&doc, &prefix, field) != text {
+                if prefix.is_empty() {
+                    return changed;
+                }
+                changed |= fog_profiles::discard_previous(&mut doc, &prefix, key);
+                if fog_profiles::area_value(&doc, &prefix, field) != text {
                     doc.set(&format!("{prefix}{key}"), text);
                     changed = true;
                 }
                 return changed;
             }
+            changed |= fog_profiles::discard_previous(&mut doc, "", key);
             if doc.value_text(key).is_none() && field.default == text {
                 return changed;
             }
@@ -652,15 +674,57 @@ impl DocOptions {
         }
     }
 
-    /// The bindings read from the lines. Nothing is laid out here: a file's inputs are the player's, none among them
+    /// The bindings read from the lines. A file's explicit inputs are the player's, even when empty
     /// (nightlies from #2822 saved Sprint's row without its buttons, and such a file reads the same as one whose player
     /// cleared them; turning the row off and on gives them back).
     fn load_binds(&self) {
-        let (table, walk_taken) = binds::Table::from_lines(|k| self.file_line(k));
+        let (mut table, walk_taken) = binds::Table::from_lines(|k| self.file_line(k));
         if walk_taken {
             host_sys::log::info("game: no Walk key: the settings give its default key to another control");
         }
+        {
+            let mut doc = self.doc();
+            // Older files omitted the Nintendo preset when it was the default, but kept the chosen bindings.
+            if doc.value_text("layout_preset").is_none()
+                && FACE_CONTROLS.iter().any(|&i| doc.value_text(&format!("pad_{}", binds::NAMES[i])).is_some())
+            {
+                let preset = table.detect_preset(0, 0).to_string();
+                doc.set("layout_preset", &preset);
+                self.dirty.store(true, Ordering::Release);
+            }
+        }
+        if self.layout_is_auto() {
+            table.apply_preset(controller_preset());
+        }
         *lock(&self.binds) = table;
+    }
+
+    fn layout_is_auto(&self) -> bool {
+        self.line("layout_preset").map_or(AUTO_LAYOUT, |t| options_store::atoi(&t)) == AUTO_LAYOUT
+    }
+
+    pub(crate) fn controller_defaults_use_pc(&self) -> bool {
+        self.layout_is_auto() && controller_preset() == 1
+    }
+
+    /// The controller can become available after settings load or change while the game is open.
+    fn refresh_controller_layout(&self) {
+        let preset = controller_preset();
+        let changed = {
+            let mut table = lock(&self.binds);
+            if !self.layout_is_auto() {
+                return;
+            }
+            if table.detect_preset(0, 0) == preset {
+                return;
+            }
+            let before = *table.slots();
+            table.apply_preset(preset);
+            *table.slots() != before
+        };
+        if changed {
+            self.publish_host();
+        }
     }
 
     /// The bindings now.
@@ -675,7 +739,7 @@ impl DocOptions {
 
     /// The bindings' lines and the Layout preset put as `table` makes them: true when one changed. The caller holds the
     /// table's lock, so that two changes are written in the order they were made.
-    fn write_binds(&self, table: &binds::Table) -> bool {
+    fn write_binds(&self, table: &binds::Table, keep_auto: bool) -> bool {
         let mut changed = false;
         for (k, v) in table.lines() {
             // (no line for an empty value there was none for)
@@ -684,22 +748,26 @@ impl DocOptions {
             }
         }
         let int = |k: &str| self.line(k).map_or(0, |t| options_store::atoi(&t));
-        let layout = table.detect_preset(int("button_prompts"), int("layout_preset"));
+        let layout =
+            if keep_auto { AUTO_LAYOUT } else { table.detect_preset(int("button_prompts"), int("layout_preset")) };
         changed |= self.put("layout_preset", &layout.to_string());
         changed
     }
 
     /// The bindings changed by `f` and its lines written, as one step: what `f` gave, and whether a line changed.
-    fn edit_binds<R>(&self, f: impl FnOnce(&mut binds::Table) -> R) -> (R, bool) {
+    fn edit_binds<R>(&self, f: impl FnOnce(&mut binds::Table) -> R, keep_auto: bool) -> (R, bool) {
         let mut held = lock(&self.binds);
+        let faces = |t: &binds::Table| FACE_CONTROLS.map(|i| t.slots().pad[i]);
+        let before = faces(&held);
         let r = f(&mut held);
-        let changed = self.write_binds(&held);
+        let keep_auto = self.layout_is_auto() && (keep_auto || before == faces(&held));
+        let changed = self.write_binds(&held, keep_auto);
         (r, changed)
     }
 
     /// The bindings changed by `f` and written: a change the menu or the control bridge makes.
     pub(crate) fn change_binds<R>(&self, f: impl FnOnce(&mut binds::Table) -> R) -> R {
-        let (r, changed) = self.edit_binds(f);
+        let (r, changed) = self.edit_binds(f, false);
         if changed {
             self.dirty.store(true, Ordering::Release);
             writer_wake();
@@ -712,7 +780,7 @@ impl DocOptions {
 
     /// A change of the bindings that follows a setting's, made before its snapshot goes out.
     fn bind_rule(&self, f: impl FnOnce(&mut binds::Table)) {
-        self.edit_binds(f);
+        self.edit_binds(f, true);
     }
 
     /// The Controls page's Reset to defaults: every control's inputs and Toggle (Sprint's on, the buttons' off) back,
@@ -724,9 +792,13 @@ impl DocOptions {
                 self.put(&key, if name == "sprint" { "1" } else { "0" });
             }
         }
-        self.put("layout_preset", "0");
+        self.put("layout_preset", &AUTO_LAYOUT.to_string());
         let sprint = self.sprint_on();
-        self.change_binds(|t| t.reset_all(sprint));
+        let preset = controller_preset();
+        self.bind_rule(|t| {
+            t.reset_all(sprint);
+            t.apply_preset(preset);
+        });
         self.changed();
     }
 
@@ -768,6 +840,7 @@ impl DocOptions {
             if preset == 3 {
                 self.put("button_prompts", "1");
             }
+            let preset = if preset == AUTO_LAYOUT { controller_preset() } else { preset };
             self.bind_rule(|t| t.apply_preset(preset));
             return;
         }
@@ -817,6 +890,13 @@ impl DocOptions {
         // (the simulated turf's preset and the rows it sets, #2772: api::settings::sim_turf)
         if key == sim_turf::PRESET || sim_turf::ROWS.contains(&key) {
             for (k, v) in sim_turf::after(key, |k| self.line(k).map(|t| options_store::atoi(&t))) {
+                self.put(k, &v);
+            }
+            return;
+        }
+        // (the Ray tracing preset and the rows it sets: api::settings::ray_tracing)
+        if key == ray_tracing::PRESET || ray_tracing::ROWS.contains(&key) {
+            for (k, v) in ray_tracing::after(key, |k| self.line(k).map(|t| options_store::atoi(&t))) {
                 self.put(k, &v);
             }
             return;
@@ -889,8 +969,14 @@ impl DocOptions {
 
 impl OptionsFile for DocOptions {
     fn line(&self, key: &str) -> Option<String> {
-        if let Some(t) = lock(&self.overrides).get(key) {
-            return Some(t.clone());
+        {
+            let overrides = lock(&self.overrides);
+            if fog_profiles::percent_key(key).is_some_and(|percent| overrides.contains_key(percent)) {
+                return Some("-1".to_owned());
+            }
+            if let Some(t) = overrides.get(key) {
+                return Some(t.clone());
+            }
         }
         let doc = self.doc();
         if let Some(field) = fog_profiles::get(key)
@@ -1063,6 +1149,9 @@ pub fn open() -> Arc<DocOptions> {
         let _ =
             LINES_AT_START.set(doc.keys().into_iter().filter_map(|k| Some((k.clone(), doc.file_line(&k)?))).collect());
         doc.publish_host();
+        // (the devices the settings name, and their buttons, are the game's: before the renderer is asked anything)
+        api::services::devices::install();
+        api::services::devices::set_share(crate::pipeline_share::press, crate::pipeline_share::state);
         api::settings::on_native_switched(switched);
         if doc.dirty.load(Ordering::Acquire) {
             doc.flush();
@@ -1101,9 +1190,17 @@ pub fn flush() {
 
 static WAKE: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
 
-/// The acquire phase's settings update. True if an area change also changed the menu's fog values.
+/// The game's frame (the acquire phase): the devices the settings name told and followed, and the renderer's facts
+/// taken by the game's rules ([`DocOptions::take_facts`]). True if an area change also changed the menu's fog values.
 pub fn frame() -> bool {
     opened().is_some_and(|doc| {
+        // SAFETY: a published snapshot is never freed in the run ([`DocOptions::publish_host`]); null before the first.
+        if let Some(s) = unsafe { game_settings().as_ref() } {
+            if i64::from(s.layout_preset) == AUTO_LAYOUT {
+                doc.refresh_controller_layout();
+            }
+            api::services::devices::frame(s);
+        }
         doc.take_facts();
         // (a mod's theme's place in the list moved: the Menu theme's number made again for the renderer)
         static THEMES: AtomicU64 = AtomicU64::new(0);
@@ -1160,7 +1257,7 @@ static AT_START: OnceLock<LsSettings> = OnceLock::new();
 static AT_START_LISTED: OnceLock<LsSettings> = OnceLock::new();
 
 /// The settings as this run started with them, `None` before the file was read.
-fn at_start() -> Option<&'static LsSettings> {
+pub(crate) fn at_start() -> Option<&'static LsSettings> {
     AT_START_LISTED.get().or_else(|| AT_START.get())
 }
 
@@ -1196,7 +1293,7 @@ static AUTO_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 /// The options file's lines as the run started with them (a mod's setting that is no field of the snapshot: Skip title
 /// screen's), for the restart question.
 static LINES_AT_START: OnceLock<BTreeMap<String, String>> = OnceLock::new();
-/// The Output resolution the renderer handed back first when the file chose none (a new install: menu_init's size, the
+/// The Output resolution the renderer handed back first when the file chose none (a new install: settings_init's size, the
 /// one the host started the game at), the start's ([`started_size`]).
 static OUTPUT_HANDED: OnceLock<(i32, i32)> = OnceLock::new();
 
@@ -1347,7 +1444,7 @@ mod tests {
 
     #[test]
     fn a_new_installs_output_resolution_is_the_size_the_renderer_started_at() {
-        // (no output_res line at the start: the start snapshot's 0x0; the renderer's menu_init hands back the size the
+        // (no output_res line at the start: the start snapshot's 0x0; the renderer's settings_init hands back the size the
         // host started at, 2560x1440. That is the start's, not a change a restart applies: else every close of the
         // menu holds it for a restart question, and a key that closes the menu (Insert) only asks it)
         assert_eq!(started_size((0, 0), Some((2560, 1440))), (2560, 1440), "none chosen: the size handed back");
@@ -1381,6 +1478,62 @@ mod tests {
 
     const SPRINT_LAID_OUT: [i32; 4] = [7, 0x10, -1, 0x56];
     const SPRINT_UNBOUND: [i32; 4] = [-1, 0, 7, 0x10];
+
+    #[test]
+    fn a_new_profile_confirms_with_its_controllers_primary_face_button() {
+        let _one = lock(&FAKE_LINK);
+        use binds::{Set, control, pad};
+        use host_sys::fake::set_pad_device;
+        let face =
+            |d: &DocOptions| d.with_binds(|t| [t.binding(Set::Pad, control::A, 0), t.binding(Set::Pad, control::B, 0)]);
+        for controller in [1, 2, 3, 4] {
+            set_pad_device(controller);
+            assert_eq!(face(&doc("", &[])), [pad::SOUTH, pad::EAST], "PC-style controller {controller}");
+        }
+        let saved = doc("layout_preset=0\npad_a=1\npad_b=0\n", &[]);
+        assert_eq!(face(&saved), [pad::EAST, pad::SOUTH], "an explicit Nintendo layout stays");
+        let old_toml = DocOptions::from_file(
+            "[\"system/controls\"]\nlayout_preset = \"Nintendo (Def)\"\n",
+            None,
+            options_store::area_decls(),
+            &[],
+        );
+        assert_eq!(face(&old_toml), [pad::EAST, pad::SOUTH], "the old Nintendo choice name is accepted");
+        let saved = doc("pad_a=3\n", &[]);
+        assert_eq!(face(&saved)[0], pad::NORTH, "an older file's manual binding stays");
+        set_pad_device(0);
+        assert_eq!(face(&doc("", &[])), [pad::EAST, pad::SOUTH], "Switch");
+        set_pad_device(5);
+        assert_eq!(face(&doc("", &[])), [pad::EAST, pad::SOUTH], "keyboard and mouse");
+    }
+
+    #[test]
+    fn auto_follows_a_new_controller_after_start_and_preserves_a_manual_face_binding() {
+        let _one = lock(&FAKE_LINK);
+        use binds::{Set, control, pad};
+        use host_sys::fake::set_pad_device;
+        let confirm = |d: &DocOptions| d.with_binds(|t| t.binding(Set::Pad, control::A, 0));
+        set_pad_device(5);
+        let d = doc("", &[]);
+        assert_eq!(confirm(&d), pad::EAST);
+        set_pad_device(1);
+        d.refresh_controller_layout();
+        assert_eq!(confirm(&d), pad::SOUTH);
+        d.change_binds(|t| t.set(Set::Key, control::A, 0, 71));
+        set_pad_device(0);
+        let reopened = next_start(&d);
+        assert_eq!(confirm(&reopened), pad::EAST);
+        assert_eq!(reopened.with_binds(|t| t.binding(Set::Key, control::A, 0)), 71);
+        assert!(reopened.layout_is_auto());
+        reopened.change_binds(|t| t.set(Set::Pad, control::A, 0, pad::NORTH));
+        set_pad_device(1);
+        reopened.refresh_controller_layout();
+        assert_eq!(confirm(&reopened), pad::NORTH);
+        reopened.reset_controls();
+        assert_eq!(confirm(&reopened), pad::SOUTH);
+        assert!(reopened.layout_is_auto());
+        assert!(reopened.with_binds(|t| t.is_default(control::A, false, true)));
+    }
 
     #[test]
     fn sprint_turned_on_is_saved_with_its_buttons() {
@@ -1541,6 +1694,63 @@ mod tests {
         *lock(&reloaded.fog_area) = "Field".into();
         assert_eq!(reloaded.snapshot().fog_ground_near_density, 500);
         assert_eq!(reloaded.file_line(key).as_deref(), Some("250"));
+    }
+
+    #[test]
+    fn previous_fog_values_survive_until_their_profile_and_slider_are_edited() {
+        let forest = fog_profiles::area_prefix("Forest");
+        let field = fog_profiles::area_prefix("Field");
+        let d = DocOptions::from_file(
+            &format!(
+                r#"
+["system/fog"]
+fog_preset = "custom"
+fog_ground_scattering = 29
+fog_ground_emission = 17
+fog_sky_scattering = 44
+fog_sky_scattering_percent = 150
+
+[lines]
+{forest}fog_ground_scattering = 12
+{forest}fog_ground_emission = 28
+{field}fog_ground_scattering = 38
+{field}fog_ground_scattering_percent = -10
+"#
+            ),
+            None,
+            options_store::area_decls(),
+            &[],
+        );
+        let global = d.snapshot();
+        assert_eq!((global.fog_ground_scattering, global.fog_ground_scattering_percent), (29, -10));
+        assert_eq!((global.fog_sky_scattering, global.fog_sky_scattering_percent), (-1, 150));
+
+        let scatter = "fog_ground_scattering_percent";
+        assert!(d.put(fog_profiles::GLOBAL, "0"));
+        *lock(&d.fog_area) = "Forest".into();
+        assert_eq!(d.line("fog_ground_scattering").as_deref(), Some("12"));
+        assert_eq!(d.snapshot().fog_ground_scattering, 12);
+        assert!(d.put(scatter, "80"));
+        assert_eq!(d.snapshot().fog_ground_scattering, -1);
+        assert_eq!(d.snapshot().fog_ground_scattering_percent, 80);
+        assert_eq!(d.snapshot().fog_ground_emission, 28);
+        assert_eq!(d.file_line("fog_ground_scattering").as_deref(), Some("29"));
+
+        *lock(&d.fog_area) = "Field".into();
+        assert_eq!(d.snapshot().fog_ground_scattering, -1, "an explicit Game's stop wins");
+        assert!(d.put(fog_profiles::GLOBAL, "1"));
+        assert!(d.put(scatter, "-10"), "an explicit Game's selection discards the old value");
+
+        let restarted = DocOptions::from_file(&d.file_text(), None, options_store::area_decls(), &[]);
+        assert_eq!(restarted.snapshot().fog_ground_scattering, -1);
+        assert_eq!(restarted.snapshot().fog_ground_emission, 17);
+        assert!(restarted.put(fog_profiles::GLOBAL, "0"));
+        *lock(&restarted.fog_area) = "Forest".into();
+        assert_eq!(restarted.snapshot().fog_ground_scattering_percent, 80);
+        assert_eq!(restarted.snapshot().fog_ground_emission, 28);
+        assert!(restarted.reset_fog_layer("fog_reset_ground"));
+        assert_eq!(restarted.snapshot().fog_ground_scattering_percent, -10);
+        assert_eq!(restarted.snapshot().fog_ground_emission, -1);
     }
 
     fn has_line(d: &DocOptions, line: &str) -> bool {
@@ -1850,10 +2060,15 @@ mod tests {
 
     /// The FROZEN keys of `tests/test_menu_ini_keys.py` (each `"key": ...` line of its FROZEN table).
     fn frozen() -> Vec<String> {
+        ini_keys("FROZEN")
+    }
+
+    /// The keys of a table of `tests/test_menu_ini_keys.py` (each `"key": ...` line of it): FROZEN, RETIRED.
+    fn ini_keys(table: &str) -> Vec<String> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/test_menu_ini_keys.py");
         let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let at = src.find("FROZEN = {").expect("FROZEN");
-        let body = &src[at..at + src[at..].find("\n}").expect("FROZEN's end")];
+        let at = src.find(&format!("\n{table} = {{")).unwrap_or_else(|| panic!("{table}"));
+        let body = &src[at..at + src[at..].find("\n}").unwrap_or_else(|| panic!("{table}'s end"))];
         body.lines().filter_map(|l| l.trim().strip_prefix('"')?.split_once("\":").map(|(k, _)| k.to_owned())).collect()
     }
 
@@ -1872,6 +2087,11 @@ mod tests {
             // (a text's line, Auto (this PC)'s fingerprints and steps, is kept as it is: written below)
             let text_kind = matches!(d.kind, api::settings::SettingKind::Text { .. });
             if d.store != Store::Options || !kept || text_kind || !frozen.iter().any(|k| *k == d.key) {
+                continue;
+            }
+            // (an old absolute fog value beside its percentage, which this file holds too: let go as the file is read,
+            // #3241's fog_profiles::discard_replaced, so never written back)
+            if fog_profiles::percent_key(&d.key).is_some() {
                 continue;
             }
             let saved = &options_store::read_values(&OptionsDoc::default(), std::slice::from_ref(d))[d.key.as_ref()];
@@ -1897,7 +2117,10 @@ mod tests {
             })
             .collect();
         let declared = |k: &str| manifests.iter().any(|m| api::manifest::native::declares(m, k));
-        let unknown: Vec<&String> = frozen.iter().filter(|k| !declared(k) && k.as_str() != "discord_status").collect();
+        // (a retired key, discord_status and the old Rayleigh fog keys (#3241): no mod declares it any more)
+        let retired = ini_keys("RETIRED");
+        assert!(retired.iter().any(|k| k == "discord_status"), "RETIRED's keys are read: {retired:?}");
+        let unknown: Vec<&String> = frozen.iter().filter(|k| !declared(k) && !retired.contains(k)).collect();
         assert!(unknown.is_empty(), "FROZEN keys no built-in mod declares: {unknown:?}");
         text.push_str(
             "audio_output_device_id={0.0.1.00000000}.{abc}\naudio_output_device_name=Speakers\nfullscreen_monitor_id=DISPLAY2\n\

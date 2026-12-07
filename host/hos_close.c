@@ -1,6 +1,6 @@
 /* (longshot) The game's close: the window's (host/display.c's WM_CLOSE, host/posix/display_sdl.c's quit), the control
    bridge's quit and relaunch (host/control.c) and the game's own quit (hos_quit) end here. The Insert menu's Restart now
-   (gpu/vk/vk_menu.cpp) saves its options and asks the window to close for a restart (WM_APP + 9: hos_restart_ask); the
+   has the options and the pipeline cache saved, then the game asks the window to close for a restart (hos_window_restart: WM_APP + 9, hos_restart_ask); the
    window closes as when the player closes it, and at its end the game asks the builder that started it to start it again
    (the channel's restart op, game/game.h game_restart_via_builder), then exits normally. The game never starts a process
    of itself: only the builder starts it (docs/dev/reference/build.md, "Only the builder starts the game"). */
@@ -23,6 +23,8 @@ int hos_restart_now(void) {
 /* Shared tail after rx_close_asked returned. No process exit or restart here: the Windows stop worker must
    keep its watchdog alive until all explicit close work and the log flush have returned. */
 void hos_close_finish(void) {
+    /* Track elapsed host close tail time so slow shutdown phases are visible in longshot_log.txt. */
+    const int64_t t0 = hos_now_ns();
     void hos_input_movie_close(void);   /* (input_movie.c: an input recording's last run, and a playback's count) */
     hos_input_movie_close();
     void hos_pad_speaker_shutdown(void);   /* (longshot) host/pad_speaker.c: the DualSense's sound goes back to its jack */
@@ -37,7 +39,8 @@ void hos_close_finish(void) {
     game_shutdown();
     void hos_net_finish(void);   /* (longshot) host/net_link.c: the mods' network link closed, its engine waited for (2 s) */
     hos_net_finish();
-    hos_log("stop: close work done (a file being written and a save being committed waited for, at most 3 s each)");
+    hos_log("stop: close work done (host tail %.0f ms; a file being written and a save being committed waited for, at most 3 s each)",
+            (double)(hos_now_ns() - t0) / 1e6);
     hos_ab_end();   /* (longshot) HOS_AB: the sides' sums in the log (host/hos_ab.c) */
     hos_log_flush();
     void hos_crash_clean_end(void);

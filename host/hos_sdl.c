@@ -197,7 +197,7 @@ int hos_sdl_load(void) {
            manager's SIGTERM into it: the run went on until SIGKILL. SDL installs them when its first subsystem starts
            (sound, video and the controllers each start its events) and reads this hint only then, so it is set here,
            before any: in a headless run the sound starts first, for the Insert menu's list of outputs
-           (gpu/vk/vk_menu.cpp menu_init). Without them the signals end the run as usual. With a window, the window's
+           (gpu/vk/settings/ settings_init). Without them the signals end the run as usual. With a window, the window's
            loop reads the quit event) */
         if (version && env_on("HOS_HEADLESS")) {
             if (version == 3) CALL(_Bool (*)(const char *, const char *), SetHint)("SDL_NO_SIGNAL_HANDLERS", "1");
@@ -209,10 +209,27 @@ int hos_sdl_load(void) {
     return version;
 }
 
+/* (longshot) each subsystem started once: SDL counts a subsystem's starts in 8 bits (src/SDL.c's Uint8
+   SDL_SubsystemRefCount, an SDL_assert its only check), so the 256th start wrapped the count to 0 and the next one
+   started it again. For sound that runs SDL_QuitAudio, which destroys every stream opened with
+   SDL_OpenAudioDeviceStream: rec_ready starts sound for each microphone list and open, a microphone chosen by name is
+   looked up every 5 s (nn_audio_in.c), and the game then read the freed stream (#1524). Nothing here stops SDL, so a
+   subsystem once started stays started. Under a lock: SDL_InitSubSystem is not safe from two threads at once (the
+   microphones' list and the sound's output can ask first together) */
 int hos_sdl_init(uint32_t subsystems) {
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static uint32_t started;   /* the subsystems started (lock) */
     if (!hos_sdl_load()) return 0;
-    return version == 3 ? CALL(_Bool (*)(uint32_t), InitSubSystem)(subsystems)
-                        : CALL(int (*)(uint32_t), InitSubSystem)(subsystems) == 0;
+    AcquireSRWLockExclusive(&lock);
+    const uint32_t want = subsystems & ~started;
+    int ok = 1;
+    if (want) {
+        ok = version == 3 ? CALL(_Bool (*)(uint32_t), InitSubSystem)(want)
+                          : CALL(int (*)(uint32_t), InitSubSystem)(want) == 0;
+        if (ok) started |= want;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return ok;
 }
 void hos_sdl_hint(const char *name, const char *value) {
     if (!hos_sdl_load()) return;
@@ -475,8 +492,8 @@ void hos_sdl_relative_mouse(void *window, int on) {
     else CALL(int (*)(int), SetRelativeMouseMode)(on);
 }
 int hos_sdl_desktop_size(int *width, int *height) {
-    /* (longshot) no SDL loaded (a windowless start: HOS_HEADLESS), so the screen is unknown. The menu asks while it runs
-       (MkwVkHost.screen_size, rx_backend.c), and SDL2's branch below would call an empty slot */
+    /* (longshot) no SDL loaded (a windowless start: HOS_HEADLESS), so the screen is unknown. The game asks while it runs
+       (hos_monitor_screen_size, fullscreen_monitor.c), and SDL2's branch below would call an empty slot */
     if (!version) return 0;
     if (version == 3) {   /* (SDL_DisplayMode: displayID, format, w and h at 8 and 12 in screen units, pixel_density at
                              16: in pixels, as SDL2 gave them) */
@@ -1401,9 +1418,17 @@ const char *hos_sdl_pad_name(void *pad) {
 }
 /* SDL_GUID / SDL_JoystickGUID: the same 16-byte hardware identifier in both ABIs, not the device's serial number. */
 typedef struct { uint8_t data[16]; } HosSdlGuid;
-void hos_sdl_pad_log_connection(void *pad, int motion, int steam) {
-    PAD_REMOTE_VOID(hos_log("hid: controller \"%.128s\" connected (SDL in the builder)%s%s", hos_sdl_pad_name(pad),
-                           motion ? ", with a gyroscope" : "", steam ? ", Steam Input's" : ""));
+void hos_sdl_pad_log_connection(void *pad, const HosSdlPadDiag *diag) {
+    const HosSdlPadDiag d = diag ? *diag : (HosSdlPadDiag){ .wireless = -1, .battery = -1 };
+    char meta[192];
+    int m = snprintf(meta, sizeof meta,
+                     "id=%d; serial=%u; vid:pid=%04x:%04x; transport=%s; virtual=%d; type=%d; vib_kind=%d",
+                     (int)d.id, (unsigned)d.serial, (unsigned)d.vendor, (unsigned)d.product,
+                     hos_sdl_pad_transport(d.wireless), d.virtual_pad != 0, d.type, d.vib_kind);
+    if (d.battery >= 0 && m > 0 && (size_t)m < sizeof meta)
+        snprintf(meta + m, sizeof meta - (size_t)m, "; battery=%d%%", d.battery);
+    PAD_REMOTE_VOID(hos_log("hid: controller \"%.128s\" connected (SDL in the builder)%s%s; %s", hos_sdl_pad_name(pad),
+                            d.motion ? ", with a gyroscope" : "", d.steam ? ", Steam Input's" : "", meta));
     char guid[33] = "unavailable";
     if (f.GetJoystick && f.JoystickGUID) {
         void *joystick = CALL(void *(*)(void *), GetJoystick)(pad);
@@ -1433,9 +1458,9 @@ void hos_sdl_pad_log_connection(void *pad, int motion, int steam) {
     int mapping_len = 0;
     if (mapping)
         while (mapping_len < 1024 && mapping[mapping_len]) mapping_len++;
-    hos_log("hid: controller \"%.128s\" connected (SDL)%s%s; guid=%s; mapping=%s; mapping-name=\"%.*s\"",
-            hos_sdl_pad_name(pad), motion ? ", with a gyroscope" : "", steam ? ", Steam Input's" : "",
-            guid, status, name_len, name);
+    hos_log("hid: controller \"%.128s\" connected (SDL)%s%s; %s; guid=%s; mapping=%s; mapping-name=\"%.*s\"",
+            hos_sdl_pad_name(pad), d.motion ? ", with a gyroscope" : "", d.steam ? ", Steam Input's" : "",
+            meta, guid, status, name_len, name);
     /* hos_log has a 1024-byte message buffer: keep the capped mapping intact in labelled 512-byte parts. */
     for (int at = 0; at < mapping_len; at += 512) {
         const int n = mapping_len - at < 512 ? mapping_len - at : 512;

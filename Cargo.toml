@@ -71,6 +71,7 @@ members = [
     "game/mods/prompts",
     "game/mods/sprint-walk",
     "game/mods/camera-centering",
+    "game/mods/save-slots",
     "game/mods/voice-language",
     "game/mods/widescreen",
 ]
@@ -151,6 +152,7 @@ sysmod-scene = { path = "game/mods/scene" }
 sysmod-shadows = { path = "game/mods/shadows" }
 sysmod-prompts = { path = "game/mods/prompts" }
 sysmod-sprint-walk = { path = "game/mods/sprint-walk" }
+sysmod-save-slots = { path = "game/mods/save-slots" }
 sysmod-voice-language = { path = "game/mods/voice-language" }
 sysmod-widescreen = { path = "game/mods/widescreen" }
 serde = { version = "1.0", features = ["derive"] }
@@ -166,6 +168,9 @@ shaderc = { version = "=0.10.1", features = ["prefer-static-linking"] }
 thiserror = "2.0"
 sha1_smol = "1.0"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+# (build-core: the Switch 2 Pro Controller over Bluetooth LE, through WinRT's Bluetooth calls; already in the lock
+# through Slint's winit)
+windows = { version = "=0.62.2", features = ["Devices_Bluetooth", "Devices_Bluetooth_Advertisement", "Devices_Bluetooth_GenericAttributeProfile", "Foundation_Collections", "Storage_Streams"] }
 # (preserve_order: a mod.toml's tables read in the order written, as the schema crate keeps a JSON object's; the few
 # readers whose result hung on sorted keys sort them themselves)
 toml = { version = "1.1", features = ["preserve_order"] }
@@ -241,8 +246,9 @@ lyon_tessellation = "=1.0.20"
 cbindgen = { version = "=0.29.4", default-features = false }
 
 [workspace.lints.rust]
-# (deny, not forbid: build-core/src/sys.rs's Windows module (Win32), build-core/src/vulkan.rs (the Vulkan loader's queries,
-# doctor's) and game-files/src/disk.rs's statvfs allow it)
+# (deny, not forbid: a module or function that reaches the system itself (a system or C library call, a raw handle or
+# descriptor, a mapped file) allows it, each unsafe block with a SAFETY comment: docs/dev/standards.md, "The builder is
+# Rust")
 unsafe_code = "deny"
 missing_docs = "warn"
 

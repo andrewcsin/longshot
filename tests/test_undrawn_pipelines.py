@@ -11,7 +11,9 @@ release cut out of vk_draw.cpp, with a clock the check moves:
   deferred (VK_NULL_HANDLE) and noted as let go; one a draw took, one kept since the last pass, and one replaced by a new
   handle are not destroyed then; the one kept since goes at the pass after;
 - each is destroyed once, and the queue of those let go empties over the recordings;
-- RX_VK_UNDRAWN_RELEASE_S=0 keeps them for the session, and a --prepare-shaders run (LONGSHOT_PREPARE_ONLY) lets none go.
+- RX_VK_UNDRAWN_RELEASE_S=0 keeps them for the session, and a --prepare-shaders run (LONGSHOT_PREPARE_ONLY) lets none go;
+- a session that loads programs at their create calls (RX_VK_LOAD=create) lets none go: its late draws would build at
+  area arrivals for ~0.5 GB, so only a start that loaded every listed program before the title does.
 The draw's side (a key let go made again from the caches, not counted as a load the caches lacked) is in
 tests/test_saveload_warm_cache.py.
 
@@ -60,6 +62,8 @@ std::unordered_map<uint64_t, VkPipeline> kept_ready;
 std::atomic<size_t> kept_ready_n{0};
 std::unordered_set<uint64_t> kept_released;
 std::atomic<int64_t> kept_rebuilt{0}, kept_rebuilt_cold{0};
+static bool stub_load_at_create = false;
+bool programs_load_at_create() { return stub_load_at_create; }
 
 #include "cut.inc"
 
@@ -79,8 +83,9 @@ static void take(uint64_t key) {   // (a draw's take, as graphics_pipeline's: th
     kept_ready_n.store(kept_ready.size(), std::memory_order_release);
 }
 
-int main(int argc, char**) {
-    const bool keeps = argc > 1;   // (run with a switch that keeps them: nothing may go)
+int main(int argc, char** argv) {
+    const bool keeps = argc > 1;   // (run with a switch that keeps them, or in create mode: nothing may go)
+    stub_load_at_create = keeps && std::string(argv[1]) == "create";
     using namespace std::chrono;
     const auto t0 = steady_clock::time_point{} + hours(1);
     const auto at = [&](int s) {   // (a few recordings at that second: the queue empties)
@@ -165,12 +170,13 @@ def main():
             cxx_dir = str(Path(args.cxx).resolve().parent)
             if Path(cxx_dir).is_dir():
                 base["PATH"] = cxx_dir + os.pathsep + base.get("PATH", "")
-        for extra, argv in (({}, []), ({"RX_VK_UNDRAWN_RELEASE_S": "0"}, ["keeps"]), ({"LONGSHOT_PREPARE_ONLY": "1"}, ["keeps"])):
+        for extra, argv in (({}, []), ({"RX_VK_UNDRAWN_RELEASE_S": "0"}, ["keeps"]), ({"LONGSHOT_PREPARE_ONLY": "1"}, ["keeps"]),
+                            ({}, ["create"])):
             run = subprocess.run([str(exe)] + argv, capture_output=True, text=True, timeout=60, env={**base, **extra})
             sys.stdout.write(run.stdout)
             if run.returncode != 0:
                 sys.stderr.write(run.stderr)
-                print("FAIL: with", extra or "the defaults")
+                print("FAIL: with", extra or "the defaults", *argv)
                 return 1
     return 0
 

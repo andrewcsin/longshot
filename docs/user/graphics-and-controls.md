@@ -115,7 +115,7 @@ preset.
 | | Post-processing | Opens the Post-processing page; the link shows the ReShade preset | — |
 | | Detail | Opens the Detail page: texture filtering, grass, shadows, the simulated turf and ray tracing | — |
 | | Accessibility | Opens the Accessibility page; the link shows the colour vision correction | — |
-| | GPU and memory | Opens the GPU and memory page: the graphics card and the headset | — |
+| | GPU and memory | Opens the GPU and memory page: the graphics card, the headset and the Texture RAM cache | — |
 | | HDR | Off, Expanded, Native (the game's) | Off |
 | | HDR paper white | 80 to 400 nits, in steps of 10 (while HDR is on) | 200 nits |
 | | HDR peak brightness | 400 to 4000 nits, in steps of 100 (while HDR is on) | 1000 nits |
@@ -139,6 +139,7 @@ preset.
 | | Colour vision | Off, Protan (red-green), Deutan (red-green), Tritan (blue-yellow). Changes apply immediately. | Off |
 | | GPU device | Auto, or each graphics card by name (after a restart) | Auto |
 | | Headset | Off, On: the game on a screen in an OpenXR headset (after a restart; [what it needs](advanced.md#headset)) | Off |
+| | Texture RAM cache | Auto, Max, Off: when the graphics card runs out of room for textures, keeps the ones it lets go in the PC's memory, so coming back to an area takes them back instead of decoding them again; Auto keeps none under 12 GB of RAM or on integrated graphics, 256 MB at 12 GB up to 1 GB from 24 GB; Max 1 GB; given back if the PC runs short of memory (after a restart) | Auto |
 | Audio | Volume | 0 to 100%, in steps of 5 | 100% |
 | | Mute in background | Off, On; on, and locked, while Pause in background (Gameplay) is on | Off |
 | | Output device | Default or a named Windows playback device; applies live | Default |

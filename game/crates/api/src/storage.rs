@@ -1581,6 +1581,39 @@ mod tests {
     }
 
     #[test]
+    fn a_save_into_a_slot_it_makes_keeps_the_playthroughs_data() {
+        // (the game's autosave makes a slot of its own for the playthrough it saves: its data goes with it, as a save
+        // into another slot's does, and no new game is told)
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let disk = Arc::new(MemDisk::new());
+        let mut s = storage(&disk);
+        let mut j = Journal::new();
+        s.attach(&main, "a/b", Version::new(1, 0, 0));
+        let notes = s.notes();
+        notes.note(Note::Read(0));
+        s.frame(&main, 0, None, &mut j);
+        assert_eq!(s.take_loaded(&main), Some(Some(0)));
+        s.set(&main, "a/b", Scope::Save, "k", "1").unwrap();
+        notes.note(Note::Request);
+        notes.note(Note::Created(1));
+        notes.note(Note::Staged(1));
+        notes.note(Note::Written(1));
+        s.frame(&main, 0, None, &mut j);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap().as_deref(), Some("1"), "the data kept");
+        assert_eq!(s.take_loaded(&main), None, "no new playthrough told");
+        assert_eq!(s.slot(&main), Some(1));
+        assert_eq!(s.take_slot_changes(&main), [SlotChange::Copied { from: 0, to: 1 }]);
+        assert!(s.wait_written(SECOND));
+        assert!(disk.text("/u/modstore/save/0001/slot_01/a~b.json").unwrap().contains("\"k\":1"));
+        // (a slot made with no save asked for is still a new game there)
+        notes.note(Note::Created(2));
+        s.frame(&main, 0, None, &mut j);
+        assert_eq!(s.get(&main, "a/b", Scope::Save, "k").unwrap(), None, "a new game's data starts empty");
+        assert_eq!(s.take_loaded(&main), Some(None));
+    }
+
+    #[test]
     fn newer_data_is_refused_and_kept() {
         host_sys::fake::reset();
         let main = MainThread::for_tests();

@@ -56,8 +56,9 @@ int main(void) {
     /* (the side's rounding: shadow.characterSide, HOS_SHADOW_SIDE) */
 #define UP(w) hos_shadow_side_round(w)
     CHECK("the step is 64", HOS_SHADOW_SIDE_STEP == 64);
-    CHECK("the switch: on unset or set, off at 0", hos_shadow_side_on(NULL) && hos_shadow_side_on("") && hos_shadow_side_on("1") &&
-                                                   !hos_shadow_side_on("0"));
+    CHECK("the switch: on unset or set, off at 0, false, off or no in any case",
+          hos_shadow_side_on(NULL) && hos_shadow_side_on("") && hos_shadow_side_on("1") && !hos_shadow_side_on("0") &&
+          !hos_shadow_side_on("False") && !hos_shadow_side_on("off") && !hos_shadow_side_on("NO") && hos_shadow_side_on("nope"));
     {   /* (a side drifting by a few texels a frame inside one step: one size; across a step: the next) */
         unsigned sizes = 0, last = 0;
         for (unsigned w = 770; w <= 830; w += 3) {
@@ -132,7 +133,7 @@ def wiring():
     # (shadow.characterSide: the row, its install, its callback)
     cb = block(src, "int hos_site_shadow_character_side(Ctx *c)")
     need('hos_shadow_side_on(getenv("HOS_SHADOW_SIDE"))' in cb, "the callback reads HOS_SHADOW_SIDE once")
-    need("if (on) c->x[8] = hos_shadow_side_round((uint32_t)c->x[8]);" in cb,
+    need("if (v) c->x[8] = hos_shadow_side_round((uint32_t)c->x[8]);" in cb,
          "the callback rounds x8 (the side before its store) with shadow_slot.h")
     sites = (ROOT / "game" / "sites" / "sites.toml").read_text(encoding="utf-8")
     row = sites[sites.index('name = "shadow.characterSide"'):]

@@ -39,8 +39,17 @@ static inline uint32_t hos_shadow_slot_side(int is_2d, int format, uint32_t leve
    the Shadows mod tells apart by side (384, the slot's step above; 768, the mod's character bias), since both are multiples of
    64. HOS_SHADOW_SIDE=0: the game's own; a side outside 2..8191 always */
 enum { HOS_SHADOW_SIDE_STEP = 64 };
-/* HOS_SHADOW_SIDE: on unless "0" */
-static inline int hos_shadow_side_on(const char *e) { return !e || strcmp(e, "0") != 0; }
+/* HOS_SHADOW_SIDE: on unless 0, false, off or no, in any case */
+static inline int hos_shadow_side_is(const char *e, const char *w) {
+    size_t i = 0;
+    for (; e[i] && w[i]; i++)
+        if ((e[i] | 0x20) != w[i]) return 0;
+    return !e[i] && !w[i];
+}
+static inline int hos_shadow_side_on(const char *e) {
+    return !e || !(hos_shadow_side_is(e, "0") || hos_shadow_side_is(e, "false") || hos_shadow_side_is(e, "off") ||
+                   hos_shadow_side_is(e, "no"));
+}
 static inline uint32_t hos_shadow_side_round(uint32_t side) {
     if (side < 2 || side > 8191) return side;
     const uint32_t up = (side + HOS_SHADOW_SIDE_STEP - 1) / HOS_SHADOW_SIDE_STEP * HOS_SHADOW_SIDE_STEP;

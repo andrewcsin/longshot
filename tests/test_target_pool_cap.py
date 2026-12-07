@@ -34,7 +34,8 @@ int main() {
     // (RX_VK_DYNAMIC_TARGET_POOL_HOLD: on unless 0; its values constants)
     using namespace mkwvk::target_pool;
     const auto check = [](bool v, const char* what) { if (!v) { std::printf("FAIL: %s\n", what); fails++; } };
-    check(dynamic_hold_on(nullptr) && dynamic_hold_on("") && dynamic_hold_on("1") && !dynamic_hold_on("0"),
+    check(dynamic_hold_on(nullptr) && dynamic_hold_on("") && dynamic_hold_on("1") && dynamic_hold_on("on") && !dynamic_hold_on("0") &&
+          !dynamic_hold_on("false") && !dynamic_hold_on("OFF") && !dynamic_hold_on("No") && dynamic_hold_on("nope"),
           "the dynamic hold on by default, RX_VK_DYNAMIC_TARGET_POOL_HOLD=0 off");
     check(kHoldWindow == 500 && kHoldWait == 100 && kHoldCurve == 2.0 && kHoldSmallBytes == 16ull << 20 && kHoldBoostMax == 10.0,
           "its constants: 500 presents, 100, 2, 16 MB, 10");

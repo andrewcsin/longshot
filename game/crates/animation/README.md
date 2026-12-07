@@ -101,16 +101,17 @@ Kernel and hook tests can still call the implementation directly.
 
 ## The compiler
 
-`build.rs` builds the kernels with clang only: a compiler named for the target (`CC_<target>`, `TARGET_CC`, `CC`) is
-kept and refused unless it is clang; with none named, cc's default if it is clang, else `clang` from PATH (a Linux
-system whose `cc` is GCC), else an error naming the compiler. The kernels were written and proven with clang, and they
-keep each product apart from its sum by what clang honours (`-ffp-contract=off`). Longshot's toolchain is clang on
-both platforms (tools.lock's llvm-mingw on Windows, clang on Linux).
+`build.rs` builds the kernels as `native-build` builds every native area's (its crate docs): with clang, the compiler
+cargo is given when it is clang, else the clang the game's build needs (MSVC refused), and at the game's CPU level (its
+`-Ctarget-cpu`), the target's baseline when cargo is run without one. The kernels were written and proven with clang,
+and they keep each product apart from its sum by what clang honours (`-ffp-contract=off`). No kernel is built above
+the game's level.
 
 What each kernel needs to answer: the rotations, the curves and the palette SSE4.1 and FMA (their specs round each
 fused step once); a build without them declines every one of their calls and the lifted code runs. The world and
 bone kernels answer in any x86-64 build (their fused steps computed exactly without the instruction). A release's
-x86-64-v3 has both. The tests check either: built at x86-64-v3 the answers, at x86-64 the declines.
+x86-64-v3 has both. The tests check either: built at x86-64-v3 the answers, at the baseline (a plain `cargo test`) the
+declines.
 
 ## The float status
 

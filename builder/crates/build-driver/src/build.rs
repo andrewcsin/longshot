@@ -816,6 +816,13 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     } else {
         fsx::write_if_changed(&table, patches.switches.as_bytes())?;
     }
+    // (the offsets the taken patches change, for the native hooks: game_files::patches::ranges_text)
+    let ranges = p.out.join(game_files::patches::RANGES_FILE);
+    if patches.ranges.is_empty() {
+        fsx::remove_file(&ranges)?;
+    } else {
+        fsx::write_if_changed(&ranges, patches.ranges.as_bytes())?;
+    }
     // (what became of the mods' own sites, for the game's Mods tab and longshot/hooks)
     let sites_list = p.out.join(sites::modsites::LIST_NAME);
     match &mod_list {

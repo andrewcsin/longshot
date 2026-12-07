@@ -80,6 +80,10 @@ pub const FIND_DEPTH: usize = code_mods::FIND_DEPTH;
 const NOTE_MAX: usize = 16 << 20;
 /// The build's list of the ExeFS patch files it applied, in the game folder (the builder's `game-files` `write_list`).
 pub const EXEFS_LIST: &str = "exefs_patches.txt";
+/// The main module's offsets the build's ExeFS patches change, in the game folder (the builder's `game-files`
+/// `ranges_text`), for the native hooks, which leave patched code to the translation. A file of its own, so the list
+/// above stays as the loader reads it however many ranges there are.
+pub const EXEFS_RANGES: &str = "exefs_ranges.txt";
 /// The build's list of the mods' own hook sites, in the game folder (a line a site: mod, hash, ...; `api::services::hooks`).
 pub const MOD_SITES_LIST: &str = "mod_sites.txt";
 /// How deep a mod's `romfs` folder is walked (the game's own deepest path has 6 parts).

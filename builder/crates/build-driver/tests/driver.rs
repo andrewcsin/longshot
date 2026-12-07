@@ -770,6 +770,7 @@ impl GameFiles for SwitchedGame {
             list: game_files::patches::list_text(&files),
             applied: files.len(),
             switches: game_files::switches::table_text(&main, &files).unwrap_or_default(),
+            ranges: game_files::patches::ranges_text(&files),
             files,
             modules: Vec::new(),
         })

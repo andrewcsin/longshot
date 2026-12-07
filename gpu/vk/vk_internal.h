@@ -757,6 +757,17 @@ struct NvnState;
 const uint64_t* state_ubo_gen(const NvnState& s);
 /// Fresh state generation base for a new NvnState + ubo_gen sidecar (vk_replay.cpp), so caches keyed on (&s, gen) never alias freed states.
 void state_gens_fresh(NvnState& s, uint64_t* ubo_gen);
+/// Sets rstream()'s cur_state and cur_ubo_gen for the scope and restores them at its end (vk_replay.cpp, engine_api.cpp).
+struct ReplayStateScope {
+    NvnState* prev_state = nullptr;
+    uint64_t* prev_ubo_gen = nullptr;
+    ReplayStateScope(NvnState& s, uint64_t* ubo_gen);
+    ~ReplayStateScope();
+    ReplayStateScope(const ReplayStateScope&) = delete;
+    ReplayStateScope& operator=(const ReplayStateScope&) = delete;
+};
+/// Writes a counter report as NOP_REPORT_COUNTER does (RX_VK_TS_SCALE / rule 4) and fills rec[2] = {value, ticks}.
+void report_counter_write(uint64_t type, uint64_t addr, uint64_t samples_passed, uint64_t rec[2]);
 /// Runtime A/B switch RX_VK_CMD_FAST (read at draw_begin_recording): descriptor update templates, push-constant dedup, pass target serials, and vertex state slice.
 bool cmd_fast_on();
 

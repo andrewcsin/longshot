@@ -202,4 +202,9 @@ bool op_apply(NvnState& s, uint32_t op, const uint8_t* a, uint32_t avail) {
     }
 }
 
+uint32_t barrier_flags_map(uint32_t flags) {
+    // Every NVN barrier bit (including 0) maps to a full barrier in the replay (NOP_BARRIER).
+    return flags ? flags : 1u;
+}
+
 } // namespace mkwvk

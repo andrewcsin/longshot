@@ -6477,16 +6477,17 @@ VkPipelineCache own_pipeline_cache(const char* name, size_t* read, bool* refused
 }
 /// (longshot) That cache written whole to its file (through a .tmp moved over it, as the play files are) when its data is not the
 /// size last read or written (*saved, updated): a pipeline the driver put in it since, whether it compiled it or took it from its
-/// own disk cache, which an update's folder (another path) does not share. false: it could not be written
+/// own disk cache, which an update's folder (another path) does not share. false: it could not be written. Its fetches wait
+/// kFetchQueueMs at most, as the window's close does (xess_close runs it there): a build stuck in the driver costs the file
 bool own_pipeline_cache_save(VkPipelineCache cache, const char* name, size_t* saved) {
     if (!cache || pcache_load_off()) return true;
     size_t n = 0;
     {
-        PcacheFetch fetch(-1, true);
+        PcacheFetch fetch(kFetchQueueMs, true);
         if (!fetch.held() || vkGetPipelineCacheData(dev.device, cache, &n, nullptr) != VK_SUCCESS) return false;
     }
     if (!n || n == *saved) return true;
-    const size_t wrote = play_file_write(cache, cache_path(name));
+    const size_t wrote = play_file_write(cache, cache_path(name), kFetchQueueMs);
     if (wrote) *saved = wrote;
     return wrote != 0;
 }

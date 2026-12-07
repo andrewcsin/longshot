@@ -189,4 +189,69 @@ inline const char* name(unsigned pstate) {
     return pstate == PEAK ? "peak" : pstate == STANDARD ? "standard" : "none";
 }
 
+/// The rule's thread, tick by tick (vk_gpu_clock.cpp adapt_start ticks it every half second on a thread of its own with the
+/// device; tests/test_gpu_clock.cpp with a made-up one). Io: now() and waited() (ns: a clock, and the game's waits for the
+/// GPU so far, vk_gpu_clock.h), level(out, n) (the device's power_dpm_force_performance_level, its newline cut; false: not
+/// read), set(state) (amdgpu's stable power state asked on the start's context; false: refused), and what is logged:
+/// unread(held), theirs(level, held), refused(want, held), changed(want, a, changes). The level is read before each change:
+/// a level someone set meanwhile (SteamOS's GPU clock, a tool's write to power_dpm_force_performance_level, which takes
+/// over from the context) ends the adapting, the clocks theirs. What it cannot tell: a write of the very level held, and one
+/// between the read and the change (the driver says nothing of who set its level, and has no change-if; the start's read of
+/// auto has the same window, as the held states' does). A level not read now (a GPU asleep, say) is no change: the rule as
+/// before that tick (Adapt not_made), said once. A change the driver refused ends the adapting with the clocks as the
+/// driver left them (amdgpu sets the level only once the change is made, and may have set some of its limits before it
+/// failed: the Deck's vangogh_set_performance_level sets them one by one), as a held state's refused start does, since a
+/// request for that same level again is answered without a change
+template <class Io>
+struct Worker {
+    Io& io;
+    Adapt a;
+    int changes = 0;
+    bool unread = false;   // (a read of the level failed: said once)
+    Worker(Io& io_, unsigned start) : io(io_) {
+        a.state = start;
+        a.change(start, io.now());
+    }
+    /// One tick: false once the adapting ends
+    bool tick() {
+        const Adapt before = a;
+        const unsigned held = a.state;
+        const unsigned want = a.step(io.now(), io.waited());
+        if (want == held) return true;   // (no change: nothing asked of the driver)
+        char level[48] = "";
+        if (!io.level(level, sizeof level)) {
+            if (!unread) io.unread(held);
+            unread = true;
+            a.not_made(before);
+            return true;
+        }
+        if (strcmp(level, held == PEAK ? "profile_peak" : "profile_standard")) {
+            io.theirs(level, held);
+            return false;
+        }
+        if (!io.set(want)) {
+            io.refused(want, held);
+            return false;
+        }
+        a.applied(io.now());   // (the hold and the settling from the change itself, however late it came)
+        io.changed(want, a, ++changes);
+        return true;
+    }
+};
+
+/// What became of the start's state with no thread for the rule (std::thread refused: a task limit, say)
+enum class NoWorker { peak, unread, theirs, refused };
+/// The start's standard is Auto's only with the rule's thread to raise it to the peak where the game waits for the GPU.
+/// With no thread: the peak, Auto's state where the rule does not run (with the render thread, and before Adapt), asked on
+/// the start's context where the level is still the standard it set. A level someone set since stays theirs; a level not
+/// read leaves the standard, as a change not made does
+template <class Io>
+NoWorker no_worker(Io& io, unsigned start) {
+    if (start == PEAK) return NoWorker::peak;
+    char level[48] = "";
+    if (!io.level(level, sizeof level)) return NoWorker::unread;
+    if (strcmp(level, "profile_standard")) return NoWorker::theirs;
+    return io.set(PEAK) ? NoWorker::peak : NoWorker::refused;
+}
+
 } // namespace gpu_clock

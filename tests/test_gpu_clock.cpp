@@ -78,6 +78,43 @@ static_assert(offsetof(struct drm_amdgpu_ctx_in, op) == 0 && offsetof(struct drm
 #define HAVE_AMDGPU_HEADER 1
 #endif
 
+// (gpu_clock::Worker and no_worker with a made-up device: a clock, the game's waits, the level as amdgpu would report it,
+// and each request made of it)
+struct FakeIo {
+    int64_t t = 0, w = 0;
+    const char* lvl = "profile_standard";   // (the level read; null: not read)
+    bool refuse = false;                     // (the next requests refused)
+    int64_t set_ns = 0;                      // (a request's own time, as the driver takes 5-11 ms)
+    int reads = 0, unreads = 0, theirs_n = 0, refused_n = 0;
+    std::vector<std::pair<int64_t, unsigned>> asked;   // (each request: when, which state)
+    std::vector<unsigned> changed_to;
+    int64_t now() const { return t; }
+    int64_t waited() const { return w; }
+    bool level(char* out, size_t n) {
+        reads++;
+        if (!lvl) return false;
+        std::snprintf(out, n, "%s", lvl);
+        return true;
+    }
+    bool set(unsigned s) {
+        asked.push_back({t, s});
+        t += set_ns;
+        if (refuse) return false;
+        lvl = s == gpu_clock::PEAK ? "profile_peak" : "profile_standard";   // (as amdgpu reports the state held)
+        return true;
+    }
+    void unread(unsigned) { unreads++; }
+    void theirs(const char*, unsigned) { theirs_n++; }
+    void refused(unsigned, unsigned) { refused_n++; }
+    void changed(unsigned to, const gpu_clock::Adapt&, int) { changed_to.push_back(to); }
+};
+// (a tick every half second as adapt_start makes them, the game waiting for the GPU share of each)
+static bool tick(gpu_clock::Worker<FakeIo>& wk, double share) {
+    wk.io.t += 500'000'000;
+    wk.io.w += (int64_t)(share * 500'000'000);
+    return wk.tick();
+}
+
 static int failures = 0;
 static void expect(bool ok, const char* what) {
     if (!ok) {
@@ -423,6 +460,105 @@ int main() {
         a.step(1 * s, 1 * s);
         a.step(1 * s, 2 * s);
         expect(a.look_n == 1 && a.look_sum == 0 && a.state == STANDARD, "adaptive: no time since the last tick: nothing counted");
+    }
+
+    // (the rule's thread, its ticks with a made-up device: gpu_clock::Worker, as adapt_start runs it)
+    {   // (a scene that waits for the GPU: the peak asked at 4.5 s, once; the standard tried after the peak's 30 s, from the
+        // change made, a request's own time included)
+        FakeIo io;
+        io.set_ns = 8'000'000;
+        Worker<FakeIo> wk(io, STANDARD);
+        bool on = true;
+        while (on && io.t < 36 * s) on = tick(wk, 0.12);
+        expect(on && io.asked.size() == 2 && io.asked[0].first == 4'500'000'000 && io.asked[0].second == PEAK,
+               "worker: a scene that waits for the GPU: the peak asked at 4.5 s");
+        expect(io.asked.size() == 2 && io.asked[1].second == STANDARD && io.asked[1].first == 34'508'000'000,
+               "worker: the standard tried 30 s after the peak's change was made (4.508 s: its request took 8 ms)");
+        expect(io.changed_to == std::vector<unsigned>{PEAK, STANDARD} && !io.unreads && !io.theirs_n && !io.refused_n,
+               "worker: both changes logged as made");
+        expect(io.reads == 2, "worker: the level read once before each change, and at no other tick");
+    }
+    {   // (the peak's hold timed from the change made: a request of 200 ms, a tick 30.1 s after it was asked is still in the
+        // hold, one 30 s after it was made is not)
+        FakeIo io;
+        io.set_ns = 200'000'000;
+        Worker<FakeIo> wk(io, STANDARD);
+        while (io.asked.empty() && io.t < 10 * s) tick(wk, 0.12);   // (asked at 4.5 s, made at 4.7 s)
+        io.t = 4'500'000'000 + 30 * s + 100'000'000;
+        wk.tick();
+        const size_t in_hold = io.asked.size();
+        io.t = 4'700'000'000 + 30 * s;
+        wk.tick();
+        expect(in_hold == 1 && io.asked.size() == 2 && io.asked[1].second == STANDARD,
+               "worker: the peak's hold from the change made, not from when it was asked");
+    }
+    {   // (a scene that waits for the CPU: nothing read, nothing asked)
+        FakeIo io;
+        Worker<FakeIo> wk(io, STANDARD);
+        bool on = true;
+        while (on && io.t < 120 * s) on = tick(wk, 0.06);
+        expect(on && io.asked.empty() && !io.reads, "worker: a scene that waits for the CPU: no request, the level never read");
+    }
+    {   // (a level someone else set: the adapting ends, nothing asked; the level as found at the change)
+        for (const char* other : {"manual", "auto", "profile_peak", "high"}) {
+            FakeIo io;
+            Worker<FakeIo> wk(io, STANDARD);
+            bool on = true;
+            int ticks = 0;
+            while (on && ticks < 100) {
+                if (io.t == 3 * s) io.lvl = other;
+                on = tick(wk, 0.12), ticks++;
+            }
+            expect(!on && io.t == 4'500'000'000 && io.asked.empty() && io.theirs_n == 1,
+                   "worker: a level that is not the state held (someone else's) ends the adapting at the change, nothing asked");
+        }
+    }
+    {   // (a change refused: the adapting ends, the one request made, nothing logged as changed)
+        FakeIo io;
+        io.refuse = true;
+        Worker<FakeIo> wk(io, STANDARD);
+        bool on = true;
+        while (on && io.t < 20 * s) on = tick(wk, 0.12);
+        expect(!on && io.t == 4'500'000'000 && io.asked.size() == 1 && io.asked[0].second == PEAK && io.refused_n == 1 &&
+                   io.changed_to.empty(),
+               "worker: a change refused ends the adapting");
+    }
+    {   // (the level not read at the change: nothing asked, said once; read again: the change comes after two more looks)
+        FakeIo io;
+        Worker<FakeIo> wk(io, STANDARD);
+        io.lvl = nullptr;
+        bool on = true;
+        while (on && io.t < 10 * s) on = tick(wk, 0.12);
+        expect(on && io.asked.empty() && io.unreads == 1 && io.reads == 2,
+               "worker: the level unread at each change asked for (4.5 s, 8.5 s): nothing asked, said once, the rule goes on");
+        io.lvl = "profile_standard";
+        int64_t back = -1;
+        while (on && io.t < 20 * s && back < 0) {
+            on = tick(wk, 0.12);
+            if (!io.asked.empty()) back = io.asked[0].first;
+        }
+        expect(on && back == 12'500'000'000 && io.asked[0].second == PEAK && io.unreads == 1,
+               "worker: read again, the peak asked at the next two looks' end (12.5 s)");
+    }
+    // (no thread for the rule: the start's standard is not left without it)
+    {
+        FakeIo io;
+        expect(no_worker(io, STANDARD) == NoWorker::peak && io.asked.size() == 1 && io.asked[0].second == PEAK,
+               "no thread: the peak asked, where the level is still the start's standard");
+        FakeIo theirs;
+        theirs.lvl = "manual";
+        expect(no_worker(theirs, STANDARD) == NoWorker::theirs && theirs.asked.empty(), "no thread: a level someone set stays theirs");
+        FakeIo unread;
+        unread.lvl = nullptr;
+        expect(no_worker(unread, STANDARD) == NoWorker::unread && unread.asked.empty(),
+               "no thread: the level unread, nothing asked (the standard stays)");
+        FakeIo refused;
+        refused.refuse = true;
+        expect(no_worker(refused, STANDARD) == NoWorker::refused && refused.asked.size() == 1, "no thread: the peak refused, said");
+        FakeIo at_peak;
+        at_peak.lvl = "profile_peak";
+        expect(no_worker(at_peak, PEAK) == NoWorker::peak && at_peak.asked.empty() && !at_peak.reads,
+               "no thread at the peak already: nothing to do");
     }
 
     if (failures) return EXIT_FAILURE;

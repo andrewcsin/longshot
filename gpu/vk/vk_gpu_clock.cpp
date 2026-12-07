@@ -80,75 +80,82 @@ bool read_line(const char* path, char* out, size_t n) {
     return ok;
 }
 
-// (RX_VK_GPU_CLOCK=adaptive) The rule's thread (gpu_clock.h Adapt): a tick every half second, and a change of state asked
-// here, as each takes the driver 5-11 ms (the Deck OLED, 2026-12-07: standard and peak in turn on one context), so that no
-// frame of the game waits for it. The power level is read before each change: a level someone set meanwhile (SteamOS's GPU
-// clock, a tool's write to power_dpm_force_performance_level, which takes over from the context) ends the adapting, and the
-// clocks stay theirs. What it cannot tell: a write of the very level held, and one between the read and the change (the
-// driver says nothing of who set its level, and has no change-if; the start's read of auto has the same window, as the
-// held states' does); on a kernel without amdgpu's fix to its context's teardown (stable kernels got it in 2026), the context's end
-// gives back auto over a level someone wrote meanwhile, as with a held state. A change the driver refused may be
-// part made (the Deck's driver sets the GPU's clock limits before the CPU's, and keeps the level it had): it ends the
-// adapting with the clocks as the driver left them, as a held state's refused start does, since a request for that
-// same level again is answered without a change. The thread lasts as long as the process, as the file does; with no
-// thread, the standard state stays
+int64_t steady_ns() {
+    return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// (Adapt's rule: gpu_clock.h Worker) The device as the rule's thread asks it: the level from sysfs, the state on the
+// start's context
+struct DrmIo {
+    int fd;
+    uint32_t id;
+    std::array<char, 96> path;   // (the level's path, by value: the thread outlives the start's buffer)
+    int err = 0;                 // (the refused ioctl's errno, for the log)
+    static int64_t now() { return steady_ns(); }
+    static int64_t waited() { return gpu_clock_wait_ns.load(std::memory_order_relaxed); }
+    bool level(char* out, size_t n) const { return read_line(path.data(), out, n); }
+    bool set(unsigned state) {
+        Ctx q{};
+        q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;
+        if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0) return true;
+        err = errno;
+        return false;
+    }
+    static void unread(unsigned held) {
+        logf("vk: GPU clock: adaptive: the power level could not be read; the %s state stays until it can be", gpu_clock::name(held));
+    }
+    static void theirs(const char* level, unsigned held) {
+        logf("vk: GPU clock: adaptive ends: the power level is %s, not the %s state it held (set by someone else): it stays theirs",
+             level, gpu_clock::name(held));
+    }
+    void refused(unsigned want, unsigned held) const {
+        logf("vk: GPU clock: adaptive ends: amdgpu refused the %s power state (%s); its level stays %s, the clocks as the driver "
+             "left them", gpu_clock::name(want), strerror(err), gpu_clock::name(held));
+    }
+    static void changed(unsigned want, const gpu_clock::Adapt& a, int changes) {
+        if (want == gpu_clock::PEAK)
+            logf("vk: GPU clock: adaptive: peak (the game waited for the GPU %.1f%% of its last look at the standard state; the "
+                 "standard tried again in %.0f s), change %d", a.share * 100, a.hold / 1e9, changes);
+        else
+            logf("vk: GPU clock: adaptive: standard (tried after %.0f s at the peak), change %d", a.hold / 1e9, changes);
+    }
+};
+
+// (RX_VK_GPU_CLOCK=adaptive, and Auto on the Deck) The rule's thread (gpu_clock.h Worker): a tick every half second, and a
+// change of state asked there, as each takes the driver 5-11 ms (the Deck OLED, 2026-12-07: standard and peak in turn on
+// one context), so that no frame of the game waits for it. On a kernel without amdgpu's fix to its context's teardown
+// (stable kernels got it in 2026), the context's end gives back auto over a level someone wrote meanwhile, as with a held
+// state. The thread lasts as long as the process, as the file does; with no thread to be had, the peak (gpu_clock.h
+// no_worker)
 void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {
     gpu_clock_adapting.store(true, std::memory_order_relaxed);
-    std::array<char, 96> level_path{};   // (no allocation before the try below: the renderer's new_handler ends the game)
-    snprintf(level_path.data(), level_path.size(), "%s", path);
+    DrmIo io{fd, id, {}};   // (no allocation before the try below: the renderer's new_handler ends the game)
+    snprintf(io.path.data(), io.path.size(), "%s", path);
     try {
-    std::thread([fd, id, level_path, start] {
-        const auto now_ns = [] {
-            return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
-                .count();
-        };
-        gpu_clock::Adapt a;
-        a.state = start;
-        a.change(start, now_ns());
-        int changes = 0;
-        bool unread = false;   // (a read of the level failed: said once)
-        for (;;) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
-            const gpu_clock::Adapt before = a;
-            const unsigned held = a.state;
-            const unsigned want = a.step(now_ns(), gpu_clock_wait_ns.load(std::memory_order_relaxed));
-            if (want == held) continue;
-            char level[48] = "";
-            if (!read_line(level_path.data(), level, sizeof level)) {
-                // (not read now, a GPU asleep say: no change; the rule as it was before this tick, its looks begun again)
-                if (!unread)
-                    logf("vk: GPU clock: adaptive: the power level could not be read; the %s state stays until it can be",
-                         gpu_clock::name(held));
-                unread = true;
-                a.not_made(before);
-                continue;
-            }
-            const char* ours = held == gpu_clock::PEAK ? "profile_peak" : "profile_standard";
-            if (strcmp(level, ours)) {
-                logf("vk: GPU clock: adaptive ends: the power level is %s, not the %s state it held (set by someone else): it "
-                     "stays theirs", level, gpu_clock::name(held));
-                break;
-            }
-            Ctx q{};
-            q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = want;
-            if (ioctl(fd, kIoctlAmdgpuCtx, &q) != 0) {
-                logf("vk: GPU clock: adaptive ends: amdgpu refused the %s power state (%s); its level stays %s, the clocks as "
-                     "the driver left them", gpu_clock::name(want), strerror(errno), gpu_clock::name(held));
-                break;
-            }
-            a.applied(now_ns());   // (the hold and the settling from the change itself, however late it came)
-            ++changes;
-            if (want == gpu_clock::PEAK)
-                logf("vk: GPU clock: adaptive: peak (the game waited for the GPU %.1f%% of its last look at the standard state; the "
-                     "standard tried again in %.0f s), change %d", a.share * 100, a.hold / 1e9, changes);
-            else
-                logf("vk: GPU clock: adaptive: standard (tried after %.0f s at the peak), change %d", a.hold / 1e9, changes);
-        }
-        gpu_clock_adapting.store(false, std::memory_order_relaxed);
-    }).detach();
+        std::thread([io, start]() mutable {
+            gpu_clock::Worker<DrmIo> w(io, start);
+            do std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            while (w.tick());
+            gpu_clock_adapting.store(false, std::memory_order_relaxed);
+        }).detach();
     } catch (const std::exception& e) {   // (std::system_error: no thread to be had, at a task limit)
         gpu_clock_adapting.store(false, std::memory_order_relaxed);
-        logf("vk: GPU clock: adaptive ends: no thread for it (%s); the standard state stays", e.what());
+        switch (gpu_clock::no_worker(io, start)) {
+        case gpu_clock::NoWorker::peak:
+            logf("vk: GPU clock: adaptive ends: no thread for it (%s); the peak held instead, as with the render thread", e.what());
+            break;
+        case gpu_clock::NoWorker::unread:
+            logf("vk: GPU clock: adaptive ends: no thread for it (%s); the power level could not be read: the standard state "
+                 "stays", e.what());
+            break;
+        case gpu_clock::NoWorker::theirs:
+            logf("vk: GPU clock: adaptive ends: no thread for it (%s); the power level is someone else's: it stays theirs", e.what());
+            break;
+        case gpu_clock::NoWorker::refused:
+            logf("vk: GPU clock: adaptive ends: no thread for it (%s); amdgpu refused the peak (%s): the clocks as the driver left "
+                 "them", e.what(), strerror(io.err));
+            break;
+        }
     }
 }
 

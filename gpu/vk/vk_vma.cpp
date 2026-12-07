@@ -79,7 +79,9 @@ bool vma_init(PFN_vkGetInstanceProcAddr gipa) {
 // memory type the pool's is not, are allocated as before.
 VmaPool image_pool = VK_NULL_HANDLE;
 bool image_pool_tried = false;
-// (the image_block_mb setting, RX_VK_IMAGE_BLOCK_MB=<n>, 16 and up: the block's size; 0 Auto, 32. VMA keeps one block empty for
+bool image_pool_small = false;   // (its blocks the 8 MB ones: an image they do not take gets a memory object of its own)
+// (the image_block_mb setting, RX_VK_IMAGE_BLOCK_MB=<n>, 16 and up: the block's size; 0 Auto, 32, and 8 for the images' pool while
+// the textures are compacted (images_pool). VMA keeps one block empty for
 // the next image, 128 MB of VRAM that a 64 MB block would halve, at twice the memory objects: the driver allows ~4096, the
 // imported pools take ~2400. Read at the first pool, not at the start of the library: the settings are not there yet)
 uint64_t image_block() {
@@ -163,8 +165,10 @@ VmaPool images_pool() {
     pi.memoryTypeIndex = type;
     // (longshot) Compacted, the textures have a pool of their own and this one holds the scratch images and DLSS's and the frame
     // interpolation's: 3 to 5 images of 6 MB all play long, in one 32 MB block (26 MB of it free: VRAM, or the machine's RAM on
-    // an integrated GPU). Blocks of 8 MB there; an image bigger than that is a memory object of its own (create_image)
-    pi.blockSize = vram_compact::enabled(getenv("RX_VK_COMPACT")) ? std::min<uint64_t>(image_block(), 8ull << 20) : image_block();
+    // an integrated GPU). Blocks of 8 MB there; an image bigger than that is a memory object of its own (create_image). The
+    // image_block_mb setting, when set, sizes them as it does the other pools' (RX_VK_IMAGE_BLOCK_MB=32: as before #3259)
+    image_pool_small = vram_compact::enabled(getenv("RX_VK_COMPACT")) && settings_start().image_block_mb <= 0;
+    pi.blockSize = image_pool_small ? 8ull << 20 : image_block();
     pi.priority = memory_tiers().rest;   // (the textures' too when they are made here: RX_VK_COMPACT=0)
     const size_t n = make_pool(pi, blocks_at_start(!vram_compact::enabled(getenv("RX_VK_COMPACT"))), image_pool);
     logf("vk: images from a pool of %llu MB blocks (memory type %u), %zu made at the start%s", (unsigned long long)(pi.blockSize >> 20), type,
@@ -368,10 +372,20 @@ bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& al
         if ((pool != target_image_pool || target_pool_takes(ci, need)) && vmaCreateImage(vma, &ci, &pai, &image, &allocation,
                                                                                      nullptr) == VK_SUCCESS)
             return made();
-        if (pool == image_pool && !dedicated) {   // (bigger than its 8 MB blocks: one of its own, not in a 64 MB block of VMA's)
-            VmaAllocationCreateInfo dai = ai;
+        if (pool == image_pool && image_pool_small && !dedicated) {   // (bigger than its 8 MB blocks: one of its own,
+            VmaAllocationCreateInfo dai = ai;                            // not in a 64 MB block of VMA's)
             dai.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-            if (vmaCreateImage(vma, &ci, &dai, &image, &allocation, nullptr) == VK_SUCCESS) return made();
+            const auto t0 = std::chrono::steady_clock::now();
+            if (vmaCreateImage(vma, &ci, &dai, &image, &allocation, nullptr) == VK_SUCCESS) {
+                // (a vkAllocateMemory each, ~170 ms on AMD's driver: the first 16 told, then the 32nd, 64th...)
+                static std::atomic<int> own{0};
+                if (const int k = ++own; k <= 16 || !(k & (k - 1)))
+                    logf("vk: a %ux%u image (format %d, %llu MB) not in the images' pool's 8 MB blocks: "
+                         "a memory object of its own in %.1f ms (%d so far)", ci.extent.width, ci.extent.height, (int)ci.format,
+                         (unsigned long long)(allocation_size(allocation) >> 20),
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), k);
+                return made();
+            }
         }
     }
     if (vmaCreateImage(vma, &ci, &ai, &image, &allocation, nullptr) == VK_SUCCESS) return made();

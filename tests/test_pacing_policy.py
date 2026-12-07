@@ -192,24 +192,26 @@ void host_row(char** args) {
     }
 
     {
-        // (a menu is presented at the cap, 60 at least, the display's refresh at most, a movie behind it or not, the game's
-        // limiter with it, a movie's raise kept; the title screen at 60, its limiter at 60 or a movie's 240. HOS_MENU_CAP=0:
-        // the title and every menu at the display's refresh, a refresh not known leaving the cap or the movie's 60.
-        // A load comes first)
+        // (a menu is presented at the cap, 60 at least, the display's refresh at most, the game's limiter with it, a movie's
+        // raise kept; the title screen at 60, its limiter at 60 or a movie's 240, the Insert menu over it at the menu's
+        // rate; a movie that is not the title's at its 60 with any menu over it. HOS_MENU_CAP=0: the title and every menu
+        // at the display's refresh, a refresh not known leaving the cap or the movie's 60. A load comes first)
         const char* menu_cap_env = getenv("HOS_MENU_CAP");
         const bool menu_cap = !menu_cap_env || std::strcmp(menu_cap_env, "0") != 0;
         const int row_cap = overlay_cap ? overlay_cap : 1000;
         const int cap_period_rows = host_cap < 60 ? 1 : interval;
-        for (const int screen : {0, 1, 2}) {   // (the pause menu, the Insert menu, the title screen)
+        for (const int screen : {0, 1, 2, 3}) {   // (the pause menu, the Insert menu, the title, the Insert menu over it)
             for (const int mhz : {0, 59940, 120000, 360000}) {
-                menu_up_now = screen != 1, insert_menu_now = screen == 1, title_up_now = screen == 2;
+                const bool on_title = screen >= 2, insert = screen == 1 || screen == 3;
+                menu_up_now = screen != 1, insert_menu_now = insert, title_up_now = on_title;
                 refresh_mhz_now = mhz;
                 clock_ns += 1000000000LL;
                 if (movie_raised) movie_seen_ns = clock_ns;
                 realtime_step(clock_ns);
-                const bool title = menu_cap && screen == 2;
+                const bool movie_wins = menu_cap && movie_raised && !on_title;
+                const bool title = menu_cap && on_title && !insert;
                 const int want_mhz = (row_cap < 60 ? 60 : row_cap) * 1000;
-                const int menu_mhz = title ? 0 : !menu_cap ? mhz : mhz && mhz < want_mhz ? mhz : want_mhz;
+                const int menu_mhz = title || movie_wins ? 0 : !menu_cap ? mhz : mhz && mhz < want_mhz ? mhz : want_mhz;
                 const int hz = (menu_mhz + 500) / 1000;
                 const int limit = title ? (movie_raised ? 240 : 60)
                                   : !menu_mhz ? host_cap : movie_raised && hz < 240 ? 240 : hz;

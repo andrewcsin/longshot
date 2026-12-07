@@ -13,7 +13,8 @@ use host_sys::fake;
 
 use crate::ffi::{self, BonesCall, BonesResult, CurvesPlan, WorldCall, WorldOut};
 use crate::layout::{
-    BLEND_FN, BLEND_QUAT_FN, BONES_FN, COS_COEF_CELL, CURVES_FN, ROT_ROWS_FN, SIN_COEF_CELL, SINCOS_CELL, WORLD_FN,
+    BLEND_FN, BLEND_QUAT_FN, BONES_CODE, BONES_FN, COS_COEF_CELL, CURVES_CODE, CURVES_FN, PALETTE_CODE, ROT_ROWS_CODE,
+    ROT_ROWS_FN, SIN_COEF_CELL, SINCOS_CELL, WORLD_CODE, WORLD_FN,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::{Mode, bones, curves, palette, rotations, test_start, world};
@@ -1093,4 +1094,105 @@ fn world_call_regs() -> Ctx {
     c.x[31] = SP;
     (c.x[0], c.x[1], c.x[2]) = (POSE, 1, 2);
     c
+}
+
+/// A wired piece's call: its site, the call's set-up, its code, the bytes it may write, and whether its kernel needs
+/// FMA to answer.
+struct Wired {
+    site: &'static str,
+    call: fn() -> Ctx,
+    code: &'static native_hook::Stock,
+    piece: Piece,
+    out: (u64, usize),
+    fma: bool,
+}
+
+static WIRED: [Wired; 5] = [
+    Wired {
+        site: "animation.rotRows",
+        call: || rows(true),
+        code: &ROT_ROWS_CODE,
+        piece: Piece::RotRows,
+        out: (ROWS, 48),
+        fma: true,
+    },
+    Wired {
+        site: "animation.curves",
+        call: || curves_call(1.5),
+        code: &CURVES_CODE,
+        piece: Piece::Curves,
+        out: (CACHE, 32),
+        fma: true,
+    },
+    Wired {
+        site: "animation.palette",
+        call: palette_call,
+        code: &PALETTE_CODE,
+        piece: Piece::Palette,
+        out: (PALETTE, 96),
+        fma: true,
+    },
+    Wired {
+        site: "animation.world",
+        call: world_call,
+        code: &WORLD_CODE,
+        piece: Piece::World,
+        out: (WORLD + 64, 64),
+        fma: false,
+    },
+    Wired {
+        site: "animation.bones",
+        call: bones_call,
+        code: &BONES_CODE,
+        piece: Piece::Bones,
+        out: (OUTPUTS, 192),
+        fma: false,
+    },
+];
+
+#[test]
+fn patched_or_unknown_code_runs_each_wired_piece_translated() {
+    let _g = test_start(Mode::On);
+    let l = &crate::layout::CURVE_LIB;
+    let lib = [l.search_f32, l.search_s16, l.search_u8, l.cubic_f32, l.cubic_u16, l.cubic_u8, l.linear_f32];
+    let lib = lib.into_iter().chain([l.linear_u16, l.linear_u8, l.step_f32, l.step_u16, l.step_u8]);
+    let spans: Vec<u64> = CURVES_CODE.spans()[1..].iter().map(|s| s.0).collect();
+    assert_eq!(spans, lib.collect::<Vec<_>>(), "the curves' code: the routine, then the twelve the kernel evaluates");
+    let fma = ffi::kernels_fma();
+    for w in &WIRED {
+        let &(at, len) = w.code.spans().last().expect("a span");
+        let end = at + len;
+        // (the build's patch ranges, whether the piece answers, what the case is)
+        let cases = [
+            (Some(vec![(end - 1, end)]), false, "a patch of the last span's last byte"),
+            (None, false, "a build that says nothing of its patches"),
+            (Some(vec![(end, end + 1)]), true, "a patch of the byte after it"),
+            (Some(Vec::new()), true, "no patch"),
+        ];
+        for (ranges, stock, what) in cases {
+            host_sys::info::set_exefs_writes(ranges);
+            w.code.forget();
+            let mut c = (w.call)();
+            let (before, marks, entry) = (fake::read(w.out.0, w.out.1), fake::marks().len(), snap(&c));
+            let answered = run(w.site, &mut c);
+            if stock {
+                assert_eq!(answered, i32::from(fma || !w.fma), "{}: {what}", w.site);
+            } else {
+                assert_eq!(answered, 0, "{}: {what}", w.site);
+                assert_eq!((fake::read(w.out.0, w.out.1), fake::marks().len()), (before, marks), "{}: {what}", w.site);
+                assert_untouched(&c, &entry, entry.x[0]);
+            }
+        }
+        assert_eq!(stats::total_why(w.piece, Reason::Patched), 2, "{}", w.site);
+    }
+    // in check mode too: declined before the kernel, nothing compared
+    crate::MODE.store(Mode::Check as u8, Relaxed);
+    host_sys::info::set_exefs_writes(None);
+    for w in &WIRED {
+        w.code.forget();
+        let mut c = (w.call)();
+        assert_eq!(run(w.site, &mut c), 0, "{}", w.site);
+        assert_eq!(stats::total_why(w.piece, Reason::Patched), 3, "{}", w.site);
+        assert_eq!(stats::total(w.piece, S::Checked), 0, "{}", w.site);
+    }
 }

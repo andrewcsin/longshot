@@ -76,6 +76,9 @@ impl Whole for Curves {
     const RET: Ret = Ret::Dead;
     /// (its frame and the evaluators' it calls, with room)
     const FRAME: u64 = 0x1000;
+    fn code() -> Option<&'static native_hook::Stock> {
+        Some(&crate::layout::CURVES_CODE)
+    }
     type Staged = Staged;
     fn staged() -> &'static LocalKey<RefCell<Staged>> {
         &STAGED

@@ -124,19 +124,21 @@ the lifted code's: both leave it as it was.
 
 ## Code mods (ExeFS patches)
 
-Longshot has no way for a native hook to stand aside for a code mod that changes its routine (the cloth has the same
-gap). What a patch meets, file by file, when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md
-"ExeFS patch mods"), and at run time:
+A wired piece answers only where its code is the game's own (`native-hook`'s README, "Patched code runs translated"):
+no ExeFS patch of the build writes a byte of its routine, or of the routines its kernel computes in place of calling
+them (the curves' key searches and evaluators), as the build's `exefs_ranges.txt` says. The palette's span is all of
+`f_81500200`, the code around its loops included, as the hook's answer rests on what that code leaves and reads. Each
+span runs from the routine's entry to the next function's in the lift's function table (`layout.rs`). A piece asks
+once, on its first call, and keeps the answer; patched, or a build without the list, every call of it runs lifted and
+the `animation declines` line counts it as "code: patched or unknown code". What a patch meets, file by file, when the
+build collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS patch mods"):
 
 - A patch that writes any word an `animation.*` site is found or placed by (its signature words, its guard words, the
   entry of a whole function, the palette site's point at +0x30 and its way out at +0x330 in `f_81500200`), or that
   makes a signature match a second place, is refused whole: the build leaves that patch file out (the Mods tab says
   "cannot be applied"), whatever `HOS_NATIVE_ANIMATION` is.
-- A patch that writes any other word of the wired routines, or of what their kernels absorb (the curves' evaluators
-  and key searches, which the curves kernel does itself), goes in. The hooks do not see it: with
-  `HOS_NATIVE_ANIMATION` on, the kernel answers for the routine as shipped, not as patched; `HOS_NATIVE_ANIMATION=0`
-  runs the patched code. Check mode would report its differences as mismatches.
-- Whether such a patch should make the hooks stand aside, and how, is a question for the maintainers.
+- A patch that writes any other word of the wired routines, or of what their kernels absorb, goes in, and the pieces
+  whose code it writes run lifted: the patched code runs, as with `HOS_NATIVE_ANIMATION=0`.
 
 ## Used by / uses
 
@@ -151,7 +153,8 @@ cargo test -p animation
 ```
 
 On the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back against its
-kernel on the same bytes (guest memory at 64 GB and just below 2^39), the declines and their reasons, `HOS_AB`,
+kernel on the same bytes (guest memory at 64 GB and just below 2^39), the declines and their reasons, each wired
+piece run lifted when a patch writes the last byte of its code or the build gives no patch list, `HOS_AB`,
 flush-to-zero, check mode's compare catching planted faults (a wrong byte, a write left out, a write added, a wrong
 x10), the counts' lines, and the interfaces' layout against the C compiler's. Exactness against the game's own
 routines is held offline in an Arm emulator: it needs the game.

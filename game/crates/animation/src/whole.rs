@@ -2,12 +2,12 @@
 //! use the same entry path. Each piece implements [`Whole`] to call its kernel, describe the answer's writes and
 //! return value, and find the regions the routine may write from its arguments.
 //!
-//! The plain path: the float-mode gate, then the kernel, which reads what the routine reads and writes nothing (its
-//! answer is staged in the thread's buffers); every range the answer writes must be accepted by [`crate::store`] (in
-//! the guest window, outside the game's image) or the call is declined before anything is written; then the bytes are
-//! stored in the routine's order and marked for the renderer's write watch, x0 is set where the routine returns a
-//! value, and the hook answers non-zero: the routine returns at once. A call the kernel declines is answered 0, nothing
-//! written: the lifted routine runs.
+//! The plain path: the piece's code the game's own (no ExeFS patch of the build writes it), the float-mode gate, then
+//! the kernel, which reads what the routine reads and writes nothing (its answer is staged in the thread's buffers);
+//! every range the answer writes must be accepted by [`crate::store`] (in the guest window, outside the game's image)
+//! or the call is declined before anything is written; then the bytes are stored in the routine's order and marked for
+//! the renderer's write watch, x0 is set where the routine returns a value, and the hook answers non-zero: the routine
+//! returns at once. A call the kernel declines is answered 0, nothing written: the lifted routine runs.
 //!
 //! What a caller can see of a routine is the memory it writes, its return value and the callee-saved registers (which
 //! the routine leaves as they were, as the hook does). Everything else it leaves (its scratch registers, the flags) is
@@ -64,6 +64,9 @@ pub(crate) trait Whole {
     /// The stack it and its callees use below the stack pointer at entry (its frame written before its inputs are
     /// read): an input or an output there is declined. 0 for a leaf with no frame.
     const FRAME: u64;
+    /// The routine's code and what its kernel computes in place of the routines it calls ([`crate::layout`]): the
+    /// call runs translated unless it is the game's own. `None` for a piece installed on no site (the blends).
+    fn code() -> Option<&'static native_hook::Stock>;
     /// The kernel's staged answer.
     type Staged: 'static;
 
@@ -93,6 +96,9 @@ fn outputs_ok<W: Whole>(s: &W::Staged) -> bool {
 
 /// The kernel's answer on the context `c` (staged), its outputs accepted, or why the call runs lifted.
 fn answer<W: Whole>(c: &Ctx, s: &mut W::Staged) -> Result<(), Reason> {
+    if W::code().is_some_and(|code| !code.is_stock()) {
+        return Err(Reason::Patched);
+    }
     if !gate_open(c.fpcr) {
         return Err(Reason::Gate);
     }

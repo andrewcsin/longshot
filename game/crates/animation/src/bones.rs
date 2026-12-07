@@ -184,6 +184,9 @@ impl Whole for Bones {
     const RET: Ret = Ret::Dead;
     /// (its frame and the library function one of its ways calls, with room)
     const FRAME: u64 = 0x1000;
+    fn code() -> Option<&'static native_hook::Stock> {
+        Some(&crate::layout::BONES_CODE)
+    }
     type Staged = Staged;
     fn staged() -> &'static LocalKey<RefCell<Staged>> {
         &STAGED

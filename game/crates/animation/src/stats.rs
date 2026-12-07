@@ -100,13 +100,16 @@ pub(crate) enum Reason {
     Overlap,
     /// The blends: the blender's multiplicative scale mode (it calls the library's power function: lifted).
     Multiply,
+    /// The piece's code is not the game's own: an ExeFS patch of the build writes a byte of it, or the build says
+    /// nothing of its patches (`native_hook::Stock`).
+    Patched,
     /// The kernel's reason, by its code.
     Kernel(i32),
 }
 
 const NAMED: usize = 7;
 /// The hook's own reasons.
-const HOOK_REASONS: usize = 6;
+const HOOK_REASONS: usize = 7;
 /// The most codes a kernel has ([`ffi::WORLD_WHY`], [`ffi::BONES_WHY`]).
 const KERNEL_CODES: usize = 8;
 /// The hook's reasons, then one a kernel code, then the codes outside the kernel's list.
@@ -123,6 +126,7 @@ impl Reason {
                 Reason::Range => 3,
                 Reason::Overlap => 4,
                 Reason::Multiply => 5,
+                Reason::Patched => 6,
                 Reason::Kernel(k) => {
                     HOOK_REASONS + usize::try_from(k).ok().filter(|&k| k < KERNEL_CODES).unwrap_or(KERNEL_CODES)
                 }
@@ -137,6 +141,7 @@ impl Reason {
             3 => ("memory: an input outside the window", Class::Call),
             4 => ("memory: the blend's record or result over another of its inputs", Class::Call),
             5 => ("path: the blender's multiplicative scale mode", Class::Call),
+            6 => ("code: patched or unknown code", Class::Call),
             c => {
                 let names = k.kernel_why();
                 (names.get(c - HOOK_REASONS).copied().unwrap_or(ffi::NO_REASON), Class::Kernel)

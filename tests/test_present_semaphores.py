@@ -94,7 +94,7 @@ constexpr VkResult VK_ERROR_SURFACE_LOST_KHR = -1000000000;
 constexpr int VK_PRESENT_MODE_MAILBOX_KHR=1, VK_PRESENT_MODE_IMMEDIATE_KHR=2;
 struct VkSemaphoreCreateInfo { int type; };
 struct Extent { uint32_t width,height; };
-struct Device { bool present_timing=false;int device=1;uint64_t swapchain=0;int swap_format=0;Extent swap_extent{};bool swap_mutable=false;std::atomic<uint32_t> swap_spare{0};std::atomic<uint32_t> swap_slots{3};
+struct Device { int device=1;uint64_t swapchain=0;int swap_format=0;Extent swap_extent{};bool swap_mutable=false;std::atomic<uint32_t> swap_spare{0};std::atomic<uint32_t> swap_slots{3};
     std::vector<VkImage> swap_images;std::vector<VkSemaphore> swap_rendered;
     struct { uint32_t vendorID=0; } props;
     std::atomic<uint64_t> swap_resize{0};std::mutex present_mu;uint64_t swapchain_generation=0;
@@ -126,7 +126,6 @@ bool drain_says=true;   // (the source's present_thread_drain returns whether th
 bool present_thread_drain() { return drain_says; }   // (RX_VK_PRESENT_THREAD off: nothing handed over)
 bool swapchain_made_ready() { return present_thread_drain(); }   // (vk_replay.cpp: the same rule, factored; the fixture answers through the drain)
 void fg_latency_swapchain_gone() {}   // (RX_VK_FG_LATENCY_LOG unset: no waits for presents)
-void swapchain_timing_set(uint64_t, uint32_t, const char*) {}   // (present timing: none on the fixture's device)
 std::atomic<bool> presenter_surface_lost{false};   // (and nothing found lost by it)
 std::atomic<bool> output_preview_path{false};
 // (#3247's Fullscreen mode row, vk_main.cpp: at Auto, and a driver without VK_EXT_full_screen_exclusive: the chain is made

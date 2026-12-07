@@ -90,19 +90,8 @@ def main():
          "the presenter takes the queue's lock before the copy is done (the replay's submits would wait for the GPU)")
     need(loop.index("std::unique_lock q(own") < loop.index("std::lock_guard pq(dev.presenter_queue_mu);"),
          "the presenter takes the swapchain's lock before the queue's (device_wait_idle_locked's order is the queue's first)")
-    need("wait_for_present(dev.device, sc, wait_id, 20000000ull)" in loop and
-         "recent_ids[wait_back - 1] : id;" in loop and
-         "const bool wait_shown = wait_for_present && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR && wait_shown_rule;" in loop and
-         "const bool wait_shown_rule = presenter.wait_shown" in loop,
-         "under FIFO the presenter does not wait (with a limit) for its present to be shown where the rule asks it")
-    shown = (vk / "present_shown.h").read_text(encoding="utf-8")
-    decide = shown[shown.index("inline Out decide(const In& in) {"):]
-    decide = decide[:decide.index("\n}\n")]
-    need(all(x in decide for x in ("Switch::always) return {true", "in.framegen) return {true", "in.trial) return {true",
-                                   "in.refresh_mhz <= 0) return {true", "in.cap * 1050) return {true",
-                                   "return {true, false, Why::no_timing};")),
-         "the rule does not wait at a cap the refresh holds (or unknown), with frame generation, for a trial's frame, with "
-         "RX_VK_PRESENT_SHOWN_WAIT=1 or without present timing")
+    need("wait_for_present(dev.device, sc, id, 20000000ull)" in loop and "dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR" in loop,
+         "under FIFO the presenter does not wait (with a limit) for its present to be shown")
     need("UINT64_MAX" not in loop, "a wait without end on the presenter")
     wait_idle = block(main_cpp, "") if False else replay[replay.index("void device_wait_idle_locked() {"):]
     wait_idle = wait_idle[:wait_idle.index("\n}") + 2]

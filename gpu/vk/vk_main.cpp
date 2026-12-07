@@ -40,7 +40,6 @@
 #include "auto_settings.h"
 #include "vk_dlss.h"
 #include "vk_dlssg.h"
-#include "present_shown.h"   // (present timing's stage: create_swapchain)
 #include "vk_dlssg_layer.h"
 #include "vk_fsr4.h"
 #include "vk_xess.h"
@@ -128,11 +127,9 @@ namespace mkwvk {
 bool predicted_complete();   // vk_draw.cpp: completion of explicit All preparation, including zero keys
 
 int display_refresh_mhz();   // (below, outside the unnamed namespace)
-bool present_timing_wanted();   // (vk_replay.cpp: RX_VK_PRESENT_TIMING not 0)
 
 std::vector<std::string> gpu_device_names;
 // (Fullscreen mode row) VK_EXT_full_screen_exclusive needs VK_KHR_get_surface_capabilities2 on the instance
-static bool surface_caps2_instance = false;   // (VK_KHR_get_surface_capabilities2 on the instance)
 #ifdef _WIN32
 static bool fse_instance = false, fse_device = false;
 HWND app_window();
@@ -336,14 +333,10 @@ bool create_instance() {
         // whenever the driver has it; the SDR choice in create_swapchain keeps to the sRGB surface)
         if (has_extension(all, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
             ext_list.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME), dev.swapchain_colorspace = true;
-        // (the surface's capabilities through the second query: exclusive fullscreen's on Windows, and present timing's
-        // stages, create_swapchain)
-        if (has_extension(all, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
-            ext_list.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME), surface_caps2_instance = true;
 #ifdef _WIN32
-            fse_instance = true;
+        if (has_extension(all, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME))
+            ext_list.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME), fse_instance = true;
 #endif
-        }
         without_layer = ext_list.size();
         if (dlssg_layer) dlssg_layer_instance_extensions(ext_list, all);
     }
@@ -645,24 +638,6 @@ bool create_device() {
             }
             if (!listed) want.push_back(name);
         }
-    // (longshot) Present timing (VK_EXT_present_timing, with what it needs: VK_KHR_present_id2, calibrated timestamps and
-    // the surface's second query): the times on the screen of the presents the presenter does not wait for (vk_replay.cpp
-    // presenter_loop, present_shown.h). Not while Streamline's loader is the renderer's: the presenter thread is off then,
-    // and Longshot's layer under it asks for its own (dlssg_layer_device_extensions). RX_VK_PRESENT_TIMING=0 asks for
-    // none (the device and its swapchains as before)
-    bool want_present_timing = false;
-#ifdef VK_EXT_present_timing
-    // (VK_KHR_calibrated_timestamps: the one VK_EXT_present_timing depends on, not the EXT one)
-    const char* const timing_stamps = has_extension(exts, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) ? VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME
-                                                                                                     : nullptr;
-    want_present_timing = !dlssg_loaded() && present_timing_wanted() && surface_caps2_instance && timing_stamps &&
-                          has_extension(exts, VK_EXT_PRESENT_TIMING_EXTENSION_NAME) &&
-                          has_extension(exts, VK_KHR_PRESENT_ID_2_EXTENSION_NAME);
-    if (want_present_timing)
-        for (const char* name : {VK_EXT_PRESENT_TIMING_EXTENSION_NAME, VK_KHR_PRESENT_ID_2_EXTENSION_NAME, timing_stamps})
-            if (std::find_if(want.begin(), want.end(), [&](const char* w) { return !strcmp(w, name); }) == want.end())
-                want.push_back(name);
-#endif
 
     // features: what the hardware has of what the replay uses (all of them on the GPUs MKW-class hardware maps to)
     VkPhysicalDeviceMeshShaderFeaturesEXT mesh{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
@@ -721,14 +696,6 @@ bool create_device() {
         if (!reflex_present_id_features()) *tail = &present_id, tail = &present_id.pNext;   // (one of each struct in the chain)
         *tail = &present_wait, tail = &present_wait.pNext;
     }
-#ifdef VK_EXT_present_timing
-    VkPhysicalDevicePresentTimingFeaturesEXT present_timing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT};
-    VkPhysicalDevicePresentId2FeaturesKHR present_id2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR};
-    if (want_present_timing) {
-        *tail = &present_timing, tail = &present_timing.pNext;
-        *tail = &present_id2, tail = &present_id2.pNext;   // (the records' present ids: presenter_loop matches by them)
-    }
-#endif
     antilag_device_features(tail);   // (AMD Anti-Lag 2's, when its extension is there)
     rt::scene_device_features(tail);   // (their feature structures, chained for the query: vk_rt_scene.cpp)
     vkGetPhysicalDeviceFeatures2(dev.physical, &f);
@@ -751,10 +718,6 @@ bool create_device() {
         if ((fp.optimalTilingFeatures & need) != need) dev.maintenance5 = false;
     }
     m5.maintenance5 = dev.maintenance5;
-#ifdef VK_EXT_present_timing
-    // (only the times asked: no present is held for a time of its own)
-    present_timing.presentAtAbsoluteTime = VK_FALSE, present_timing.presentAtRelativeTime = VK_FALSE;
-#endif
     coop.cooperativeMatrixRobustBufferAccess = VK_FALSE;
 #ifdef VK_VALVE_shader_mixed_float_dot_product
     {   // (only the f16 one into f32 on: the one the Dot2 form emits)
@@ -1183,29 +1146,7 @@ bool create_device() {
     {
         const VkPhysicalDevicePresentIdFeaturesKHR* pid = reflex_present_id_features();
         dev.present_wait = want_present_wait && (pid ? pid->presentId : present_id.presentId) && present_wait.presentWait;
-        logf("vk: the presenter thread waits for its presents to be shown: %s",
-             dev.present_wait ? "yes (VK_KHR_present_wait), under FIFO where the rule asks it (the line \"presents under FIFO\" "
-                                "at the first present of each swapchain)"
-                              : "no");
-    }
-    {
-        dev.present_timing = false;
-        const char* why = "the driver has no VK_EXT_present_timing (or what it needs)";
-#ifdef VK_EXT_present_timing
-        const bool id2 = want_present_timing && present_id2.presentId2;
-        dev.present_timing = want_present_timing && present_timing.presentTiming && id2 &&
-                             vkGetDeviceProcAddr(dev.device, "vkSetSwapchainPresentTimingQueueSizeEXT") &&
-                             vkGetDeviceProcAddr(dev.device, "vkGetSwapchainTimeDomainPropertiesEXT") &&
-                             vkGetDeviceProcAddr(dev.device, "vkGetPastPresentationTimingEXT");
-        if (want_present_timing && !present_timing.presentTiming) why = "the driver lists VK_EXT_present_timing without its feature";
-        else if (want_present_timing && !id2) why = "the driver lists VK_KHR_present_id2 without its feature";
-        if (!present_timing_wanted()) why = "RX_VK_PRESENT_TIMING=0";
-        if (dlssg_loaded()) why = "Streamline's loader is the renderer's (its layer has its own)";
-#else
-        why = "built with Vulkan headers without it";
-#endif
-        logf("vk: present timing (VK_EXT_present_timing): %s%s", dev.present_timing ? "yes: the presents not waited for until "
-             "shown ask for their time on the screen" : "no: ", dev.present_timing ? "" : why);
+        logf("vk: the presenter thread waits for its presents to be shown: %s", dev.present_wait ? "yes (VK_KHR_present_wait)" : "no");
     }
     if (dev.buffer_marker) buffer_markers_init();
     coopmat_init();
@@ -1334,84 +1275,6 @@ namespace {
 bool open_window_surface(bool log_failure);
 void window_size(uint32_t* width, uint32_t* height);
 int system_hdr_on(std::string* display);
-}
-
-/// (longshot) A new swapchain's present timing (present_shown.h), its stage 0 when it was made without the flag (why
-/// says why): its timing queue sized, and the time domain its presents ask in, one on the host's own clock
-/// (QueryPerformanceCounter on Windows, CLOCK_MONOTONIC or CLOCK_MONOTONIC_RAW elsewhere), else the swapchain's own
-/// (calibrated to the host's clock by the presenter, present_shown.h Calibration); without one, none (the
-/// presents the rule would not wait for are then waited for). Said when it differs from the swapchain before
-static void swapchain_timing_set(VkSwapchainKHR sc, uint32_t stage, const char* why) {
-    dev.swap_timing_stage = 0, dev.swap_timing_domain = 0, dev.swap_timing_domain_id = 0, dev.swap_timing_hz = 0;
-    dev.swap_timing_domains_counter = 0;
-    const char* domain = "";
-#ifdef VK_EXT_present_timing
-    if (stage) {
-        static const auto queue_size = (PFN_vkSetSwapchainPresentTimingQueueSizeEXT)vkGetDeviceProcAddr(dev.device, "vkSetSwapchainPresentTimingQueueSizeEXT");
-        static const auto domain_props = (PFN_vkGetSwapchainTimeDomainPropertiesEXT)vkGetDeviceProcAddr(dev.device, "vkGetSwapchainTimeDomainPropertiesEXT");
-        // (64 asks waiting at most, presenter_loop: the queue holds twice that)
-        const VkResult qr = queue_size(dev.device, sc, 128);
-        VkSwapchainTimeDomainPropertiesEXT p{VK_STRUCTURE_TYPE_SWAPCHAIN_TIME_DOMAIN_PROPERTIES_EXT};
-        uint64_t counter = 0;
-        VkResult r = qr == VK_SUCCESS ? domain_props(dev.device, sc, &p, &counter) : qr;
-        std::vector<VkTimeDomainKHR> domains(r < 0 ? 0 : p.timeDomainCount);
-        std::vector<uint64_t> ids(domains.size());
-        if (!domains.empty()) {
-            p.pTimeDomains = domains.data(), p.pTimeDomainIds = ids.data();
-            r = domain_props(dev.device, sc, &p, &counter);
-        }
-        int pick = -1;
-#ifdef _WIN32
-        const VkTimeDomainKHR order[] = {VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_KHR, VK_TIME_DOMAIN_SWAPCHAIN_LOCAL_EXT,
-                                         VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT};
-#else
-        const VkTimeDomainKHR order[] = {VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR, VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR,
-                                         VK_TIME_DOMAIN_SWAPCHAIN_LOCAL_EXT, VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT};
-#endif
-        // (the swapchain's own domains, the only ones some drivers give (NVIDIA's on Windows), only with calibrated
-        // timestamps to put them on the host's clock: presenter_loop's timing_calibrate)
-        static const bool can_calibrate = vkGetDeviceProcAddr(dev.device, "vkGetCalibratedTimestampsKHR");
-        const uint32_t count = r < 0 ? 0 : std::min<uint32_t>(p.timeDomainCount, (uint32_t)domains.size());
-        std::string offered;
-        for (uint32_t i = 0; i < count; i++) offered += (offered.empty() ? "" : ",") + std::to_string((int)domains[i]);
-        for (VkTimeDomainKHR want : order) {
-            if ((want == VK_TIME_DOMAIN_SWAPCHAIN_LOCAL_EXT || want == VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT) && !can_calibrate) continue;
-            for (uint32_t i = 0; i < count && pick < 0; i++)
-                if (domains[i] == want) pick = (int)i;
-        }
-        if (qr != VK_SUCCESS) {
-            why = "its timing queue not sized";
-        } else if (pick < 0) {
-            static std::string why_text;
-            why_text = "no time domain on the host's clock or of its own (offered: " + (offered.empty() ? std::string("none") : offered) + ")";
-            why = why_text.c_str();
-        } else {
-            dev.swap_timing_stage = stage, dev.swap_timing_domain = (int)domains[pick], dev.swap_timing_domain_id = ids[pick];
-            dev.swap_timing_domains_counter = counter;
-#ifdef _WIN32
-            LARGE_INTEGER f;
-            QueryPerformanceFrequency(&f);
-            dev.swap_timing_hz = f.QuadPart;
-            domain = "QueryPerformanceCounter";
-#else
-            dev.swap_timing_hz = 1000000000LL;
-            domain = domains[pick] == VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR ? "CLOCK_MONOTONIC_RAW" : "CLOCK_MONOTONIC";
-#endif
-            if (domains[pick] == VK_TIME_DOMAIN_SWAPCHAIN_LOCAL_EXT) domain = "swapchain's own, calibrated to the host's";
-            if (domains[pick] == VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT) domain = "present stage's own, calibrated to the host's";
-        }
-    }
-#else
-    (void)sc, (void)stage;
-#endif
-    static std::string said;
-    char line[256];
-    if (dev.swap_timing_stage)
-        snprintf(line, sizeof line, "yes (stage %s, the %s domain)",
-                 dev.swap_timing_stage == present_shown::kFirstPixelOut ? "first pixel out" : "first pixel visible", domain);
-    else
-        snprintf(line, sizeof line, "no (%s)", why ? why : "?");
-    if (said != line) said = line, logf("vk: present timing on this swapchain: %s", line);
 }
 
 bool create_swapchain(uint32_t width, uint32_t height) {
@@ -1659,46 +1522,12 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     }
 #endif
     reflex_swapchain_info(ci);   // (NVIDIA Reflex: latency mode on)
-    // (longshot) Present timing (vk_main.cpp create_device): the swapchain made with its flag where the surface reports a
-    // stage of the screen's (first pixel out, else first pixel visible: present_shown.h stage_pick)
-    uint32_t timing_stage = 0;
-    const char* timing_why = dev.present_timing ? nullptr : "none on this device";
-#ifdef VK_EXT_present_timing
-    if (dev.present_timing) {
-        static const auto surface_caps2 = (PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR)::vkx::instance_proc_addr()(
-            dev.instance, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
-        VkPresentTimingSurfaceCapabilitiesEXT pt{VK_STRUCTURE_TYPE_PRESENT_TIMING_SURFACE_CAPABILITIES_EXT};
-        VkSurfaceCapabilitiesPresentId2KHR pid2{VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_ID_2_KHR};
-        pt.pNext = &pid2;
-        VkSurfaceCapabilities2KHR caps2{VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR};
-        caps2.pNext = &pt;
-        VkPhysicalDeviceSurfaceInfo2KHR si2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR};
-        si2.surface = dev.surface;
-        const VkResult cr = surface_caps2 ? surface_caps2(dev.physical, &si2, &caps2) : VK_ERROR_EXTENSION_NOT_PRESENT;
-        if (cr == VK_SUCCESS && pt.presentTimingSupported) timing_stage = present_shown::stage_pick(pt.presentStageQueries);
-        // (the records name their presents only by VK_KHR_present_id2's ids: without them on the surface, no present timing)
-        if (timing_stage && !pid2.presentId2Supported) timing_stage = 0, timing_why = "the surface has no present id 2";
-        else if (timing_stage) ci.flags |= VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR;
-        else timing_why = cr != VK_SUCCESS ? "the surface's capabilities not read" : !pt.presentTimingSupported
-                              ? "the surface has none" : "the surface reports no stage of the screen's";
-    }
-#endif
     VkSwapchainKHR sc;
     if (dev.swapchain) fg_latency_swapchain_gone();   // (oldSwapchain: RX_VK_FG_LATENCY_LOG's waits on it end first)
     result = vkCreateSwapchainKHR(dev.device, &ci, nullptr, &sc);
     // Passing oldSwapchain retires it even when creation fails. Nothing may acquire from it again.
     retire_swapchain();
     if (invalidate_lost_surface(result)) return false;
-#ifdef VK_EXT_present_timing
-    if (result != VK_SUCCESS && timing_stage) {   // (present timing's flag refused: made again without it, the old chain gone)
-        logf("vk: a swapchain refused present timing's flag (VkResult %d): made without it", (int)result);
-        ci.flags &= ~(VkSwapchainCreateFlagsKHR)(VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT | VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR);
-        ci.oldSwapchain = VK_NULL_HANDLE;
-        timing_stage = 0, timing_why = "the swapchain refused its flag";
-        result = vkCreateSwapchainKHR(dev.device, &ci, nullptr, &sc);
-        if (invalidate_lost_surface(result)) return false;
-    }
-#endif
     if (result != VK_SUCCESS) {
         logf("vk: vkCreateSwapchainKHR failed (VkResult %d, extent %ux%u, format %d, usage %#x, mode %d, images %u)",
              (int)result, width, height, (int)fmt.format, ci.imageUsage, (int)mode, ci.minImageCount);
@@ -1731,7 +1560,6 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     dev.swap_images = std::move(images);
     dev.swap_spare = n > caps.minImageCount ? n - caps.minImageCount : 0;
     dev.swap_slots = slots_made;
-    swapchain_timing_set(sc, timing_stage, timing_why);
 #ifdef _WIN32
     if (fse_device && fse_mode == 2 && fse_window_front()) {
         static const auto acquire_fse =

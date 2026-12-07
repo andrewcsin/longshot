@@ -187,17 +187,7 @@ struct Device {
     // (longshot) the presenter thread's use of the swapchain (vk_replay.cpp presenter_loop): held over its present call, which it
     // makes on the presents' own queue under that queue's lock (present_mu or present_queue_mu), so taken after both, never before
     QueueMutex presenter_queue_mu{false};
-    bool present_wait = false;   // (VK_KHR_present_id + VK_KHR_present_wait enabled: the presenter can wait for each present to be shown)
-    // (longshot) VK_EXT_present_timing enabled with its feature and functions (vk_main.cpp create_device; not while
-    // Streamline's loader is the renderer's, whose layer has its own): the presents the presenter does not wait for ask
-    // for their time on the screen (present_shown.h)
-    bool present_timing = false;
-    // (the swapchain's present timing, create_swapchain: the stage its presents ask for, 0 none (no flag, no stage of the
-    // screen's, or no domain on the host's clock); the time domain, its id, its ticks a second, and the domains' counter)
-    uint32_t swap_timing_stage = 0;
-    int swap_timing_domain = 0;
-    uint64_t swap_timing_domain_id = 0, swap_timing_domains_counter = 0;
-    int64_t swap_timing_hz = 0;
+    bool present_wait = false;   // (VK_KHR_present_id + VK_KHR_present_wait enabled: the presenter waits for each present to be shown)
     VkPresentModeKHR swap_mode = VK_PRESENT_MODE_FIFO_KHR;   // (the swapchain's present mode, as made)
 };
 extern Device dev;

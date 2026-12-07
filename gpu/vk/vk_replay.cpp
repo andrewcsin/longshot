@@ -85,28 +85,22 @@
 #include "shader_recompiler/backend/spirv/mma_layout.h"   // (graphics_table_loads, mesh_fallback_pages: replay_start)
 #include "settings/settings.h"   // (settings_start: the hidden settings read once below)
 #include "present_pace.h"   // (the present pacer without frame generation: presenter_loop)
-#include "present_shown.h"   // (whether the presenter waits for its presents to be shown, and present timing's times)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
 extern std::recursive_mutex settings_mu;
 extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie networks left out)
 int64_t presents_now;   // (the presents so far, for SlowWatch)
-/// (longshot) The presents confirmed *shown*, by VK_KHR_present_wait's wait or by present timing's records where the
-/// presenter does not wait (present_shown.h), on their way to the frame trace's rows in order: each the microseconds from
-/// vkQueuePresentKHR's return to the frame reaching the screen, and the host clock at it. Written by the presenter thread
-/// while the frame trace is on; a row takes the oldest not taken, none (-1) when no present was confirmed (no extension,
-/// not FIFO, or RX_VK_PRESENT_SHOWN_WAIT=0 where present timing does not work), so a row says whether it has a
-/// presentation clock at all. Present timing's records come a present or two late: a row's shown time is then that of a
-/// present a row or two before (its shown_at_ns says when)
-present_shown::ShownQueue shown_queue;
+/// (longshot) The last present confirmed *shown* by VK_KHR_present_wait, in microseconds from vkQueuePresentKHR to the
+/// frame reaching the screen: written by the presenter thread, taken by the frame trace. -1 when no present was waited
+/// for (no extension, or not FIFO), so a row says whether it has a presentation clock at all
+std::atomic<int64_t> shown_wait_us{-1};
+/// (longshot) The host clock at which the last present was confirmed *shown*, for the frame trace's single
+/// presentation clock: 0 when the driver gave no confirmation. Same gate as shown_wait_us
+std::atomic<int64_t> shown_at_ns{0};
 /// (longshot) Running total and count of present-to-shown confirmations, drained by perf_report.cpp into the next
 /// summary so the relay can show the presentation clock in the field, not only in the local frame-trace CSV
 std::atomic<int64_t> shown_sum_us{0}, shown_count{0};
-/// (longshot) Whether the device asks for present timing: RX_VK_PRESENT_TIMING not 0 (present_shown.h timing_on)
-bool present_timing_wanted() {
-    return present_shown::timing_on(getenv("RX_VK_PRESENT_TIMING"));
-}
 void take_shown_samples(double& sum_ms, int64_t& count) {
     const int64_t total = shown_sum_us.exchange(0);
     count = shown_count.exchange(0);
@@ -5453,9 +5447,9 @@ void status_tick() {
         // waiting for a virtual core. Its time running but off the CPU (the system's other work) is the frame less the three
         const fps_stats::Frame ff = fps_last_frame();
         // (one clock at the frame's arrival: -1 when the driver gave no present-wait confirmation, so the row says so)
-        int64_t shown_us = -1, shown_at = 0;   // (the oldest shown time not in a row yet, and its host clock)
-        if (!shown_queue.take(shown_us, shown_at)) shown_us = -1, shown_at = 0;
+        const int64_t shown_us = shown_wait_us.exchange(-1);
         const double shown_ms = shown_us < 0 ? -1 : shown_us / 1000.0;
+        const int64_t shown_at = shown_at_ns.exchange(0);   // (the same confirmation, on the host clock)
         static int64_t l_mt[4];
         int64_t mt[4] = {0, 0, 0, 0};
         if (host->main_thread_times) host->main_thread_times(mt);
@@ -7237,13 +7231,6 @@ bool framegen_hudless_for_dlssg(VkCommandBuffer cmd, VkImageView view, uint32_t 
                                 bool native_pq, bool allow_scale, const PresentRect& rect, uint32_t full_w, uint32_t full_h,
                                 VkFormat full_format, VkImage* image, VkImageView* out_view);
 
-/// (longshot) What the render thread waited for in this frame's present (present_shown.h Hold), steady clock ns: hold_block_ns
-/// the image's request (FIFO's hold when its queue is full), hold_waits_ns that and the waits for the presenter; read at the
-/// hand-over (present_hand_off), on the same thread
-static int64_t hold_block_ns = 0, hold_waits_ns = 0;
-static int64_t hold_clock() {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
 void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view, bool source_srgb,
                    bool allow_scale, VkFormat framegen_format) {
     present_image_with_trial(src, sw, sh, crop, view, source_srgb, allow_scale, {}, framegen_format);
@@ -7354,10 +7341,8 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     // thread's at a time: vkAcquireNextImageKHR below ran beside the presenter's vkQueuePresentKHR and vkWaitForPresentKHR of
     // the frame before, which waited for it only at this frame's hand-over, after the acquire. One present out at most, as
     // before; with the presenter off or idle, nothing)
-    const int64_t drain_t0 = hold_clock();
     present_thread_drain();
     const int64_t fence_t0 = fps_breakdown_on() ? fps_clock() : 0;   // (the FPS counter's Breakdown: this frame slot's last copy)
-    hold_waits_ns = hold_clock() - drain_t0, hold_block_ns = 0;   // (Hold: the drain's wait for the presenter)
     // (rt_fence, for RX_VK_RT_HOME=1's guard: the wait is its own, not time lost; kind -1 sums it in the waits alone, not in
     // the counter's render lane, which has it as the GPU wait from fps_wait below. A hold that starts in it is not seen, as
     // in a recording slot's wait. In a lambda, so that its scope is the wait alone)
@@ -7391,7 +7376,6 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     VkResult res = VK_SUCCESS;
     const bool image_count = acquire_ahead_counted();   // (image_waits: acquire_ahead set only, the default costs nothing)
     const int64_t image_t0 = image_count ? fps_clock() : 0;
-    const int64_t hold_t0 = hold_clock();   // (the image's request and its free wait: Hold's block)
     // (rt_acquire: on the render thread, for RX_VK_RT_HOME=1's guard, an acquire that waits for an image is its own wait, as
     // the present's fence)
     if (!was_held) { FpsRtWait rt_acquire(-1); res = vkAcquireNextImageKHR(dev.device, dev.swapchain, acquire_timeout, acquire_semaphore, acquire_fence, &index); }
@@ -7435,7 +7419,6 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
             ready = image_free(was_held ? 0 : kImageFreeNs);
         }
         if (free_t0) fps_wait(fps_stats::kPace, fps_clock() - free_t0);
-        hold_block_ns = hold_clock() - hold_t0, hold_waits_ns += hold_block_ns;
         if (image_count) image_waits_note(fps_clock() - image_t0);
         static int said;     // (the first 16 holds are said, and their ends)
         static bool told;    // (this hold was said)
@@ -7878,12 +7861,8 @@ void present_finish(VkResult res, bool on_presenter) {
 // copy's fence, then presents on the presents' own queue (the replay's, under dev.present_mu, or the Present queue row's) with
 // that queue's lock held for the call alone, and the game's thread goes on at once.
 // - One present out at most: the next frame's acquire waits until it is made (present_image: the swapchain is one thread's at a
-//   time); under FIFO (V-Sync On), with VK_KHR_present_wait, until it is shown where present_shown.h's rule asks it (a cap
-//   the display's refresh holds, frame generation, a trial's frame, and while FIFO holds the game with its queue full:
-//   Hold). No frame is buffered past what the game's own present gave there. Uncapped or at a cap below the refresh it is
-//   not waited for (FIFO's own queue holds the game at the refresh there): the present asks for its time on the screen
-//   (VK_EXT_present_timing) and the records, read after each later present without waiting, give the same shown times the
-//   wait gave.
+//   time); under FIFO (V-Sync On), with VK_KHR_present_wait, until it is shown. No frame is buffered past what the game's own
+//   present gave: the game is never further ahead than before.
 // - The presents in order; a swapchain is made again or dropped only with the presenter idle (present_thread_drain, before the
 //   queue's lock).
 // - Only the presents made right after their copy (present_image; not frame interpolation's, made by present_commit, whose display
@@ -7911,9 +7890,6 @@ struct Presenter {
     int64_t game_at = 0;             // (when the game's thread presented the frame, bh_now's clock, 0 not known: the pacer's)
     int64_t game_wait = 0;           // (and how long that thread then waited in its present: the pacer's)
     int64_t pace_period = 0;         // (the pacer's period for this frame, pace_cap_period at the hand-over: 0 none)
-    bool wait_shown = true;          // (under FIFO, waited for until shown: present_shown.h's rule at the hand-over)
-    bool ask_timing = false;         // (and, where not, asks for its time on the screen: present timing)
-    int wait_back = 0;               // (Hold going in: the present waited for is this many back, the queue drained a frame at a time)
     bool ahead = false;              // (acquire ahead after it: present_image's present_acquire_ahead; a drain that gave up clears it)
     OutputTrialFrame trial;
     int64_t copy_done_at = 0;        // (fps_clock() when the presenter's wait for it ended: the FPS counter's Breakdown)
@@ -7988,236 +7964,6 @@ void pace_present(int64_t game_at, int64_t game_wait, int64_t period) {
         pace.gaps++, pace.even += std::llabs(out - pace.last_out - period) <= 750000;
     pace.last_out = out;
 }
-/// (longshot) RX_VK_PRESENT_SHOWN_WAIT, read once (present_shown.h)
-present_shown::Switch shown_switch() {
-    static const present_shown::Switch sw = present_shown::switch_of(getenv("RX_VK_PRESENT_SHOWN_WAIT"));
-    return sw;
-}
-/// (longshot) Present timing on the presenter's swapchain (present_shown.h): the presents that asked for their time on the
-/// screen and wait for its record, and whether it works there. The presenter thread's while it is busy; present_hand_off
-/// reads generation and failed with it idle (after presenter_wait_idle, presenter.mu held)
-struct Timing {
-    uint64_t generation = ~0ull;   // (dev.swapchain_generation of the asks' swapchain: on a new one they are dropped unread)
-    std::deque<present_shown::Ask> asks;
-    int asked = 0, records = 0;    // (on this swapchain)
-    int aged = 0;                  // (asks let go without a record: their present's time not known)
-    bool failed = false;           // (it does not work here: the presents the rule would not wait for are waited for)
-    uint64_t domains_counter = 0;  // (the swapchain's time domains as create_swapchain read them)
-    present_shown::Calibration cal;   // (a domain of the swapchain's own against the host's counter: timing_calibrate)
-    uint64_t cal_at = 0;              // (the host's counter at its last pair)
-};
-Timing timing;
-constexpr size_t kTimingAsksMost = 64;   // (asks waiting for their record at most, the oldest let go past it: the queue holds 128)
-constexpr int64_t kTimingAgeNs = 500000000;   // (an ask with no record after 0.5 s: none is coming, aged out)
-constexpr int kTimingProbation = 60;     // (a swapchain's first asks: none of them answered, it does not work there)
-static_assert(present_shown::kFirstPixelOut == 4 && present_shown::kFirstPixelVisible == 8,
-              "present_shown.h's stages are VkPresentStageFlagBitsEXT's");
-/// On the presenter thread: the swapchain of generation is the asks'; a new one starts them again (the old one's are
-/// never read: it may be destroyed)
-void timing_swapchain(uint64_t generation) {
-    if (generation == timing.generation) return;
-    timing = Timing{};
-    timing.generation = generation;
-    timing.domains_counter = dev.swap_timing_domains_counter;
-}
-void timing_failed(const char* why) {
-    if (timing.failed) return;
-    timing.failed = true;
-    timing.asks.clear();
-    logf("vk: present timing on this swapchain: %s: its presents under FIFO are waited for until shown", why);
-}
-/// Whether present timing works on the swapchain now (present_hand_off, the presenter idle): on the device, the swapchain
-/// made with its flag and a domain on the host's clock, and not given up on it
-bool timing_works_now() {
-    return dev.present_timing && dev.swap_timing_stage && !(timing.generation == dev.swapchain_generation && timing.failed);
-}
-/// Whether the swapchain's records come in a domain of its own (present_shown.h Calibration), not the host's clock
-bool timing_local() {
-#ifdef VK_EXT_present_timing
-    return dev.swap_timing_domain == (int)VK_TIME_DOMAIN_SWAPCHAIN_LOCAL_EXT || dev.swap_timing_domain == (int)VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT;
-#else
-    return false;
-#endif
-}
-/// On the presenter thread: a pair of the swapchain's own domain and the host's counter, read together, once a second (the
-/// first at once): its rate is measured from them (present_shown.h). A failed read gives up present timing there
-void timing_calibrate(VkSwapchainKHR sc, uint64_t host_now) {
-#ifdef VK_EXT_present_timing
-    if (!timing_local() || timing.failed) return;
-    if (timing.cal.pairs && host_now - timing.cal_at < (uint64_t)dev.swap_timing_hz) return;
-    static const auto calibrated = (PFN_vkGetCalibratedTimestampsKHR)vkGetDeviceProcAddr(dev.device, "vkGetCalibratedTimestampsKHR");
-    if (!calibrated) return timing_failed("no calibrated timestamps for its own time domain");
-    VkSwapchainCalibratedTimestampInfoEXT si{VK_STRUCTURE_TYPE_SWAPCHAIN_CALIBRATED_TIMESTAMP_INFO_EXT};
-    si.swapchain = sc, si.timeDomainId = dev.swap_timing_domain_id;
-    si.presentStage = dev.swap_timing_domain == (int)VK_TIME_DOMAIN_PRESENT_STAGE_LOCAL_EXT ? dev.swap_timing_stage : 0;
-    VkCalibratedTimestampInfoKHR ci[2] = {{VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR}, {VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR}};
-    ci[0].pNext = &si, ci[0].timeDomain = (VkTimeDomainKHR)dev.swap_timing_domain;
-#ifdef _WIN32
-    ci[1].timeDomain = VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_KHR;
-#else
-    ci[1].timeDomain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
-#endif
-    uint64_t ts[2] = {0, 0}, deviation = 0;
-    const VkResult r = calibrated(dev.device, 2, ci, ts, &deviation);
-    if (r == VK_ERROR_DEVICE_LOST) device_lost();
-    if (r != VK_SUCCESS) {
-        char why[80];
-        snprintf(why, sizeof why, "its own time domain not calibrated (VkResult %d)", (int)r);
-        return timing_failed(why);
-    }
-    if (!timing.cal.add(ts[0], ts[1], deviation)) {   // (a pair that would put the times off: not taken, the next second's is)
-        static int said;
-        if (said < 8)
-            said++, logf("vk: present timing: a calibration pair not taken (its own %llu, the host's %llu, deviation %llu ns)",
-                         (unsigned long long)ts[0], (unsigned long long)ts[1], (unsigned long long)deviation);
-        return;
-    }
-    timing.cal_at = host_now;
-    if (timing.cal.pairs == 2) {
-        static int said;
-        if (said++ < 4)
-            logf("vk: present timing: the swapchain's own time domain calibrated to the host's clock: %.6f of its units a host "
-                 "tick (deviation %llu ns)", (double)(timing.cal.last_local - timing.cal.first_local) /
-                 (double)(timing.cal.last_host - timing.cal.first_host), (unsigned long long)deviation);
-    }
-#else
-    (void)sc, (void)host_now;
-#endif
-}
-/// The clocks read together, the record domain's last (a record is never past it)
-present_shown::Clocks timing_clocks() {
-    present_shown::Clocks c;
-    c.steady_now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    c.host_now_ns = host->now_ns ? host->now_ns() : fps_clock();
-    c.hz = dev.swap_timing_hz;
-#ifdef _WIN32
-    LARGE_INTEGER q;
-    QueryPerformanceCounter(&q);
-    c.domain_now = (uint64_t)q.QuadPart;
-#elif defined(VK_EXT_present_timing)
-    timespec t{};
-    clock_gettime(dev.swap_timing_domain == (int)VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_KHR ? CLOCK_MONOTONIC_RAW : CLOCK_MONOTONIC, &t);
-    c.domain_now = (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
-#endif
-    return c;
-}
-/// On the presenter thread, before its present: the records the driver has for sc, read without waiting, each to its ask
-/// (present_shown.h take), into the shown times as the wait gives them: stored for the frame trace and the perf summary
-/// when keep, and into sum and n (the presenter's log line)
-void timing_read(VkSwapchainKHR sc, bool keep, double& sum, int& n) {
-#ifdef VK_EXT_present_timing
-    if (timing.failed) return;
-    if (timing_local()) timing_calibrate(sc, timing_clocks().domain_now);
-    if (timing.asks.empty() || timing.failed) return;
-    {   // (asks whose record has not come in kTimingAgeNs: none is coming, a present the screen never showed)
-        const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        timing.aged += present_shown::age_out(timing.asks, now, kTimingAgeNs);
-    }
-    static const auto past = (PFN_vkGetPastPresentationTimingEXT)vkGetDeviceProcAddr(dev.device, "vkGetPastPresentationTimingEXT");
-    constexpr uint32_t kAtOnce = 16;
-    VkPastPresentationTimingInfoEXT info{VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_INFO_EXT};
-    info.swapchain = sc;
-    // (out of order: a present whose record is late or never comes holds none of the others back; each is taken by its id)
-    info.flags = VK_PAST_PRESENTATION_TIMING_ALLOW_OUT_OF_ORDER_RESULTS_BIT_EXT;
-    for (int round = 0; round < 8 && !timing.asks.empty(); round++) {
-        VkPresentStageTimeEXT stages[kAtOnce][4];
-        VkPastPresentationTimingEXT got[kAtOnce];
-        for (uint32_t i = 0; i < kAtOnce; i++) {
-            got[i] = {VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_EXT};
-            got[i].presentStageCount = 4;
-            got[i].pPresentStages = stages[i];
-        }
-        VkPastPresentationTimingPropertiesEXT p{VK_STRUCTURE_TYPE_PAST_PRESENTATION_TIMING_PROPERTIES_EXT};
-        p.presentationTimingCount = kAtOnce;
-        p.pPresentationTimings = got;
-        const VkResult r = past(dev.device, &info, &p);
-        if (r == VK_ERROR_DEVICE_LOST) device_lost();
-        if (r < 0) {
-            char why[64];
-            snprintf(why, sizeof why, "its times not read (VkResult %d)", (int)r);
-            timing_failed(why);
-            return;
-        }
-        const present_shown::Clocks c = timing_clocks();
-        for (uint32_t i = 0; i < p.presentationTimingCount && i < kAtOnce; i++) {
-            const VkPastPresentationTimingEXT& g = got[i];
-            present_shown::Ask ask;
-            if (!present_shown::take(timing.asks, g.presentId, ask)) continue;   // (a record of no waiting ask: dropped)
-            timing.records++;
-            if (g.timeDomain != (VkTimeDomainKHR)dev.swap_timing_domain || g.timeDomainId != dev.swap_timing_domain_id) continue;
-            uint64_t at = 0;
-            for (uint32_t k = 0; k < g.presentStageCount && k < 4; k++)
-                if (g.pPresentStages[k].stage == dev.swap_timing_stage) at = g.pPresentStages[k].time;
-            if (timing_local() && !timing.cal.to_host(at, at)) continue;   // (its own domain onto the host's counter)
-            present_shown::Shown shown;
-            if (!present_shown::shown_of(at, ask.returned_ns, c, shown)) continue;
-            sum += shown.shown_ms, n++;
-            if (keep) {   // (as the wait stores them)
-                const int64_t us = (int64_t)(shown.shown_ms * 1000);
-                static const bool trace_on = getenv("RX_VK_FRAME_TRACE") && atoi(getenv("RX_VK_FRAME_TRACE"));
-                if (trace_on) shown_queue.put(us, shown.shown_at_ns);   // (the frame trace's presentation clock)
-                shown_sum_us.fetch_add(us), shown_count.fetch_add(1);
-            }
-        }
-        if (p.timeDomainsCounter != timing.domains_counter) {   // (the domain asked in may be gone: not asked again)
-            timing_failed("its time domains changed");
-            return;
-        }
-        if (r != VK_INCOMPLETE) return;
-    }
-#else
-    (void)sc, (void)keep, (void)sum, (void)n;
-#endif
-}
-/// (longshot) At the hand-over, on the thread that presents (the presenter idle): whether the present is waited for until
-/// shown and whether it asks for its time (present_shown.h), said in the log at the first present and when it changes
-/// (longshot) Hold (present_shown.h), stepped at each hand-over on the thread that presents
-present_shown::Hold hold;
-present_shown::Out shown_rule(bool trial) {
-    present_shown::In in;
-    in.fifo = dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR;
-    in.present_wait = dev.present_wait;
-    in.cap = frame_rate_cap_now();
-    in.refresh_mhz = display_refresh_mhz();
-    in.framegen = framegen_on();
-    in.trial = trial;
-    in.timing_works = timing_works_now();
-    in.fifo_holding = hold.holding;
-    in.sw = shown_switch();
-    const present_shown::Out out = present_shown::decide(in);
-    static int said;
-    static present_shown::Why why_was;
-    static int works_was = -1;
-    if (!trial && said < 64 && (works_was < 0 || out.why != why_was || (int)in.timing_works != works_was)) {
-        said++, why_was = out.why, works_was = in.timing_works;
-        logf("vk: presents under FIFO waited for until shown: %s (%s; RX_VK_PRESENT_SHOWN_WAIT %s); present timing on this "
-             "swapchain: %s%s", out.block ? "yes" : "no", present_shown::why_text(out.why),
-             in.sw == present_shown::Switch::always ? "=1: always" : in.sw == present_shown::Switch::rule_any ? "=0: the rule, present timing or not" : "unset: the rule",
-             in.timing_works ? "works" : "none", out.ask_timing ? ", each present asks for its time on the screen" : "");
-    }
-    return out;
-}
-/// (longshot) At the hand-over, on the thread that presents, the presenter idle since idle_t0's wait for it: Hold's step with
-/// this frame's waits (the game's own frame, the time since the hand-over before less them), then the rule for this
-/// present: whether it is waited for until shown, whether it asks for its time on the screen, and the present Hold's
-/// drain waits for (present_shown.h)
-void shown_hand_off(int64_t idle_t0, bool trial, bool& wait_shown, bool& ask_timing, int& wait_back) {
-    static int64_t last = 0;
-    const int64_t now = hold_clock();
-    const int64_t waits = hold_waits_ns + (now - idle_t0);
-    const int64_t work = last ? now - last - waits : -1;
-    last = now;
-    const int mhz = display_refresh_mhz();
-    if (dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR && dev.present_wait && hold.step(hold_block_ns, work, mhz > 0 ? 1000000000000LL / mhz : 0, now)) {
-        static int said;
-        if (said < 64) said++, logf("vk: FIFO's hold: %s (the image's request %.2f ms; switch %d)", hold.holding ?
-                                    "its queue full, the presents waited for until shown again" : "the game below the refresh again, "
-                                    "the presents not waited for", hold_block_ns / 1e6, hold.switches);
-    }
-    const present_shown::Out rule = shown_rule(trial);
-    wait_shown = rule.block, ask_timing = rule.ask_timing;
-    wait_back = rule.why == present_shown::Why::fifo_holding ? hold.back : 0;
-}
 void presenter_loop() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk presenter");
     // (RX_VK_RECORDER_PARTS: its fence is the copy's, submitted before the hand-off, and its present needs no part: it never waits
@@ -8231,7 +7977,6 @@ void presenter_loop() {
     static const bool frame_trace_on = getenv("RX_VK_FRAME_TRACE") && atoi(getenv("RX_VK_FRAME_TRACE"));
     VkSwapchainKHR ids_of = VK_NULL_HANDLE;   // (the swapchain the present ids count on: they start again on a new one)
     uint64_t next_id = 0;
-    uint64_t recent_ids[3] = {};   // (the presents made before on this swapchain, the last first: Hold's drain)
     std::unique_lock lk(presenter.mu);
     for (;;) {
         presenter.cv.wait(lk, [] { return presenter.busy; });
@@ -8242,8 +7987,6 @@ void presenter_loop() {
         const uint64_t antilag_id = presenter.antilag_id;
         const uint64_t generation = presenter.generation;
         const int64_t game_at = presenter.game_at, game_wait = presenter.game_wait, pace_period = presenter.pace_period;
-        const bool wait_shown_rule = presenter.wait_shown, ask_timing = presenter.ask_timing;
-        const int wait_back = presenter.wait_back;
         const OutputTrialFrame trial = presenter.trial;
         const uint64_t gate_value = presenter.gate_value;
         bool gate_signalled = !gate_value;
@@ -8266,19 +8009,12 @@ void presenter_loop() {
         if (copied) pace_present(game_at, game_wait, pace_period);   // (the FPS counter's Breakdown: the pacing's, after the copy's end)
         const auto t1p = std::chrono::steady_clock::now();
         VkResult res = VK_NOT_READY;
-        double waited_ms = 0;            // (the wait until shown, where it confirmed: not the present's own time, in the log)
-        double shown_sum_now = 0;        // (shown times confirmed in this round: the wait's, or present timing's records)
-        int shown_n_now = 0;
-        const bool keep_shown = perf_measure.load(std::memory_order_relaxed) || frame_trace_on;   // (either consumer on)
+        double shown_ms = -1;
         if (copied) {
-            if (sc != ids_of) ids_of = sc, next_id = 0, recent_ids[0] = recent_ids[1] = recent_ids[2] = 0;
-            // (under FIFO the present is waited for until shown where the rule asks it (present_shown.h, decided at the
-            // hand-over): the next frame is not handed over before, as the game's own present held it at the swapchain
-            // before. Uncapped or at a cap below the refresh, with present timing, it is not: the present asks for its time
-            // on the screen and the records come back a present or two later, read here after each present and its wait,
-            // without waiting. Mailbox and immediate: as before, the present's return)
-            const bool wait_shown = wait_for_present && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR && wait_shown_rule;
-            timing_swapchain(generation);
+            if (sc != ids_of) ids_of = sc, next_id = 0;
+            // (under FIFO the present is waited for until shown: the next frame is not handed over before, as the game's own
+            // present held it at the swapchain before. Mailbox and immediate: as before, the present's return)
+            const bool wait_shown = wait_for_present && dev.swap_mode == VK_PRESENT_MODE_FIFO_KHR;
             // (NVIDIA Reflex's id when it gave one that goes up from the last: its markers name it; else the next of our own)
             const bool reflex = reflex_id > next_id;
             const uint64_t id = reflex ? reflex_id : next_id + 1;
@@ -8293,31 +8029,6 @@ void presenter_loop() {
             pi.swapchainCount = 1;
             pi.pSwapchains = &sc;
             pi.pImageIndices = &index;
-            // (present timing: its time on the screen asked in the swapchain's domain, with the present's id as
-            // VkPresentId2KHR too: its record names the present by it, and only by it is a record taken (present_shown.h
-            // take): a present whose record never comes cannot shift the others onto the wrong presents. At most
-            // kTimingAsksMost waiting: past that the oldest is let go)
-#ifdef VK_EXT_present_timing
-            bool asked = false;
-            VkPresentTimingInfoEXT one{VK_STRUCTURE_TYPE_PRESENT_TIMING_INFO_EXT};
-            VkPresentTimingsInfoEXT timings{VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT};
-            VkPresentId2KHR pid2{VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR};
-            if (ask_timing && !wait_shown && !timing.failed && dev.swap_timing_stage) {
-                if (timing.asks.size() >= kTimingAsksMost) timing.asks.pop_front(), timing.aged++;   // (the oldest let go)
-                {
-                    one.timeDomainId = dev.swap_timing_domain_id;
-                    one.presentStageQueries = dev.swap_timing_stage;
-                    timings.swapchainCount = 1;
-                    timings.pTimingInfos = &one;
-                    pid2.swapchainCount = 1;
-                    pid2.pPresentIds = &id;
-                    pid2.pNext = pi.pNext;
-                    timings.pNext = &pid2;
-                    pi.pNext = &timings;
-                    asked = true;
-                }
-            }
-#endif
             if (antilag_id) {
                 antilag_present_frame = antilag_id;
                 antilag_present();
@@ -8330,67 +8041,36 @@ void presenter_loop() {
                 std::unique_lock q(own ? dev.present_queue_mu : dev.present_mu);
                 std::lock_guard pq(dev.presenter_queue_mu);
                 res = vkQueuePresentKHR(own ? dev.present_queue : dev.queue, &pi);
-#ifdef VK_EXT_present_timing
-                if (asked && res == VK_ERROR_PRESENT_TIMING_QUEUE_FULL_EXT) {   // (not queued: made again without its ask)
-                    pi.pNext = pid2.pNext, asked = false;
-                    res = vkQueuePresentKHR(own ? dev.present_queue : dev.queue, &pi);
-                    static int said;
-                    if (said < 8) said++, logf("vk: present timing: its queue full: a present made without its ask");
-                }
-#endif
             }
             if (!gate_signalled) gate_signal();
             if (res == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) res = VK_ERROR_OUT_OF_DATE_KHR;
             if (reflex) reflex_present_end(id);
             if (res == VK_ERROR_DEVICE_LOST) device_lost();
-            const auto ts = std::chrono::steady_clock::now();   // (the present's return: shown times count from it)
-#ifdef VK_EXT_present_timing
-            if (asked && (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)) {
-                timing.asks.push_back({id,
-                                       std::chrono::duration_cast<std::chrono::nanoseconds>(ts.time_since_epoch()).count()});
-                if (++timing.asked >= kTimingProbation && !timing.records)
-                    timing_failed("no record came back for its first 60 presents");
-            }
-#endif
             if (wait_shown && (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)) {
+                const auto ts = std::chrono::steady_clock::now();
                 VkResult w = VK_TIMEOUT;
-                // (Hold going in: a present back, one nearer each frame: present_shown.h; none that far back on this
-                // swapchain, its own)
-                const uint64_t wait_id = wait_back > 0 && recent_ids[wait_back - 1] ? recent_ids[wait_back - 1] : id;
-                for (int step = 0; step < 5 && w == VK_TIMEOUT; step++) w = wait_for_present(dev.device, sc, wait_id, 20000000ull);
+                for (int step = 0; step < 5 && w == VK_TIMEOUT; step++) w = wait_for_present(dev.device, sc, id, 20000000ull);
                 if (w == VK_ERROR_DEVICE_LOST) device_lost();
-                if (w == VK_SUCCESS && wait_id != id)   // (an earlier present's: no shown time of this one, but a wait, not the present)
-                    waited_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count();
-                if (w == VK_SUCCESS && wait_id == id) {
+                if (w == VK_SUCCESS) {
                     if (res == VK_SUCCESS) acknowledge_output_trial_frame(trial);
-                    const double shown_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count();
-                    waited_ms = shown_ms;
-                    shown_sum_now += shown_ms, shown_n_now++;
+                    shown_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count();
                     const int64_t wait_us = (int64_t)(shown_ms * 1000);
                     // (no bookkeeping at all when neither consumer is on: the perf tick or the frame trace)
-                    if (keep_shown) {
-                        if (frame_trace_on)   // (the frame trace's presentation clock)
-                            shown_queue.put(wait_us, host->now_ns ? host->now_ns() : fps_clock());
+                    if (perf_measure.load(std::memory_order_relaxed) || frame_trace_on) {
+                        shown_wait_us.store(wait_us);                      // (the frame trace's presentation clock)
+                        shown_at_ns.store(host->now_ns ? host->now_ns() : fps_clock());
                         shown_sum_us.fetch_add(wait_us), shown_count.fetch_add(1);   // (the perf summary's)
                     }
                 }
             }
-            if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)   // (queued for the screen: Hold's drain may wait for it)
-                recent_ids[2] = recent_ids[1], recent_ids[1] = recent_ids[0], recent_ids[0] = id;
-            // (present timing's records, read after the present and its wait, never between the pacer's slot and the
-            // present: the read and its calibration take their time, which there put presents late off their slots, a
-            // refresh early or late on the screen where a slot is near one (2026-12-07, cap 60 at 180 Hz: 3.9 % of the
-            // frames 2 or 4 refreshes with the read before the present, 1.3 % without it))
-            timing_read(sc, keep_shown, shown_sum_now, shown_n_now);
         }
-        {   // (what it waited for, every 600 presents; shown: the presents confirmed shown in them, by the wait or by
-            // present timing's records)
+        {   // (what it waited for, every 600 presents)
             static double fence_ms, present_ms, shown_sum;
             static int n, shown_n;
             const auto t2 = std::chrono::steady_clock::now();
             fence_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
-            present_ms += std::chrono::duration<double, std::milli>(t2 - t1p).count() - waited_ms;
-            shown_sum += shown_sum_now, shown_n += shown_n_now;
+            present_ms += std::chrono::duration<double, std::milli>(t2 - t1p).count() - std::max(shown_ms, 0.0);
+            if (shown_ms >= 0) shown_sum += shown_ms, shown_n++;
             if (++n % 600 == 0) {
                 present_pace::Line& l = pace.line;
                 if (pace.gaps)
@@ -8470,7 +8150,6 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
         presenter.started = true;
         ::mkwvk::cxx_escape::spawn_needed("presenter", presenter_loop);
     }
-    const int64_t idle_t0 = hold_clock();
     presenter_wait_idle(lk);   // (the frame before's present made: one out at most; the presenter's own waits are bounded)
     presenter.index = index, presenter.swapchain = dev.swapchain, presenter.done = done, presenter.busy = true;
     presenter.reflex_id = reflex_id;
@@ -8482,8 +8161,6 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
     presenter.game_at = present_shown_at;   // (do_present's, on this thread: the game's present of this frame)
     presenter.game_wait = present_shown_wait;
     presenter.pace_period = pace_cap_period();
-    // (under FIFO: waited for until shown, or its time on the screen asked: present_shown.h, the presenter idle)
-    shown_hand_off(idle_t0, trial.generation != 0, presenter.wait_shown, presenter.ask_timing, presenter.wait_back);
     presenter.cv.notify_all();
 }
 }  // namespace

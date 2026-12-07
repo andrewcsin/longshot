@@ -104,7 +104,7 @@ int hos_keyboard_counts(int vk) { return keyboard_counts(vk); }
    Dvorak's comma, Colemak's F and P. Elsewhere 0: the keys are read by their place (host/posix/display_sdl.c).
    The layout is the window in front's thread's, the one the player types with (the game's window's once it is in
    front, whose layout names the keys GetAsyncKeyState reads): the caller, the settings' thread at the start, has no
-   window and keeps the default input language (FR and US installed, US the default: QWERTY while AZERTY is in use).
+   window and may keep the default input language (FR and US installed, US the default: QWERTY while AZERTY is in use).
    tests/test_keyboard_layout_detect.py */
 int hos_keyboard_layout(void) {
 #ifdef _WIN32

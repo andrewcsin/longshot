@@ -116,7 +116,7 @@ pub enum Note {
     Read(i32),
     /// The game's save of a slot is done: the data taken at the request is committed to it.
     Written(i32),
-    /// The game made a slot anew: a new playthrough there.
+    /// The game created a slot folder, for a save in progress or for a new game.
     Created(i32),
     /// The game deleted a slot: its mod data goes too.
     Deleted(i32),
@@ -514,6 +514,8 @@ struct WriterShared {
     work: Condvar,
     done: Condvar,
     disk: Arc<dyn Disk>,
+    #[cfg(test)]
+    synchronous: bool,
     /// The global and profile scopes whose write failed, (mod, scope): made dirty again at the next hand-over, so
     /// a failed write is tried again (a second later), not lost until the mod's next change.
     failed: Mutex<Vec<(String, Scope)>>,
@@ -591,6 +593,11 @@ impl WriterShared {
     /// A job to the writer: a write over a queued write of the same file (with no delete of it or its folder after
     /// it) replaces it.
     fn enqueue(self: &Arc<Self>, j: Job) {
+        #[cfg(test)]
+        if self.synchronous {
+            self.ran(&j);
+            return;
+        }
         let mut q = self.lock();
         if !q.started {
             let me = Arc::clone(self);
@@ -1126,6 +1133,8 @@ impl Storage {
             work: Condvar::new(),
             done: Condvar::new(),
             disk: Arc::clone(&cfg.disk),
+            #[cfg(test)]
+            synchronous: false,
             failed: Mutex::default(),
         });
         let inner = Inner {
@@ -1598,6 +1607,7 @@ mod tests {
         let main = MainThread::for_tests();
         let disk = Arc::new(MemDisk::new());
         let mut s = storage(&disk);
+        Arc::get_mut(&mut s.writer).unwrap().synchronous = true;
         let mut j = Journal::new();
         s.attach(&main, "a/b", Version::new(1, 0, 0));
         let notes = s.notes();
@@ -1614,7 +1624,6 @@ mod tests {
         assert_eq!(s.take_loaded(&main), None, "no new playthrough told");
         assert_eq!(s.slot(&main), Some(1));
         assert_eq!(s.take_slot_changes(&main), [SlotChange::Copied { from: 0, to: 1 }]);
-        assert!(s.wait_written(SECOND));
         assert!(disk.text("/u/modstore/save/0001/slot_01/a~b.json").unwrap().contains("\"k\":1"));
         // (a slot made with no save asked for is still a new game there)
         notes.note(Note::Created(2));

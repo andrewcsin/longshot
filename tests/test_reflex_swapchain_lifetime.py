@@ -85,6 +85,7 @@ bool dlssg_active(){return streamline;}
 void dlssg_marker(DlssgMarker){++sl_markers;}
 void dlssg_sleep(){++sl_sleeps;}
 int wanted_mode(){return wanted;}
+int decide_mode(){return wanted;}   // (the render thread's decision, published for wanted_mode: test_reflex_fg_mode.py has it)
 void apply_mode(uint32_t){if(!state.swapchain)invalid=true;++modes;}
 uint32_t fifo_min_interval_us(){return 0;}
 void log_timings(){}

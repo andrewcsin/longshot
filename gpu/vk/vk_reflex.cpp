@@ -74,6 +74,7 @@ struct Reflex {
     uint64_t wake_value = 0;
     uint64_t id = 1;                     // (the frame's present id)
     int mode = -1;                       // (as set on the swapchain)
+    int refused = -1;                    // (the mode the driver last refused, said once: apply_mode)
     uint32_t interval_us = 0;            // (the minimum frame interval set with it: fifo_min_interval_us)
     bool frame_marked = false;           // (this frame's start markers given: its other markers count)
     VkPresentIdKHR pid{VK_STRUCTURE_TYPE_PRESENT_ID_KHR};
@@ -87,16 +88,34 @@ Reflex& rx() {
     return r;
 }
 
-/// The sleep mode: RX_VK_REFLEX, else the menu's row; while the renderer's frame generation runs (its own, AMD FSR 3.1's or
-/// NGX's DLSS-G: framegen_on) at least On, as NVIDIA Streamline keeps it for its DLSS-G (vk_dlssg.cpp apply_reflex): the
-/// frames made between the game's need the game's paced. Without frame generation the row decides (Off: the calls, low
-/// latency off, off_paced)
-int wanted_mode() {
+/// The sleep mode as the render thread decided it (decide_mode, at each frame's sleep and at each swapchain's making); -1
+/// before the first decision. The presenter's and the recorder's hooks read this, never the settings
+std::atomic<int> mode_now{-1};
+/// Frame generation holds Reflex at On over the row's Off (the row's hint: reflex_fg_holds_on)
+std::atomic<bool> fg_holds{false};
+
+/// (the render thread) The sleep mode: RX_VK_REFLEX, else the menu's row; while the renderer's frame generation runs (its own,
+/// AMD FSR 3.1's or NGX's DLSS-G: framegen_on) at least On, as NVIDIA Streamline keeps it for its DLSS-G (vk_dlssg.cpp
+/// apply_reflex): NVIDIA's frame generation guidelines want Reflex's low latency mode while frames are made. Without frame
+/// generation the row decides (Off: the calls, low latency off, off_paced). Published in mode_now and fg_holds
+int decide_mode() {
     static const char* e = getenv("RX_VK_REFLEX");
-    if (e && *e) return std::clamp(atoi(e), 0, 2);
-    const int row = std::clamp(opts.reflex, 0, 2);
-    return framegen_on() ? std::max(1, row) : row;
+    int mode;
+    bool holds = false;
+    if (e && *e) {
+        mode = std::clamp(atoi(e), 0, 2);
+    } else {
+        const int row = std::clamp(opts.reflex, 0, 2);
+        const bool fg = framegen_on();
+        holds = fg && row == 0;
+        mode = fg ? std::max(1, row) : row;
+    }
+    fg_holds.store(holds, std::memory_order_relaxed);
+    mode_now.store(mode, std::memory_order_release);
+    return mode;
 }
+/// The sleep mode decide_mode last published (any thread); Off before the first
+int wanted_mode() { return std::max(0, mode_now.load(std::memory_order_acquire)); }
 
 /// Whether Reflex's calls are made with the row Off: NVIDIA's Off (the file's top). RX_VK_REFLEX_OFF_PACED=0: none while Off
 bool off_paced() {
@@ -157,9 +176,14 @@ void apply_mode(uint32_t minimum) {
     VkLatencySleepModeInfoNV m{VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV};
     m.lowLatencyMode = want >= 1, m.lowLatencyBoost = want == 2, m.minimumIntervalUs = interval;
     const VkResult res = r.set_mode(dev.device, r.swapchain, &m);
-    if (want != r.mode)
-        logf("vk: NVIDIA Reflex: %s%s", want == 0 ? "off" : want == 1 ? "on" : "on + boost",
-             res == VK_SUCCESS ? "" : " (the driver refused the sleep mode)");
+    const char* name = want == 0 ? "off" : want == 1 ? "on" : "on + boost";
+    if (res != VK_SUCCESS) {   // (not taken as set: the next frame's sleep asks again; said once a mode)
+        if (want != r.refused) logf("vk: NVIDIA Reflex: %s refused by the driver (%d): asked again at each frame", name, (int)res);
+        r.refused = want;
+        return;
+    }
+    r.refused = -1;
+    if (want != r.mode) logf("vk: NVIDIA Reflex: %s", name);
     if (interval && interval != r.interval_us)
         logf("vk: NVIDIA Reflex: under V-Sync with frame generation, the game's frames at most %.1f a second (%u us apart), so "
              "the made frames stay under the display's refresh", 1e6 / interval, interval);
@@ -240,8 +264,11 @@ void reflex_device_created() {
 
 bool reflex_available() { return rx().ready; }
 
+bool reflex_fg_holds_on() { return rx().ready && fg_holds.load(std::memory_order_relaxed); }
+
 void reflex_swapchain_info(VkSwapchainCreateInfoKHR& ci) {
     Reflex& r = rx();
+    decide_mode();   // (the render thread, as at each sleep: the mode this swapchain is made for)
     r.latency_next = r.ready && engaged();
     if (!r.latency_next) return;   // (Off with RX_VK_REFLEX_OFF_PACED=0: the swapchain as without Reflex)
     r.latency_info.pNext = ci.pNext;
@@ -374,6 +401,7 @@ void reflex_sleep() {
     Reflex& r = rx();
     uint64_t generation, value;
     const uint32_t minimum = fifo_min_interval_us();   // (before the lock: it may ask Windows)
+    decide_mode();   // (the render thread: the row and frame generation as this frame has them, for every thread's hooks)
     {
         std::lock_guard lk(r.mu);
         if (!on()) return;

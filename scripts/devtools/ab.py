@@ -58,6 +58,8 @@ SCENES = {
     "market": ("kokiri-start", "Market", "child", None, "Market, child (crowded)"),
     "kakariko": ("kokiri-start", "Kakariko Village", "child", None, "Kakariko Village, child"),
     "lost-woods": ("kokiri-start", "Lost Woods", "child", None, "Lost Woods, child (the heaviest cloth: #2036's scene)"),
+    "zora-river": ("kokiri-start", "Zora's River", "child", None, "Zora's River, child (the plants: many small mesh draws)"),
+    "zora-river-adult": ("kokiri-start", "Zora's River", "adult", None, "Zora's River, adult"),
     "lake-hylia": ("kokiri-start", "Lake Hylia", "adult", None, "Lake Hylia, adult (water)"),
     "deku-tree": ("kokiri-start", "Inside the Deku Tree", "child", None, "Inside the Deku Tree, child (a dungeon)"),
     "fire-temple": ("kokiri-start", "Fire Temple", "adult", None, "Fire Temple, adult (heat haze)"),
@@ -82,8 +84,9 @@ COLD = {"pipe_waits": 0, "pipelines_ms": 1.0, "translate_ms": 1.0}
 QUIET_S, WARM_MAX_S = 5, 120
 AB_PERIOD_S = 3
 NAME = re.compile(r"[A-Z][A-Z0-9_]*")
-# (a reader's hos_ab_value("NAME", ...) in C or C++, host_sys's ab_value(c"NAME", ...) in the game side's Rust)
-WIRED = re.compile(r'(?:\bhos_ab_value\(|\bab_value\(c)"([A-Z0-9_]+)"')
+# (a reader's hos_ab_value("NAME", ...) in C or C++, the renderer's host->ab_value("NAME", ...) through MkwVkHost (as
+# tests/test_hos_ab.py counts them), host_sys's ab_value(c"NAME", ...) in the game side's Rust)
+WIRED = re.compile(r'(?:\bhos_ab_value\(|->ab_value\(|\bab_value\(c)"([A-Z0-9_]+)"')
 INT = re.compile(r"-?\d+")
 AB_LINE = re.compile(r"\bab: ")   # (host/hos_ab.c's lines)
 SLOW_MS = 50.0   # (a frame this long or longer is a hitch a player sees)
@@ -144,7 +147,8 @@ def differing(a, b):
 
 def wired_switches(root=common.ROOT):
     """The switches HOS_AB can flip within a run: those whose reader calls hos_ab_value("NAME", ...) (host/hos_ab.c), in
-    host/, gpu/ or the game's code (game/: its Rust through host_sys's ab_value(c"NAME", ...))"""
+    host/, gpu/ (the renderer's through the host's table, host->ab_value("NAME", ...)) or the game's code (game/: its Rust
+    through host_sys's ab_value(c"NAME", ...))"""
     names = set()
     for top in ("host", "game", "gpu"):
         for d, _, files in os.walk(os.path.join(root, top)):
@@ -712,6 +716,9 @@ def run_one(plan, side, k, pinned):
             if time.monotonic() - t0 >= plan["warmup"] and settled(read_trace(trace)):
                 r["warm"] = True
                 break
+        if scene["hour"] is not None:   # (the clock ran through the warm-up, whose length differs run to run: set it again)
+            g.cheat(route.TIME_ACTION + scene["hour"])
+            time.sleep(2)
         status = g.must("status")
         options = g.must("option_get", timeout=30).get("options") or []
         # (the measured stretch starts at the menu's read, on the trace's own clock: at_ns is hos_now_ns, the host's

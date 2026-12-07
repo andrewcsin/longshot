@@ -348,8 +348,8 @@ inline bool marker_write_lacked(const std::string&, long long) { ++stub_lacked_w
 static std::string load_fallback_path() { return "longshot_load_start.txt"; }
 static uint32_t ram_total_mb() { return 16384; }
 static std::atomic<bool> struck_last_session{false};
-static uint64_t available_ram_mb() { return UINT64_MAX; }   // (the RAM available not known: every long wait counts)
-static std::atomic<int64_t> wait_worst_ns{0}, wait_long_ns{0}, wait_short_ns{0};
+static uint64_t sampled_load_ram_mb() { return UINT64_MAX; }   // (there is no RAM sample: every long wait counts)
+static std::atomic<int64_t> wait_worst_ns{0}, wait_long_ns{0}, wait_short_ns{0}, wait_unfiltered_ns{0};
 static std::atomic<bool> wait_struck{false};
 static std::mutex marker_mu;
 static bool wait_marked = false, lacked_marked = false;

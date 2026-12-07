@@ -18,27 +18,63 @@ RUN_ALL_ARGS = ["--cxx", "g++"]
 ROOT = Path(__file__).resolve().parents[1]
 
 
+LITERAL = re.compile(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'')   # (a string or character literal, escapes kept)
+
+
+def strip_comments(text):
+    """C or C++ source without its comments (// and /* */, each a space), its string and character literals as written"""
+    out, i = [], 0
+    while i < len(text):
+        m = LITERAL.match(text, i) if text[i] in "\"'" else None
+        if m:
+            out.append(m.group())
+            i = m.end()
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            out.append(" ")
+            i = len(text) if end < 0 else end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            out.append(" ")
+            i = len(text) if end < 0 else end + 2
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
+
+
+def source(path):
+    """A source file as the checks read it: its code, without its comments"""
+    return strip_comments((ROOT / path).read_text(encoding="utf-8"))
+
+
 def squash(text):
-    """Text with no spaces at all: a pin's text and the source's compared so, a correct reformatting keeps the pin"""
-    return "".join(text.split())
+    """Code with no spaces outside its literals (inside them, kept): a pin and the source compared so, a correct reformatting
+    keeps the pin and a changed literal does not"""
+    out, at = [], 0
+    for m in LITERAL.finditer(text):
+        out += ["".join(text[at:m.start()].split()), m.group()]
+        at = m.end()
+    return "".join(out) + "".join(text[at:].split())
 
 
 def need(where, text, needles):
+    """Each needle in text: as written, or as code (squash; a needle that is part of a literal is matched as written)"""
     for needle in needles:
-        if squash(needle) not in squash(text):
+        if needle not in text and squash(needle) not in squash(text):
             raise SystemExit(where + " no longer has: " + needle)
 
 
-def code_only(text):
-    """Text without its comments (// and /* */), its spaces as one."""
-    return " ".join(re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", " ", text, flags=re.S)).split())
-
-
 def body(text, marker):
+    """The definition that marker begins in text (comments out: source), to its brace's match, braces in literals skipped"""
     start = text.index(marker)
     end = text.index("{", start) + 1
     depth = 1
     while depth:
+        m = LITERAL.match(text, end) if text[end] in "\"'" else None
+        if m:
+            end = m.end()
+            continue
         depth += (text[end] == "{") - (text[end] == "}")
         end += 1
     return text[start:end]
@@ -58,19 +94,19 @@ def in_order(where, text, *needles):
 def check_source():
     """The wiring only: what the rules decide, and what the rule's thread does with what the device answers, are run in
     tests/test_gpu_clock.cpp (gpu_clock.h choose, Adapt, Worker, no_worker, with a made-up device)"""
-    main = (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
+    main = source("gpu/vk/vk_main.cpp")
     create = body(main, "bool create_device() {")
     in_order("create_device", create, "vkCreateDevice(",
              "gpu_clock_device_created(has_extension(exts, VK_EXT_PHYSICAL_DEVICE_DRM_EXTENSION_NAME));")
     # (the Deck as auto_profile tells it: the same names, the same flag)
     profile = body(main, "void auto_profile() {")
     need("auto_profile", profile, ['"Custom GPU 0405"', '"Custom GPU 0932"', 'getenv("SteamDeck")', "hw.integrated"])
-    rules = (ROOT / "gpu/vk/gpu_clock.h").read_text(encoding="utf-8")
+    rules = source("gpu/vk/gpu_clock.h")
     need("gpu_clock.h", rules, ['"Custom GPU 0405"', '"Custom GPU 0932"'])
     # (WaitSpan: one swap of the word, then the total written by one atomic add and nothing else, comments aside; a load and
     # a store in its place loses another thread's add, which tests/test_gpu_clock.cpp's threads find only where the
     # scheduler interleaves them)
-    span = code_only(body(rules, "struct WaitSpan {"))
+    span = body(rules, "struct WaitSpan {")
     need("WaitSpan", span, ["} while (!word.compare_exchange_weak(old, next, std::memory_order_relaxed, std::memory_order_relaxed));",
                             "if (counted) total.fetch_add(counted, std::memory_order_relaxed);"])
     if squash(span).count("total") != 2 or "#" in span:   # (its declaration and its add; nothing hidden from the compiler)
@@ -78,7 +114,7 @@ def check_source():
     # (gpu_clock_timed, whole: the span's begin, the wait, its end, and nothing else; a count of each wait's own time beside
     # them, by any name, counts nested waits twice, which the timed checks find only where no thread pauses inside the outer
     # call)
-    timed = code_only(body((ROOT / "gpu/vk/vk_gpu_clock.h").read_text(encoding="utf-8"), "int gpu_clock_timed(uint64_t timeout_ns,"))
+    timed = body(source("gpu/vk/vk_gpu_clock.h"), "int gpu_clock_timed(uint64_t timeout_ns,")
     whole = """{ if (!timeout_ns || !gpu_clock_adapting.load(std::memory_order_relaxed)) return wait();
                   if (gpu_clock_waits.begin(gpu_clock_now()) < 0) return wait();
                   const int r = wait();
@@ -87,41 +123,45 @@ def check_source():
     if squash(timed[timed.index("{"):]) != squash(whole):
         raise SystemExit("gpu_clock_timed: no longer the span's begin, the wait and its end alone: " + timed)
 
-    clock = (ROOT / "gpu/vk/vk_gpu_clock.cpp").read_text(encoding="utf-8")
+    clock = source("gpu/vk/vk_gpu_clock.cpp")
     need("vk_gpu_clock.cpp", clock, ["static_assert(sizeof(Ctx) == 16", "kOpAllocCtx = 1;", "kOpSetStablePstate = 6;",
                                      "_IOWR('d', 0x40 + 0x02, Ctx)", "O_RDWR | O_CLOEXEC", "std::atomic<bool> gpu_clock_adapting{false};"])
     # (the request's fields in the kernel's order, which tests/test_gpu_clock.cpp checks against <drm/amdgpu_drm.h>)
-    if "struct CtxIn { uint32_t op, flags, ctx_id; int32_t priority; };" not in " ".join(clock.split()):
+    if squash("struct CtxIn { uint32_t op, flags, ctx_id; int32_t priority; };") not in squash(clock):
         raise SystemExit("vk_gpu_clock.cpp: CtxIn is no longer op, flags, ctx_id, priority, the kernel's order")
 
     # (the start: the device policy's Auto read before anything is looked at; nothing asked or read off the Deck unset; the
     # level and the render thread known before the choice; the state asked on the context just made; the file kept open
     # once it is held; the rule's thread started last)
-    held = code_only(body(clock, "void gpu_clock_device_created(bool drm) {"))
+    held = body(clock, "void gpu_clock_device_created(bool drm) {")
     need("gpu_clock_device_created", held, ['getenv("SteamDeck")', "VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU", "makedev(",
                                             '{nullptr, "0", "peak", "standard", "adaptive"}', 'char path[96], level[48] = "";'])
     in_order("gpu_clock_device_created", held, "f.auto_adapt = dev.policy.gpu_clock_adapt;",
              "f.env = setting_word(settings_start().gpu_clock,", "if (!gpu_clock::looked_at(f)) return;",
              "VkPhysicalDeviceDrmPropertiesEXT node{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};", "if (drm) {",
              "VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};", "p2.pNext = &node;",
-             "vkGetPhysicalDeviceProperties2(dev.physical, &p2);", "if (!node.hasRender) {", "power_dpm_force_performance_level",
+             "vkGetPhysicalDeviceProperties2(dev.physical, &p2);", "if (!node.hasRender) {",
+             'snprintf(path, sizeof path, "/sys/dev/char/%lld:%lld/device/power_dpm_force_performance_level",'
+             " (long long)node.renderMajor, (long long)node.renderMinor);",
              "f.level = read_line(path, level, sizeof level)",
              "f.render_thread = replay_render_thread_on();", "const gpu_clock::Choice c = gpu_clock::choose(f);",
+             'snprintf(node_path, sizeof node_path, "/dev/dri/renderD%lld", (long long)node.renderMinor);',
              "const int fd = open(node_path, O_RDWR | O_CLOEXEC);",
              "if (fd < 0 || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode) ||"
              " st.st_rdev != makedev((unsigned)node.renderMajor, (unsigned)node.renderMinor)) {",
              "a.in.op = kOpAllocCtx;", "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {",
              "a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = c.pstate;", "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {")
-    after = held[held.index("a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = c.pstate;"):]
-    after = after[after.index("return; }") + len("return; }"):]
+    flat = squash(held)
+    after = flat[flat.index(squash("a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = c.pstate;")):]
+    after = after[after.index("return;}") + len("return;}"):]
     if "close(fd)" in after:
         raise SystemExit("gpu_clock_device_created: the render node's file must stay open once the state is held")
-    if held.count("adapt_start(") != 1 or not held.endswith("if (c.adapt) adapt_start(fd, id, path, c.pstate); }"):
+    if flat.count("adapt_start(") != 1 or not flat.endswith(squash("if (c.adapt) adapt_start(fd, id, path, c.pstate); }")):
         raise SystemExit("gpu_clock_device_created: the rule's thread is started last, once the start's state is held")
 
     # (the rule's thread: gpu_clock::Worker ticked every half second until it ends, the waits timed from before it starts
     # until it ends; no thread: gpu_clock::no_worker, the waits no longer timed)
-    adapt = code_only(body(clock, "void adapt_start("))
+    adapt = body(clock, "void adapt_start(")
     # (the level's path handed to the thread's Io by value, before the thread: an empty one would read no level, ever)
     in_order("adapt_start", adapt, "DrmIo io{fd, id, {}};", 'snprintf(io.path.data(), io.path.size(), "%s", path);', "try {")
     in_order("adapt_start", adapt, "gpu_clock_adapting.store(true, std::memory_order_relaxed);", "std::thread([io, start]() mutable {",
@@ -130,7 +170,7 @@ def check_source():
              "gpu_clock_adapting.store(false, std::memory_order_relaxed); }).detach();",
              "} catch (const std::exception& e) {", "gpu_clock_adapting.store(false, std::memory_order_relaxed);",
              "switch (gpu_clock::no_worker(io, start)) {")
-    io = code_only(body(clock, "struct DrmIo {"))
+    io = body(clock, "struct DrmIo {")
     need("DrmIo", io, ["return gpu_clock_waits.total.load(std::memory_order_relaxed);", "return read_line(path.data(), out, n);",
                        "q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;",
                        "if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0) return true; err = errno; return false;"])
@@ -162,21 +202,21 @@ def check_source():
 
     # (the game's waits timed at the renderer's entries the host calls them through, each set once with no #if, on every
     # platform; the timing itself is vk_gpu_clock.h's, run in tests/test_gpu_clock.cpp)
-    replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
+    replay = source("gpu/vk/vk_replay.cpp")
     table = body(replay, "void fill_replay_table(MkwVkRenderer& t) {")
     if any(ln.lstrip().startswith("#") for ln in table.splitlines()):
         raise SystemExit("fill_replay_table: every entry set on every platform, no #if in it")
+    lines = [squash(ln) for ln in table[table.index("{") + 1:].splitlines() if ln.strip()]
     for slot, fn in (("t.nvn_wait = ", "game_wait;"), ("t.nvn_skip_tail_wait = ", "game_skip_tail_wait;")):
-        if replay.count(slot) != 1 or "\n    " + slot + fn + "\n" not in table:
+        if squash(replay).count(squash(slot)) != 1 or squash(slot + fn) not in lines:
             raise SystemExit("fill_replay_table: " + slot + fn + " once, nothing else")
-    # (and nothing before the two but entries set: no return or condition can skip them)
-    upto = table[table.index("{") + 1:table.index("\n    t.nvn_skip_tail_wait = game_skip_tail_wait;")].splitlines()[1:]
-    if not all(re.fullmatch(r"    t\.\w+ = [\w:]+;", ln) for ln in upto):
+    # (and nothing before the two but entries set, a line each: no return or condition can skip them)
+    upto = lines[:lines.index(squash("t.nvn_skip_tail_wait = game_skip_tail_wait;"))]
+    if not all(re.fullmatch(r"t\.\w+=[\w:]+;", ln) for ln in upto):
         raise SystemExit("fill_replay_table: only entries set before t.nvn_wait and t.nvn_skip_tail_wait")
     for entry, inner in (("int game_wait(uint64_t f, uint64_t timeout_ns) {", "wait(f, timeout_ns)"),
                          ("int game_skip_tail_wait(uint64_t f, uint64_t timeout_ns) {", "skip_tail_wait(f, timeout_ns)")):
-        timed = code_only(body(replay, entry))
-        if timed != entry + " return gpu_clock_timed(timeout_ns, [&] { return " + inner + "; }); }":
+        if squash(body(replay, entry)) != squash(entry + " return gpu_clock_timed(timeout_ns, [&] { return " + inner + "; }); }"):
             raise SystemExit(entry + " is no longer its wait through gpu_clock_timed alone")
 
 

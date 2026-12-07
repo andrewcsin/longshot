@@ -866,6 +866,10 @@ static int save_commit_refused(Save *s, int64_t start, const char *why) {
                            s->writers, 0x2EE202, (hos_now_ns() - start) / 1e6, why);
     return 0;
 }
+/* (longshot) The game's saves published since the start: the commits that wrote a progress.sav (the power menu's Save
+   waits for the next one: host-sys files::saves_published) */
+static uint32_t saves_published;
+uint32_t hos_fs_saves_published(void) { return __atomic_load_n(&saves_published, __ATOMIC_ACQUIRE); }
 static int save_publish(Save *s) {
     const int64_t start = hos_now_ns();
     DWORD root_at;
@@ -909,6 +913,11 @@ static int save_publish(Save *s) {
     if (fs_trace()) hos_log("fs: Commit: %u files, %u ops, %d failed paths, %d open writers, result %#x in %.3f ms",
                            p.files, p.count, failed, s->writers, ok ? 0 : 0x2EE202, ms);
     if (ok && p.count) hos_log("fs: save: published %u files in %.3f ms", p.files, ms);
+    for (SaveOp *o = p.first; ok && o; o = o->next)
+        if (strstr(o->path, "progress.sav")) {
+            __atomic_add_fetch(&saves_published, 1, __ATOMIC_RELEASE);
+            break;
+        }
     if (ok && !failed) save_clear(s);
     save_plan_free(&p);
     return ok;

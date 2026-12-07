@@ -190,6 +190,8 @@ unsafe extern "C" {
     pub fn hos_fs_save_root(out: *mut c_char, cap: usize) -> c_int;
     /// host/nn_fs.c: lets go of what `hos_fs_save_root` held.
     pub fn hos_fs_save_end();
+    /// host/nn_fs.c: how many of the game's saves (a commit with a progress.sav) were written since the start.
+    pub fn hos_fs_saves_published() -> u32;
     /// host/hos_mem.c: the class of guest memory `[addr, addr + size)` is wholly in (1 the image, 2 the system region,
     /// 3 the heap, 4 an address region), 0 when it is not wholly mapped.
     pub fn hos_mem_region(addr: u64, size: u64) -> c_int;

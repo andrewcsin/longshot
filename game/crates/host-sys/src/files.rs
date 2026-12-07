@@ -86,6 +86,20 @@ pub fn save_root() -> Option<String> {
     }
 }
 
+/// How many of the game's saves (a commit with a `progress.sav`) were written since the start.
+#[must_use]
+pub fn saves_published() -> u32 {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: reads one atomic of the host's.
+        unsafe { crate::ffi::hos_fs_saves_published() }
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::saves_published()
+    }
+}
+
 /// The part of a host path under the RomFS folder the game is served from (to read with [`crate::romfs`]),
 /// `None` when it is not in it.
 #[must_use]

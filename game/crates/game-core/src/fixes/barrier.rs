@@ -550,7 +550,9 @@ mod tests {
             let (b, p, w) = (b.clone(), p.clone(), w.clone());
             std::thread::spawn(move || b.wait(&*p, 0x8000_1000, &*w, &[0, 0], 0xff, 5_000_000_000))
         };
-        while b.waiters.0.load(Ordering::SeqCst) == 0 {
+        // (until it is inside its wait, after its look: armed alone, it may yet see the OR at that look and leave before
+        // the wake, which then rightly finds no waiter)
+        while p.waits.load(Ordering::SeqCst) == 0 {
             std::thread::yield_now();
         }
         w.0[0].fetch_or(1, Ordering::SeqCst);

@@ -992,8 +992,10 @@ mod local {
     use super::*;
     use std::os::unix::net::UnixListener;
 
+    // (in the temporary folder, not CARGO_TARGET_TMPDIR: a socket's path holds 108 bytes, and a target folder kept in the
+    // development folder, as the job queue's builds have, is longer than that)
     fn dir(name: &str) -> std::path::PathBuf {
-        let d = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("nb-{}-{name}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("nb-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d

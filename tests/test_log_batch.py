@@ -14,7 +14,8 @@ takes no line after its batch: a thread that logs while that batch is written wr
 Linux the shim's real ExitProcess writes the queue, then that line if its log call returned, and exits with its code
 (a child process, its stdout read here); HOS_LOG_BATCH_MS is read as the queue starts, not when its writer first
 waits (the environment may have changed by then), as a number clamped to 0-2000 before it narrows, and the writer's
-thread handle is closed. On Linux the same block over host/posix's SRW locks, condition variables and
+thread handle is closed; the writer is woken for the first line of a batch and when the queue is half full, not for
+each line (on Linux a wake is a futex call on the thread that logs). On Linux the same block over host/posix's SRW locks, condition variables and
 threads (win32_posix.c).
 
 The cut does not depend on the block's platform guard, so --source can name an older hos_thread.c (main's, for one) to see
@@ -40,7 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # (each case's HOS_LOG_BATCH_MS; the batch case on a 1 s wait: its 120 ms of lines and checks stay well inside it on a busy runner)
 CASES = {"batch": "1000", "default": None, "off": "0", "burst": "2000", "flush": "2000", "order": "0", "race": "0",
          "sync": "2000", "crash": "2000", "close": "2000", "env": "2000",
-         "parse": None}
+         "parse": None, "wakes": "2000"}
 if os.name != "nt":   # (the shim's ExitProcess, which ends with _exit; Windows' writes no queue)
     CASES["exit"] = "2000"
 LINES = "".join("[hos test] line %d\n" % i for i in range(10))

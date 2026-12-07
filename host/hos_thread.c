@@ -326,7 +326,7 @@ static DWORD WINAPI log_main(void *p) {
     for (;;) {
         AcquireSRWLockExclusive(&log_lock);
         while (!log_count) SleepConditionVariableSRW(&log_cv, &log_lock, INFINITE, 0);
-        /* (log_queue wakes it at each line: until the time is up or the queue half full) */
+        /* (log_queue wakes it at the first line and when the queue is half full: until the time is up or the queue half full) */
         const ULONGLONG until = GetTickCount64() + ms;
         for (ULONGLONG now; log_count < LOG_BATCH_FULL && (now = GetTickCount64()) < until;)
             SleepConditionVariableSRW(&log_cv, &log_lock, (DWORD)(until - now), 0);
@@ -438,9 +438,12 @@ static int log_queue(const char *line) {
     AcquireSRWLockExclusive(&log_lock);
     if (!log_closed && log_count < 2048) {
         log_q[(log_head + log_count) % 2048] = s;
-        log_count++;
+        /* (the writer woken only when it has a reason: its first line, which starts its wait, or the queue half full,
+           which ends it. Between them it waits out its time whatever comes in: a wake per line was a futex call per line
+           on Linux, on the render thread too) */
+        const int wake = ++log_count == 1 || log_count == LOG_BATCH_FULL;
         ReleaseSRWLockExclusive(&log_lock);
-        WakeConditionVariable(&log_cv);
+        if (wake) WakeConditionVariable(&log_cv);
         return 1;
     }
     const int closed = log_closed;

@@ -119,6 +119,12 @@ __attribute__((unused)) static BOOL spy_CloseHandle(HANDLE h) {
     if (h && h == writer_handle) __atomic_store_n(&writer_closed, 1, __ATOMIC_RELEASE);
     return CloseHandle(h);
 }
+/* (the wakes case: the writer woken for its first line and for a queue half full, not for each line) */
+static LONG wakes;
+__attribute__((unused)) static void spy_WakeConditionVariable(CONDITION_VARIABLE *cv) {
+    __atomic_add_fetch(&wakes, 1, __ATOMIC_ACQ_REL);
+    WakeConditionVariable(cv);
+}
 static void set_env(const char *name, const char *value) {   /* (NULL: unset) */
 #ifdef _WIN32
     _putenv_s(name, value ? value : "");
@@ -134,6 +140,7 @@ static void set_env(const char *name, const char *value) {   /* (NULL: unset) */
 #define AcquireSRWLockExclusive(l) gated_acquire((l), (l) == &log_write_lock)
 #define CreateThread spy_CreateThread
 #define CloseHandle spy_CloseHandle
+#define WakeConditionVariable spy_WakeConditionVariable
 #undef _strdup   /* (host/posix/windows.h's, strdup) */
 #define _strdup spy_strdup
 #define malloc spy_malloc
@@ -149,6 +156,7 @@ static void set_env(const char *name, const char *value) {   /* (NULL: unset) */
 #undef WriteFile
 #undef malloc
 #undef _strdup
+#undef WakeConditionVariable
 #undef CloseHandle
 #undef CreateThread
 #undef AcquireSRWLockExclusive
@@ -387,6 +395,13 @@ static int run(const char *name) {
                 return 1;
             }
         }
+    } else if (!strcmp(name, "wakes")) {   /* (HOS_LOG_BATCH_MS=2000: one wake for a batch's start, one for half full) */
+        for (int i = 0; i < 100; i++) CHECK(queue(i));
+        CHECK(__atomic_load_n(&wakes, __ATOMIC_ACQUIRE) == 1 && out_size() == 0);
+        for (int i = 100; i < 1100; i++) CHECK(queue(i));
+        CHECK(wait_for(expect_len, 4000) && same());   /* (the 1 024th line's wake ended the wait: the rest came in a batch after it) */
+        const LONG n = __atomic_load_n(&wakes, __ATOMIC_ACQUIRE);
+        CHECK(n == 2 || n == 3);   /* (and the first line after it, if the writer had taken the batch by then) */
     } else if (!strcmp(name, "sync")) {   /* (HOS_LOG_SYNC=1: the caller writes its line at once, and no writer starts) */
         char line[] = "[hos test] line 0\n";
         CHECK(!log_queue(line));

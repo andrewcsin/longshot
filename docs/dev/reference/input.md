@@ -16,7 +16,10 @@ right, and the PC layout puts A on the bottom. When the controller changes, the 
 bindings. A saved manual layout or face-button binding keeps its choices. A start changes none of them, but for the
 Keyboard layout's: Windows names a letter key by the letter the system's keyboard puts on it,
 so the default keys (W A S D and those about them, written by a US keyboard's places) move to the same places on the
-keyboard the row names (Auto: Windows' keyboard at this start, `hos_keyboard_layout`), a key the player chose staying. On
+keyboard the row names (Auto: the keyboard of the window in front at this start, `hos_keyboard_layout`), a key the
+player chose staying. The start writes `key_layout` and only the key lines that differ from that keyboard's defaults
+(each start lays the defaults out from `key_layout`), so a default changed later still reaches the player. The Insert
+menu's W A S D, Q and E are at the same places, and the renderer repeats the four moves held (`MkwUiOutput.moves`). On
 Linux the keys are read by their place (`host/posix/display_sdl.c`) and the row is hidden: the default keys stay at
 QWERTY's places whatever it names (`keys_by_place`), a choice made on Windows kept for that profile's next start there.
 

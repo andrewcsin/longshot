@@ -720,7 +720,9 @@ mod tests {
         let data = debug_tab::data();
         let at = |key: &str| data.rows.iter().position(|r| r.key == key).unwrap_or_else(|| panic!("{key} is a row"));
         let mut counts = vec![Some(0); data.items.len()];
-        let edit = |i: usize, amount: bool, have: i32, want: i32| debug_tab::inventory_actions(i, amount, have, want);
+        let edit = |i: usize, amount: bool, have: i32, want: i32| {
+            debug_tab::inventory_actions(i, amount, have, want, debug_tab::AMOUNT_MOST)
+        };
 
         // a count the game caps: 30 asked of a bag of 20, then 29 and, before that goes, 25
         let bombs = at("inv_bombs");

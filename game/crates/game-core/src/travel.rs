@@ -1397,16 +1397,13 @@ pub const INVENTORY_ITEMS: &[&str] = &[
 /// Live rupee counter (`PlayerStatus.CurrentRupee`, Debug -> Cheats -> More Upgrades, #2717).
 pub const RUPEE_ITEM: &str = "PlayerStatus.CurrentRupee";
 
-/// Owned wallet capacity (99 / 200 / 500), or `None` if either wallet pouch lookup fails
-/// (refuse rupee edits on lookup failure so a larger balance isn't overwritten with 99).
-pub fn rupee_cap(g: &mut GuestCtx<'_>) -> Option<i32> {
-    if pouch_count(g, "Item_Wallet_Large")? > 0 {
-        return Some(500);
-    }
-    if pouch_count(g, "Item_Wallet_Medium")? > 0 {
-        return Some(200);
-    }
-    Some(99)
+/// The wallet's size as the game sets it (`PlayerStatus.MaxRupee`, #3475), or `None` when it is not set (0 before the
+/// game gives a wallet) or cannot be read: the edit is refused rather than guessed.
+pub fn rupee_cap() -> Option<i32> {
+    GameData::current()?
+        .number(FlagKind::Int, crate::layout::player::FLAG_MAX_RUPEES)
+        .filter(|&w| w > 0)
+        .and_then(|w| i32::try_from(w).ok())
 }
 
 /// Other spellings the game might use for the same items: logged once with the counts, for checking
@@ -1718,7 +1715,7 @@ pub(crate) fn bottles_remove(g: &mut GuestCtx<'_>, n: i32) -> Option<i32> {
 /// known.
 pub fn item_count(g: &mut GuestCtx<'_>, name: &str) -> Option<i32> {
     if name == RUPEE_ITEM {
-        let _ = rupee_cap(g)?;
+        let _ = rupee_cap()?;
         return GameData::current()?
             .number(crate::flags::FlagKind::Int, crate::layout::player::FLAG_RUPEES)
             .and_then(|v| i32::try_from(v).ok())

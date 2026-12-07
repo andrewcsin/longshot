@@ -36,8 +36,10 @@ pub const INVENTORY_PREFIX: &str = "inv_";
 /// Every key of this module's rows but the inventory's.
 pub const KEYS: [&str; 7] = [MARK_POSITION, RETURN_TO_MARK, CLOCK_HOUR, SET_TIME, TELEPORT_TO, TELEPORT, SWITCH_AGE];
 
-/// The most of an item a count's row sets.
+/// The most of an item a count's row sets, but the rupees' ([`RUPEE_MOST`]).
 pub const AMOUNT_MOST: i32 = 999;
+/// The most rupees the Inventory's rupee row sets: the Giant's Wallet's 1000, this release's biggest wallet (#3475).
+pub const RUPEE_MOST: i32 = 1000;
 
 /// The action a button's press makes, given the choices beside it (`choice(key)`: a choice's index now), `None` for a
 /// key that is no button of this module's.
@@ -57,10 +59,11 @@ pub fn action_of(key: &str, mut choice: impl FnMut(&str) -> i64) -> Option<i32> 
     })
 }
 
-/// The actions that set item `item` (an index of [`game_core::travel::INVENTORY_ITEMS`]) from `have` to `want`: one unlock or
-/// relock for an item Link has or not, else steps of at most 63 (the game side's `op - 64`). Empty when nothing changes.
+/// The actions that set item `item` (an index of [`game_core::travel::INVENTORY_ITEMS`]) from `have` to `want`, at most
+/// `most` (a row's, [`AMOUNT_MOST`] or [`RUPEE_MOST`]): one unlock or relock for an item Link has or not, else steps of
+/// at most 63 (the game side's `op - 64`). Empty when nothing changes.
 #[must_use]
-pub fn inventory_actions(item: usize, amount: bool, have: i32, want: i32) -> Vec<i32> {
+pub fn inventory_actions(item: usize, amount: bool, have: i32, want: i32, most: i32) -> Vec<i32> {
     let Ok(base) = i32::try_from(item).map(|i| INVENTORY_ACTION + i * 256) else { return Vec::new() };
     if !amount {
         return if (have > 0) == (want > 0) {
@@ -70,7 +73,7 @@ pub fn inventory_actions(item: usize, amount: bool, have: i32, want: i32) -> Vec
         };
     }
     let mut out = Vec::new();
-    let mut delta = want.clamp(0, AMOUNT_MOST) - have.max(0);
+    let mut delta = want.clamp(0, most) - have.max(0);
     while delta != 0 {
         let d = delta.clamp(-63, 63);
         out.push(base + 64 + d);
@@ -132,30 +135,41 @@ impl InventoryRow {
         })
     }
 
+    /// The most this row sets: the rupee row's the wallet's ([`RUPEE_MOST`], #3475), another count's [`AMOUNT_MOST`] (a
+    /// count's row is one item).
+    fn most(&self, data: &DebugData) -> i32 {
+        if self.items.iter().any(|&i| data.items.get(i).is_some_and(|it| it.pouch == game_core::travel::RUPEE_ITEM)) {
+            RUPEE_MOST
+        } else {
+            AMOUNT_MOST
+        }
+    }
+
     /// The game's edits that make the row's value `want`, in the order they are made. A tiered row takes away every tier
     /// above the one wanted (every tier for none) and gives the wanted one when Link has it not; the tiers below stay as
     /// they are.
     #[must_use]
     pub fn actions(&self, data: &DebugData, counts: &[Option<i32>], want: i64) -> Vec<i32> {
         let held = |i: usize| counts.get(i).copied().flatten();
-        let want = i32::try_from(want.clamp(0, i64::from(AMOUNT_MOST))).unwrap_or(0);
+        let most = self.most(data);
+        let want = i32::try_from(want.clamp(0, i64::from(most))).unwrap_or(0);
         match self.items.as_slice() {
             &[one] => {
                 let amount = data.items.get(one).is_some_and(|it| it.amount);
-                held(one).map_or_else(Vec::new, |have| inventory_actions(one, amount, have, want))
+                held(one).map_or_else(Vec::new, |have| inventory_actions(one, amount, have, want, most))
             }
             tiers => {
                 let want = usize::try_from(want).unwrap_or(0).min(tiers.len());
                 let mut out = Vec::new();
                 for &i in tiers.iter().skip(want).rev() {
                     if held(i).unwrap_or(0) > 0 {
-                        out.extend(inventory_actions(i, false, 1, 0));
+                        out.extend(inventory_actions(i, false, 1, 0, most));
                     }
                 }
                 if let Some(&i) = want.checked_sub(1).and_then(|w| tiers.get(w))
                     && held(i) == Some(0)
                 {
-                    out.extend(inventory_actions(i, false, 0, 1));
+                    out.extend(inventory_actions(i, false, 0, 1, most));
                 }
                 out
             }
@@ -280,7 +294,7 @@ mod tests {
                 SettingKind::Toggle => assert!(r.items.len() == 1 && !d.items[r.items[0]].amount, "{}", r.key),
                 SettingKind::Slider { lo, hi, step } => {
                     assert!(r.items.len() == 1 && d.items[r.items[0]].amount, "{}", r.key);
-                    assert!(lo == 0 && step == 1 && hi <= i64::from(AMOUNT_MOST), "{}", r.key);
+                    assert!(lo == 0 && step == 1 && hi <= i64::from(r.most(&d)), "{}", r.key);
                 }
                 SettingKind::Choice { .. } => {
                     assert!(r.items.len() > 1, "{}", r.key);
@@ -310,12 +324,12 @@ mod tests {
 
     #[test]
     fn an_amount_is_set_in_the_games_steps() {
-        assert_eq!(inventory_actions(2, true, 5, 5), Vec::<i32>::new());
-        assert_eq!(inventory_actions(2, true, 0, 100), vec![3000 + 512 + 64 + 63, 3000 + 512 + 64 + 37]);
-        assert_eq!(inventory_actions(2, true, 10, 4), vec![3000 + 512 + 64 - 6]);
-        assert_eq!(inventory_actions(0, false, 0, 1), vec![3000 + 200], "an unlock");
-        assert_eq!(inventory_actions(0, false, 1, 3), Vec::<i32>::new(), "had it, has it");
-        assert_eq!(inventory_actions(0, false, 1, 0), vec![3000 + 200], "a relock");
+        assert_eq!(inventory_actions(2, true, 5, 5, AMOUNT_MOST), Vec::<i32>::new());
+        assert_eq!(inventory_actions(2, true, 0, 100, AMOUNT_MOST), vec![3000 + 512 + 64 + 63, 3000 + 512 + 64 + 37]);
+        assert_eq!(inventory_actions(2, true, 10, 4, AMOUNT_MOST), vec![3000 + 512 + 64 - 6]);
+        assert_eq!(inventory_actions(0, false, 0, 1, AMOUNT_MOST), vec![3000 + 200], "an unlock");
+        assert_eq!(inventory_actions(0, false, 1, 3, AMOUNT_MOST), Vec::<i32>::new(), "had it, has it");
+        assert_eq!(inventory_actions(0, false, 1, 0, AMOUNT_MOST), vec![3000 + 200], "a relock");
     }
 
     #[test]

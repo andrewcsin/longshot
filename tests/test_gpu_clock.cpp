@@ -731,6 +731,19 @@ int main() {
                    "worker: a level that is not the state held (someone else's) ends the adapting at the change, nothing asked");
         }
     }
+    {   // (a level someone else set while the peak is held: at the standard's try the adapting ends, nothing more asked)
+        for (const char* other : {"manual", "auto", "profile_standard", "high"}) {
+            FakeIo io;
+            Worker<FakeIo> wk(io, STANDARD);
+            bool on = true;
+            while (on && io.t < 40 * s) {
+                if (io.asked.size() == 1 && io.t >= 10 * s) io.lvl = other;   // (set during the peak's 30 s)
+                on = tick(wk, 0.12);
+            }
+            expect(!on && io.asked.size() == 1 && io.asked[0].second == PEAK && io.theirs_n == 1 && io.t == 34'500'000'000,
+                   "worker: a level someone set while the peak is held ends the adapting at the standard's try, nothing asked");
+        }
+    }
     {   // (a change refused: the adapting ends, the one request made, nothing logged as changed)
         FakeIo io;
         io.refuse = true;

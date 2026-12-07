@@ -258,6 +258,7 @@ def check_source():
     # (the thread's clock and the waits' total in ns, 64 bits, with their types: a total narrowed goes back past 2^31 ns)
     need("DrmIo", io, ["std::array<char, kLevelPath> path;", "static int64_t now() { return gpu_clock_now(); }",
                        "static int64_t waited() { return gpu_clock_waits.total.load(std::memory_order_relaxed); }",
+                       "bool set(unsigned state) {",   # (the state asked, whole: a bool would ask 1, the standard, for the peak)
                        "return read_line(path.data(), out, n);",
                        "q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;",
                        "if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0) return true; err = errno; return false;"])

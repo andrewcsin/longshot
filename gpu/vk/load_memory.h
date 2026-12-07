@@ -64,6 +64,14 @@ struct Phase {
 /// passes 5-10 s apart while the new area's textures came in over the old one's: 857 + 588 textures evicted for the budget and
 /// a 2.1 s frame in a 780M's first 20 s in the Market. The 3 is a guess, to be measured: ordering ~2,000 textures costs ~0.3 ms
 inline constexpr uint64_t kArrivalPassEvery = 3;
+/// A load's hand in the renderer's memory (the passes above, the staging arenas and texture blocks kept, the compaction's start
+/// held, the release below) ends once it has lasted kActMaxMs: a loading flag stuck on would keep it for good (found by the cold
+/// review, 2026-12-07). Its lines go on: acting is what the passes see (load_seen), the lines keep the phase as it is
+inline constexpr int64_t kActMaxMs = 60000;
+inline Phase acting(Phase p, int64_t now_ms) {
+    if (p.loading && now_ms - p.start_ms >= kActMaxMs) p.loading = p.window = false;
+    return p;
+}
 inline bool load_pass_due(const Phase& p, uint64_t present) {
     return p.loading || (p.window && present % kArrivalPassEvery == 0);
 }

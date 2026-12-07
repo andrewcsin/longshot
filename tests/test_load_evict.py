@@ -43,7 +43,9 @@ def main():
     # (the load's phase as load_frame saw it this present, on this thread)
     need("vk_texture.cpp", tex, ["load_memory::Phase load_seen;"])
     load = block(tex, "void load_frame(int64_t now_ms) {")
-    need("vk_texture.cpp: load_frame()", load, ["    load_active.store(phase.active(), std::memory_order_relaxed);\n    load_seen = phase;\n"])
+    # (a load past load_memory::kActMaxMs, a loading flag stuck on, has no hand in the memory: load_memory_test.cpp drives acting)
+    need("vk_texture.cpp: load_frame()", load, ["    load_active.store(phase.active(), std::memory_order_relaxed);\n"
+                                                "    load_seen = load_memory::acting(phase, now_ms);"])
     if frame.index("load_frame(") > frame.index("const bool load_pass ="):
         raise SystemExit("FAIL: texture_frame() decides a load's pass before load_frame() has looked at the flag this present")
     # (the cadence: a pass at the 10th presents, or for a load; the sweep between passes otherwise)
@@ -61,7 +63,19 @@ def main():
         "active_floor, !load_window);",
         # (SIEVE's decay at the 10th presents only)
         "if (!sweep && !evict.empty() && !load_pass) {",
+        # (a load's pass between the 10th presents keeps the last full pass's budget, the hold's targets none of its own, and
+        # leaves a pipeline refused to that pass: cut again from the driver's lagging count at every present, the cache slid)
+        "if (!load_pass) full_budget = budget, full_rule_budget = rule_budget;",
+        "else budget = std::min(size_budget, full_budget), rule_budget = std::min(size_budget, full_rule_budget), evict_to = hold_to = 0;",
+        "if (refusals != refusals_seen && known && !kept_only && !load_pass) {",
+        "if (!load_pass) refusals_seen = refusals;",
     ])
+    kept_at = frame.index("if (!load_pass) full_budget = budget, full_rule_budget = rule_budget;")
+    saw_at = frame.index("release.saw(load_seen, budget);")
+    cuts = [i for i in range(saw_at) if frame.startswith(("budget = std::min(budget,", "rule_budget = std::min(rule_budget,",
+                                                          "budget = evict_to = "), i)]
+    if not kept_at < saw_at or not cuts or max(cuts) > kept_at:
+        raise SystemExit("FAIL: texture_frame(): a rule cuts the budget after a load's pass took the last full pass's")
     if frame.count("!load_window") != 3:
         raise SystemExit("FAIL: texture_frame(): the 90% rule and the hold's two lines are not all undamped in a load's window")
     if frame.count("arbiter.look(") != 1:

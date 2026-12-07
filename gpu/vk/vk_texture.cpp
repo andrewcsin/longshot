@@ -8002,7 +8002,7 @@ void load_frame(int64_t now_ms) {   // (the steady clock's milliseconds)
     last_ms = now_ms;
     const load_memory::Edge e = phase.step(get(nullptr, nullptr, 0) > 0, now_ms);
     load_active.store(phase.active(), std::memory_order_relaxed);
-    load_seen = phase;
+    load_seen = load_memory::acting(phase, now_ms);   // (a load past kActMaxMs: its lines go on, its hand in the memory ends)
     char from[64] = "", to[64] = "", line[1024];
     if (e == load_memory::Edge::start || e == load_memory::Edge::end) get(from, to, sizeof from);
     if (e == load_memory::Edge::start)   // (a reload of the map it is in: nothing is left behind, 03's step 5)
@@ -8269,14 +8269,15 @@ void texture_frame(uint64_t completed) {
             // the load's textures need), and (the map-change proposal 03's step 6) one in the memory the RAM hold is short of. VRAM's
             // pressure stopped arenas in system RAM from being kept too, which is exactly an arrival on a full card)
             static const int64_t burst_s = getenv("RX_VK_STAGING_BURST_S") ? atoll(getenv("RX_VK_STAGING_BURST_S")) : 2;
-            const bool short_here = (it->vram && pool_pressure) || held_here;
+            // (RX_VK_LOAD_KEEP=0, below: VRAM's pressure stops every arena's burst keep, as before)
+            static const bool load_keep = env_on_or("RX_VK_LOAD_KEEP", 1);
+            const bool short_here = load_keep ? (it->vram && pool_pressure) || held_here : pool_pressure != 0;
             const bool recent = burst_s && !short_here && now_t - it->used_at < std::chrono::seconds(burst_s);
             // (longshot, the map-change proposal 03's step 6) and through a map load and its arrival's 10 s (load_seen), up to
             // 256 MB of them stay however long idle, ones up to 64 MB each among them, unless their memory is short. A load stages
             // hundreds of MB to over a GB, and each arena went once idle and was made again a frame later: an RX 6600 made 665 in
             // 5,963 ms of the replay thread over a session, a Radeon 780M took 8-35 ms to make a 16 MB one. Once the window is over
-            // they go by the rules above. RX_VK_LOAD_KEEP=0: as before
-            static const bool load_keep = env_on_or("RX_VK_LOAD_KEEP", 1);
+            // they go by the rules above. RX_VK_LOAD_KEEP=0: as before (and the burst's keep above too)
             const bool loading = load_keep && load_seen.active() && !short_here;
             const uint64_t allowed = recent || loading ? std::max<uint64_t>(keep, 256ull << 20) : keep;
             const uint64_t largest = loading ? kArena * 4 : kArena;
@@ -8620,7 +8621,7 @@ void texture_frame(uint64_t completed) {
     // whatever the count said
     static int64_t refusals_seen = 0;
     const int64_t refusals = st_driver_out_of_memory.load(std::memory_order_relaxed);
-    if (refusals != refusals_seen && known && !kept_only) {
+    if (refusals != refusals_seen && known && !kept_only && !load_pass) {
         const uint64_t over = vram_compact::short_excess(used, count_line);
         budget = std::min(budget, total_bytes > over ? total_bytes - over : 0);
         rule_budget = std::min(rule_budget, total_bytes > over ? total_bytes - over : 0);
@@ -8631,7 +8632,7 @@ void texture_frame(uint64_t completed) {
                  (unsigned long long)(over >> 20));
         if (told == 1) memory_figures_line("a pipeline refused for want of memory");   // (the first: 03 step 1e)
     }
-    refusals_seen = refusals;
+    if (!load_pass) refusals_seen = refusals;
     // (longshot) and Windows' commit limit (RAM plus the page file): every VRAM block is charged to the process's commit, as the
     // guest's memory is. A run on an RTX 4060 Ti held private commit at the VRAM blocks plus ~21 GB the whole way (19.3 GB at the
     // start, 35.4 GB in Hyrule Field with 13.3 GB of blocks); a 16 GB PC with a fixed 32 GB page file reached its 47.9 GB limit at
@@ -8685,6 +8686,13 @@ void texture_frame(uint64_t completed) {
     // arrival room (load_memory.h Release): in the loading screen's light frames, not the arrival's slow ones. Not the GPU's own
     // (their write-back would want host memory just as RAM runs short) nor the finalized ones the game let go of (the arrival may
     // copy from them rather than decode), and at most half the reaper's cap a present. RX_VK_LOAD_EVICT=0: none
+    // (a load's passes between the 10th presents keep the budget the last 10th present's pass cut, and the compaction's hold is
+    // not theirs: each rule above takes its excess off total_bytes, which drops as soon as a texture goes, while the driver's count
+    // drops only once the dead list, the reaper and the blocks' free space catch up. Cut again from that count at every present,
+    // the same excess came off a present at a time, a slide of the cache by 7/8 a present. Found by the cold review, 2026-12-07)
+    static uint64_t full_budget = UINT64_MAX, full_rule_budget = UINT64_MAX;
+    if (!load_pass) full_budget = budget, full_rule_budget = rule_budget;
+    else budget = std::min(size_budget, full_budget), rule_budget = std::min(size_budget, full_rule_budget), evict_to = hold_to = 0;
     release.saw(load_seen, budget);
     const uint64_t load_to = load_evict ? release.target(load_seen, budget) : 0;
     if (load_to) release_to_seen = load_to, release_room_seen = load_memory::arrival_room(budget, release.learned);

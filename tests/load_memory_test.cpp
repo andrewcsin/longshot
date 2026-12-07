@@ -242,6 +242,14 @@ int main() {
     load_memory::Phase p;
     CHECK(p.step(false, 0) == load_memory::Edge::none);
     CHECK(p.step(true, 10) == load_memory::Edge::start && p.n == 1 && !p.cut);
+    {   // (a loading flag stuck on: the load's hand in the memory ends at kActMaxMs, its phase and lines go on)
+        load_memory::Phase q = p;
+        CHECK(load_memory::acting(q, 10 + load_memory::kActMaxMs - 1).loading);
+        const load_memory::Phase late = load_memory::acting(q, 10 + load_memory::kActMaxMs);
+        CHECK(!late.loading && !late.active() && late.n == 1 && q.loading);
+        q.loading = false, q.window = true, q.end_ms = 10 + 2 * load_memory::kActMaxMs;   // (once it falls: its arrival's)
+        CHECK(load_memory::acting(q, q.end_ms + 1).window);
+    }
     CHECK(p.step(false, 20) == load_memory::Edge::end && p.window);
     CHECK(p.step(false, 20 + load_memory::kSettleMs - 1) == load_memory::Edge::none);
     CHECK(p.step(false, 20 + load_memory::kSettleMs) == load_memory::Edge::settled && !p.active());

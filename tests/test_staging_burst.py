@@ -45,7 +45,8 @@ def main():
     frame = block(tex, "void texture_frame(")
     loop = block(frame, "for (auto it = arenas.begin(); it != arenas.end();) {")
     for needle in ("const bool idle = it->value <= completed && it->value != rec_value;", "destroy_buffer(it->buffer, it->allocation);",
-                   "kept += it->size;", "const bool short_here = (it->vram && pool_pressure) || (it->ram && ram_pressed);",
+                   "kept += it->size;",
+                   "const bool short_here = load_keep ? (it->vram && pool_pressure) || held_here : pool_pressure != 0;",
                    "const bool recent = burst_s && !short_here && ", "const bool loading = load_keep && load_seen.active() && !short_here;",
                    "(stale && !loading && kept + it->size > kArena * 2)",
                    "(held_short && warm + it->size > kArena * 2)", "if (idle && held_short) warm += it->size;"):
@@ -87,7 +88,7 @@ def main():
                 subprocess.run([str(exe), case], check=True, timeout=15, env={**env, "FAST": fast})
         for case in ("consecutive", "cap", "big"):   # (the switch back)
             subprocess.run([str(exe), case], check=True, timeout=15, env={**env, "RX_VK_STAGING_BURST_S": "0"})
-        for case in ("load", "loadbig"):   # (and the load's keep: RX_VK_LOAD_KEEP=0)
+        for case in ("load", "loadbig", "system"):   # (and the load's keep: RX_VK_LOAD_KEEP=0, each arena's own memory too)
             subprocess.run([str(exe), case], check=True, timeout=15, env={**env, "RX_VK_LOAD_KEEP": "0"})
     print("staging arenas kept through a load's burst, by their own memory's pressure, and through a map load: ok")
 

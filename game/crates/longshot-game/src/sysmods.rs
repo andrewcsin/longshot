@@ -270,14 +270,23 @@ pub unsafe extern "C" fn hos_gameplay_hud_screen(c: *mut Ctx, update: GameGuestU
 ///
 /// # Safety
 ///
-/// `c` the context the lifted code passed, `add` the game's function it wraps: called with `c` once.
+/// `c` the context the lifted code passed, on the guest thread that runs the adder, `add` the game's function it
+/// wraps: called with `c` once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hos_sound_stop_queue_add(c: *mut Ctx, add: GameGuestUpdate) {
     let Some(add) = add else { return };
     // SAFETY: the caller's contract: c is null or this call's context.
-    let module = unsafe { c.as_ref() }.map_or(0, |c| c.x[0]);
-    // SAFETY: the caller's contract: the wrapped adder, on its own context.
-    game_core::fixes::sound_queue::add_locked(module, c, || unsafe { add(c) });
+    let (module, lr) = unsafe { c.as_ref() }.map_or((0, 0), |c| (c.x[0], c.x[30]));
+    game_core::fixes::sound_queue::add_locked(
+        module,
+        // SAFETY: the lifted wrapper calls this on the guest thread running the adder, and `mutex` is its own x0 (the
+        // queue module, the music manager's +0x2f8) + 0x30: the nn::os mutex the game initialised and its update locks.
+        |mutex| unsafe { host_sys::sync::guest_mutex_lock(mutex, lr) },
+        // SAFETY: as for the lock, which this thread took just before and still holds.
+        |mutex| unsafe { host_sys::sync::guest_mutex_unlock(mutex, lr) },
+        // SAFETY: the caller's contract: the wrapped adder, on its own context.
+        || unsafe { add(c) },
+    );
 }
 
 #[cfg(test)]

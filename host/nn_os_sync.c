@@ -1103,27 +1103,40 @@ HLE(_ZN2nn2os11UnlockMutexEPNS0_9MutexTypeE) {
     mutex_unlock(m);
 }
 /* (longshot) A guest nn::os mutex locked and unlocked from host code, as the game's own LockMutex and UnlockMutex do it
-   (recursive for the calling guest thread, the same virtual-core checkpoint first): for a core fix that runs game code
-   under a lock the game forgot (game_core::fixes::sound_queue). c, the guest context there, or NULL. 1 when another
-   thread held the mutex as it was asked for (the lock waited for it), 0 when it was free or this thread's own (a free
-   mutex reserved for a woken waiter counts as free). HOS_MUTEX_WATCH sees these as it sees the game's own. */
-int hos_guest_mutex_lock(uint64_t guest, Ctx *c) {
+   (recursive for the calling guest thread, the same virtual-core checkpoint, reservation and wait): for a core fix that
+   runs game code under a lock the game forgot (game_core::fixes::sound_queue). The caller is a guest thread and guest is
+   a mutex the game initialised (InitializeMutex); lr, the guest return address there, only names the place in the
+   HOS_MUTEX_WATCH lines. 1 when the lock's first attempt found the mutex owned by another thread (the lock waited for
+   it), 0 when it was free, reserved for a woken waiter with no owner, or this thread's own. HOS_MUTEX_WATCH logs these
+   once the mutex is held, as the game's own "locked" and "unlock". */
+static void host_watch(const char *what, uint64_t guest, uint64_t lr, Obj *m) {
+    Ctx at;
+    memset(&at, 0, sizeof at);
+    at.x[30] = lr;
+    watch_log(what, guest, 0, &at, m);
+}
+int hos_guest_mutex_lock(uint64_t guest, uint64_t lr) {
     Obj *m = obj_mutex(guest, K_MUTEX);
     HosThread *self = hos_self();
-    if (watched(guest)) watch_log("lock (host)", guest, 0, c, m);
-    int held = 0;
+    HosThread *seen = NULL;
     if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) == self) m->count++;
-    else if (mutex_take(m, self)) m->count = 1;
     else {
-        held = __atomic_load_n(&m->owner, __ATOMIC_RELAXED) != NULL;
-        mutex_lock(m, guest, c);
+        /* (mutex_take's first attempt, keeping the owner its compare-and-exchange found) */
+        int took = 0;
+        if (__atomic_load_n(&m->reserved, __ATOMIC_SEQ_CST) == 0) {
+            HosThread *none = NULL;
+            took = __atomic_compare_exchange_n(&m->owner, &none, self, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+            if (!took) seen = none;
+        }
+        if (took) m->count = 1;
+        else mutex_lock(m, guest, NULL);
     }
-    if (watched(guest)) watch_log("locked (host)", guest, 0, c, m);
-    return held;
+    if (watched(guest)) host_watch("locked (host)", guest, lr, m);
+    return seen != NULL;
 }
-void hos_guest_mutex_unlock(uint64_t guest) {
+void hos_guest_mutex_unlock(uint64_t guest, uint64_t lr) {
     Obj *m = obj_mutex(guest, K_MUTEX);
-    if (watched(guest)) watch_log("unlock (host)", guest, 0, NULL, m);
+    if (watched(guest)) host_watch("unlock (host)", guest, lr, m);
     mutex_unlock(m);
 }
 HLE(_ZN2nn2os12TryLockMutexEPNS0_9MutexTypeE) {

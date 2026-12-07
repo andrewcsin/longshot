@@ -45,8 +45,8 @@ def main():
     need(guard in copy and copy.index(guard) < copy.index("bc_scratch_layout("),
          "a BC3 copy region that is not whole blocks and does not reach the level's edge is copied in")
     need("bc_have = false" in block(tex, "void bc_scratch_idle("), "the scratch given back is still taken for made")
-    need("dead.push_back" in block(tex, "void bc_scratch_idle("), "the scratch is freed with no wait for the GPU")
-    need("total_bytes -= std::min(total_bytes, tex.bytes + tex.pad)" in tex, "a texture leaves the budget by its texels only")
+    need("dead_push(" in block(tex, "void bc_scratch_idle("), "the scratch is freed with no wait for the GPU")
+    need("total_bytes_less(tex.bytes + tex.pad)" in tex, "a texture leaves the budget by its texels only")
     need("x.pad = " in tex and "total_bytes += x.bytes + x.pad" in tex, "a texture enters the budget by its texels only")
 
     mem = (ROOT / "gpu/vk/vk_memory.cpp").read_text(encoding="utf-8")

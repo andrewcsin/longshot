@@ -43,6 +43,7 @@ FIXTURE = r"""
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <optional>
 #include <tuple>
@@ -251,6 +252,7 @@ static int tex_btree_fast_refresh_mode() { return 0; }   // (vk_texture.cpp, RX_
 static int tex_btree_fast_last_begin_mode = -1;
 static void sync_gpu_wrote_mode(int) {}
 static void sync_gpu_owned_mode(int) {}
+static std::mutex gpu_owned_mu;
 static void memory_table_begin() {}
 static void memory_rb_recording_begun() {}
 static bool memory_rb_refresh(VkCommandBuffer) { return false; }

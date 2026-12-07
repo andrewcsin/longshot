@@ -34,9 +34,9 @@ class ImageReaperTests(unittest.TestCase):
 
     def test_the_renderer_hands_its_dead_images_to_the_reaper(self):
         frame = block(self.tex, "void texture_frame(uint64_t completed)")
-        loop = frame[frame.index("for (auto it = dead.begin(); it != dead.end();) {"):]
-        loop = loop[:loop.index("pool_trim();")]
-        self.assertIn("if (compact.in_pass) break;", loop)   # (as before: nothing handed over while a pass is open)
+        self.assertIn("dead_reap(completed);", frame[:frame.index("pool_trim();")])
+        loop = block(self.tex, "void dead_reap(uint64_t completed)")   # (the dead list's loop: M1 3d moved it out of texture_frame)
+        self.assertIn("if (compact.in_pass || dead.empty()) return;", loop)   # (as before: nothing handed over while a pass is open)
         self.assertIn("destroy_image_later(it->image, it->allocation, std::move(it->views), it->buffer, it->buffer_alloc, "
                       "std::move(it->memory));", loop)
         for inline in ("vkDestroyImageView", "destroy_image(", "destroy_buffer(", "vkFreeMemory"):

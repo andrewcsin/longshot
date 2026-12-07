@@ -21,6 +21,8 @@ VK = ROOT / "gpu" / "vk"
 
 STUBS = r'''
 #include <cstdarg>
+#include <atomic>
+#include <mutex>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>

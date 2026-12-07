@@ -43,8 +43,9 @@ constexpr unsigned kStampShift = 16;
 constexpr uint64_t kStampBlock = 1ull << kStampShift, kStampMask = kStampBlock - 1;
 struct Pool { uint64_t lo = 0, hi = 0; };
 std::set<uint64_t> made;   // (block keys)
-void stamp_block_make(Pool& p, uint64_t guest, bool ahead) {
-    CHECK(ahead);   // (made ahead: it lets no block go at the budget)
+enum class StampMake { own, ahead, back };   // (vk_memory.cpp's)
+void stamp_block_make(Pool& p, uint64_t guest, StampMake kind) {
+    CHECK(kind == StampMake::ahead);   // (made ahead: it lets no block go at the budget)
     CHECK(guest >= p.lo && guest + kStampBlock <= p.hi);   // (never a block reaching outside the pool)
     CHECK((guest & kStampMask) == 0);
     made.insert(guest >> kStampShift);

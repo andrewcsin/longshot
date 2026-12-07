@@ -203,12 +203,8 @@ def check_source(memory, replay, switches):
     order("vk_memory.cpp: capture_make() reads the timeline before it copies the pages", make, read, "c->pages.assign(pages, pages + n);")
     build = block(memory, "bool late_fix_build(Capture& c) {", where="vk_memory.cpp")
     now = "const uint64_t reached = late_by_part_on() ? vk_parts_reached() : 0;"
-    rule = "if (!merged[i] && late_landed_by_part(pg, Dp, reached)) {"
+    rule = "if (!merged[i] && late_landed_by_part(pg, Dp, reached)) continue;"
     need("vk_memory.cpp: late_fix_build()", build, [now, rule])
-    # (the skip: on to the next page, its block made again first if it was let go (RX_VK_LATE_STAMPS_RECLAIM), nothing else)
-    skip = re.sub(r"\s+", "", re.sub(r"//[^\n]*", "", block(build, rule, where="late_fix_build()")))
-    if skip != re.sub(r"\s+", "", rule + "if (remake) stamp_block_make(*p, a); continue; }"):
-        raise SystemExit("FAIL: vk_memory.cpp: late_fix_build()'s skip of a page whose part is done does more than go on: %s" % skip)
     order("vk_memory.cpp: late_fix_build() reads the timeline before it copies the late pages again", build, now, "guarded_copy(")
     order("vk_memory.cpp: late_fix_build() lets a write in place have its say first", build, "if (wb_direct.get(pg) > Dp) { fail(6); continue; }", rule)
     order("vk_memory.cpp: late_fix_build() asks the rule before a fix is made", build, rule, "const bool whole = wb_whole_pages.get(pg) > Dp")

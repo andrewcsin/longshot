@@ -233,11 +233,14 @@ asked elsewhere, it waits (up to 30 s, then `{ done: false }`). One travel at a 
 (this mod's, another's, the Debug tab's) replaces one not taken yet, which settles \
 `{ done: false }`, and the game \
 takes one every 8 s. For a randomizer's spawn, a warp song's new place, a test's start. Link arrives at the map's \
-first entrance, not at a position: `player.setPosition` moves him after `mapLoaded`."""
-params = [{ name = "map", type = "string", doc = "The map, by its name as `destinations()` gives it (either age's: the one for Link's age is used)." }]
+first entrance, or at the start position `options.entrance` names (one of the map's own, as a door's or a warp's event names it), as the game's own map changes do. The game refuses a start position the map lacks: nothing changes, and the travel settles `{ done: true, why }` (the event manager did not take it). An entrance with the other age's map is refused (`{ done: false, why }`: an entrance is its own map's). `options.event` is refused for now (`{ done: false, why }`): no mod-chosen arrival event has been seen to start, and one that does not start leaves the screen black."""
+params = [
+  { name = "map", type = "string", doc = "The map, by its name as `destinations()` gives it (either age's: the one for Link's age is used)." },
+  { name = "options", type = "TravelOptions", optional = true, doc = "Where Link arrives in it (`event` is refused for now)." },
+]
 returns = { type = "value", async = true, doc = """`{ done, map, why }`: `done` true when the game was asked (`map` the map it loads, for Link's age), false with `why` when it was not (Link's age has no map there, an event playing, another travel in its place).""" }
-ts = "travel(map: string): Promise<{ done: boolean; map: string | null; why: string | null }>"
-throws = ["UnknownNameError"]
+ts = "travel(map: string, options?: TravelOptions): Promise<{ done: boolean; map: string | null; why: string | null }>"
+throws = ["UnknownNameError", "ArgumentError"]
 unknown_name = { list = "maps", param = "map" }
 
 # The world's state by name (api::services::world over the game's own flags: docs/dev/reference/world.md, "The

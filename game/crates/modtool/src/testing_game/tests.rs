@@ -142,6 +142,44 @@ changed.on("try", () => log.info(`reset: ${player.resetAirPeak()}`));
 
 /// `game.time` is the game's seconds, each frame's dt added: not the wall clock.
 #[test]
+fn a_travels_arrival_event_is_refused_before_it_is_asked() {
+    // (one that never starts leaves the screen black and the game taking no map change: refused until it works)
+    let s = Scratch::new("travel-event");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/m", "name": "M", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "state.write"], "multiplayer": "host" }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import world from "longshot/world";
+import { update } from "longshot/game";
+import log from "longshot/log";
+let n = 0;
+update.on(() => {
+  n += 1;
+  if (n === 1) {
+    world.travel("KokiriForest_Child", { entrance: "WarpFromDekuTree_2", event: "Dm_Kokiri_0170" })
+      .then((v) => log.info(`event ${v.done} ${v.map} ${v.why.includes("not supported")}`));
+  }
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "travel": async (game, assert) => {
+    await game.frames(3);
+    assert.deepEqual(game.logs.map((l) => l.text), ["event false null true"]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "travel").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn the_fake_games_time_is_its_frames_dt() {
     let s = a_mod(
         "time",

@@ -8,7 +8,7 @@
 
 use game_sites::MainThread;
 
-use crate::bindings::{GameMode, Permission, RayKind, RayOptions, Vec3, WorldApi, resolve};
+use crate::bindings::{GameMode, Permission, RayKind, RayOptions, TravelOptions, Vec3, WorldApi, resolve};
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
 use crate::journal::{FlagKind, Write};
@@ -592,18 +592,61 @@ impl WorldApi for Services {
         Json::from_value(&serde_json::Value::Array(list))
     }
 
-    fn travel(&self, cx: &mut CallCx<'_>, map: &str, promise: Promise) -> ApiResult<()> {
+    fn travel(&self, cx: &mut CallCx<'_>, map: &str, options: &TravelOptions, promise: Promise) -> ApiResult<()> {
+        // (a name the request's strings hold: up to 127 bytes, printable ASCII, as the game's own names are)
+        let name = |what: &str, v: &Option<String>| -> ApiResult<Option<String>> {
+            let Some(v) = v else { return Ok(None) };
+            let max = game_core::travel::ENTRANCE_NAME_MAX;
+            if v.is_empty() || v.len() > max || !v.bytes().all(|b| b.is_ascii_graphic()) {
+                let shown: String = v.chars().take(80).collect();
+                return Err(ApiError::argument(format!(
+                    "a travel's {what} is a name of 1 to {max} letters, digits or marks, given {shown:?}"
+                )));
+            }
+            Ok(Some(v.clone()))
+        };
+        let entrance = name("entrance", &options.entrance)?;
+        let event = name("event", &options.event)?;
+        // An arrival event asked for by a mod has never started (not even one the game's own map change to that entrance
+        // uses, Dm_Kokiri_0170 at WarpFromDekuTree_2), and one that does not start leaves the screen black with the
+        // game taking no map change after it (a playtest and game-tests, 2026-12-07). Refused until it works.
+        if let Some(e) = &event {
+            let why = format!(
+                "a travel's arrival event ({e}) is not supported yet: one that does not start leaves the screen black"
+            );
+            crate::bindings::resolve::world_travel(promise, travel_json(false, None, Some(&why)));
+            return Ok(());
+        }
         let index = (0..)
             .map_while(|i| game_core::travel::destination_maps(i).map(|m| (i, m)))
             .find(|(_, (c, a))| *c == Some(map) || *a == Some(map));
-        let Some((i, _)) = index else {
+        let Some((i, (child_map, adult_map))) = index else {
             let shown: String = map.chars().take(80).collect();
             return Err(ApiError::new(
                 ErrorClass::UnknownName,
                 format!("{shown:?} is no destination's map (world.destinations() lists them)"),
             ));
         };
-        self.travel_queue(cx, game_core::travel::ask_teleport(i), false, promise);
+        let arrive = (entrance.is_some() || event.is_some())
+            .then_some(game_core::travel::Entrance { start: entrance, boot: event });
+        // A travel goes to the map of Link's age. An entrance or event is the named map's own: in the other age's map
+        // it may not be there, and an arrival event that is not there never plays, so the screen stays black after the
+        // load. Such a travel is refused (done false), not sent.
+        if arrive.is_some()
+            && let Some(child) = game_core::flags::GameData::current().and_then(game_core::state::child)
+        {
+            let (own, age, other) = if child { (child_map, "child", "adult") } else { (adult_map, "adult", "child") };
+            if own != Some(map) {
+                let why = format!(
+                    "{map} is the {other}'s map and Link is the {age}: an entrance or event is that map's own (travel \
+                     to {} for the {age})",
+                    own.unwrap_or("no map")
+                );
+                crate::bindings::resolve::world_travel(promise, travel_json(false, None, Some(&why)));
+                return Ok(());
+            }
+        }
+        self.travel_queue(cx, game_core::travel::ask_teleport_at(i, arrive), false, promise);
         Ok(())
     }
 

@@ -166,8 +166,15 @@ error each one gets.
 `world.travel` and `player.setAge` are asked, not written: each returns a Promise that settles `{ done, map, why }` once
 the game took the ask at Link's next update in play (or did not: an event playing, another travel asked after it, his
 age having no map at that destination, 30 s without play). One travel waits at a time for the whole game, and the game
-takes one every 8 s. Link arrives at the map's first entrance; `player.setPosition` after `mapLoaded` puts him where a
-mod wants.
+takes one every 8 s. Link arrives at the map's first entrance, or at the start position `{ entrance }` names, with the
+event `{ event }` names in place of the arrival's own, as the game's own map changes do
+(`world.travel("DeathMountainTrail_Adult", { entrance: "DodongoCavernFront" })`); `player.setPosition` after
+`mapLoaded` puts him anywhere else a mod wants. A travel goes to the map of Link's age, but an entrance and an event are
+the named map's own: one asked for with the other age's map is refused (`done: false`, `why` names the map of his age),
+since its arrival event may not be in his map, and an arrival event that never plays leaves the screen black after the
+load. The game refuses a start position the map lacks (Link stays; the travel settles with `why`). `{ event }` is
+refused for now (`done: false`): no mod-chosen arrival event has been seen to start, and one that does not start
+leaves the screen black with the game taking no map change after it.
 
 ## The world's state
 

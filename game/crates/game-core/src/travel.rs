@@ -45,6 +45,21 @@ pub struct Arrival {
     pub boot: &'static str,
 }
 
+/// A mod's own arrival in a destination's map (`world.travel`'s `entrance` and `event`), in place of the destination's:
+/// the start position (`NextStartPos`) and the event that plays on arrival (`BootEventName`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entrance {
+    /// The start position in the map; `None`, the destination's.
+    pub start: Option<String>,
+    /// The event that plays on arrival; `None`, the destination's, or none with a start position of the asker's
+    /// (the destination's event belongs to its own start position).
+    pub boot: Option<String>,
+}
+
+/// The longest start position or event name an [`Entrance`] carries: the request's strings hold 128 bytes each,
+/// their 0 included.
+pub const ENTRANCE_NAME_MAX: usize = 127;
+
 /// `HrlField_HasEnteredFirstTime_Adult`: holds the clock while set and the quest that ends the first adult night
 /// (`Meet_DekuTree`) is not Ready (Longshot #1064, #2636). (Not `HrlField_isFirstNightTime_Adult`, 0xf1024b60, which
 /// the clock never reads.)
@@ -531,6 +546,8 @@ struct Teleport {
 #[derive(Debug)]
 pub struct Traveller {
     last: Teleport,
+    /// The arrival of the teleport being made, when its asker gave one (kept for the request sent again).
+    arrive: Option<Entrance>,
     /// The request's strings (guest memory that stays): 0 until first needed.
     strings: u64,
     inventory_next: i64,
@@ -564,6 +581,7 @@ impl Traveller {
                 pending: None,
                 age_wait: None,
             },
+            arrive: None,
             strings: 0,
             inventory_next: 0,
             probed: false,
@@ -580,6 +598,18 @@ impl Traveller {
     /// (`actor` is his, the event's starter). What the request's answer is, is only logged and kept for the
     /// follow-up: [`Sent::accepted`].
     pub fn teleport(&mut self, g: &mut GuestCtx<'_>, actor: u64, index: usize) -> Result<Sent, Refusal> {
+        self.teleport_at(g, actor, index, None)
+    }
+
+    /// [`teleport`](Self::teleport), arriving at `arrive` when given (a mod's entrance) instead of the destination's.
+    pub fn teleport_at(
+        &mut self,
+        g: &mut GuestCtx<'_>,
+        actor: u64,
+        index: usize,
+        arrive: Option<Entrance>,
+    ) -> Result<Sent, Refusal> {
+        self.arrive = arrive;
         self.teleport_as(g, actor, index, None)
     }
 
@@ -631,8 +661,23 @@ impl Traveller {
         }
         let _ = mem::write_bytes(strings, 0, &[0u8; layout::STRINGS_SIZE as usize]);
         let _ = mem::write_bytes(strings, 0, &with_nul(to.map));
-        let _ = mem::write_bytes(strings, layout::STRINGS_START_AT, &with_nul(to.start));
-        let _ = mem::write_bytes(strings, layout::STRINGS_BOOT_AT, &with_nul(to.boot));
+        // (owned: the log at the end says what was sent)
+        let (start, boot) = match &self.arrive {
+            Some(e) => {
+                let start = e.start.as_deref().unwrap_or(to.start);
+                let fallback = if e.start.is_some() { "" } else { to.boot };
+                (start.to_owned(), e.boot.as_deref().unwrap_or(fallback).to_owned())
+            }
+            None => (to.start.to_owned(), to.boot.to_owned()),
+        };
+        if start.len() > ENTRANCE_NAME_MAX || boot.len() > ENTRANCE_NAME_MAX {
+            return Err(Refusal::NoSuchDestination);
+        }
+        if self.arrive.is_some() {
+            log::info(&format!("cheats: teleport to {} at the asker's entrance \"{start}\" (event \"{boot}\")", to.map));
+        }
+        let _ = mem::write_bytes(strings, layout::STRINGS_START_AT, &with_nul(&start));
+        let _ = mem::write_bytes(strings, layout::STRINGS_BOOT_AT, &with_nul(&boot));
 
         let event = teleport_event();
         let with_starter = teleport_with_starter();
@@ -696,8 +741,8 @@ impl Traveller {
         log::info(&format!(
             "cheats: teleport {age} to {} at {} (boot {}, event {event}, starter {}): request {}, result {answer:#x}",
             to.map,
-            to.start,
-            to.boot,
+            start,
+            boot,
             u8::from(with_starter),
             if ok { "sent" } else { "not built" },
         ));
@@ -729,6 +774,7 @@ impl Traveller {
             if child { "child" } else { "adult" },
             if child { "adult" } else { "child" },
         ));
+        self.arrive = None; // (an age switch arrives where the destination does)
         let sent = self.teleport_as(g, actor, target, Some(!child)).inspect_err(|_| {
             log::info("cheats: age toggle not made, the map change was not requested");
         })?;
@@ -1156,7 +1202,28 @@ fn ask(a: Ask) -> Ticket {
 /// Asks for a teleport to destination `index` (`hos_game_teleport_ask`), taken at Link's next update in play; `None`
 /// for no such destination. A later ask replaces one not taken yet.
 pub fn ask_teleport(index: usize) -> Option<Ticket> {
-    (index < DESTINATIONS.len()).then(|| ask(Ask::Teleport(index)))
+    ask_teleport_at(index, None)
+}
+
+/// The arrival a teleport's asker gave, by its ask's ticket ([`ask_teleport_at`]).
+static ARRIVAL: Mutex<Option<(Ticket, Entrance)>> = Mutex::new(None);
+
+/// [`ask_teleport`], arriving at `arrive` when given (`world.travel`'s entrance) instead of the destination's.
+pub fn ask_teleport_at(index: usize, arrive: Option<Entrance>) -> Option<Ticket> {
+    if index >= DESTINATIONS.len() {
+        return None;
+    }
+    // (held over the ask, so Link's update, taking it, finds its arrival: the taker locks the queue, then this)
+    let mut arrival = lock(&ARRIVAL);
+    let t = ask(Ask::Teleport(index));
+    *arrival = arrive.map(|e| (t, e));
+    Some(t)
+}
+
+/// The arrival given with the ask `t`, taken (once).
+pub(crate) fn arrival_of(t: Ticket) -> Option<Entrance> {
+    let mut arrival = lock(&ARRIVAL);
+    if arrival.as_ref().is_some_and(|(at, _)| *at == t) { arrival.take().map(|(_, e)| e) } else { None }
 }
 
 /// Asks for the age switch to the adult (`true`) or the child (`hos_game_age_ask`), as a teleport is asked.
@@ -2312,5 +2379,22 @@ mod tests {
         game.maps("HyruleField_Adult", "");
         game.follow(&mut t);
         assert_eq!((game.child(), game.requests.get()), ((false, false), 1), "arrived");
+    }
+
+    #[test]
+    fn a_travels_own_entrance_goes_with_its_ask_and_only_its_ask() {
+        // (the one test of this binary that asks of the shared queue)
+        let at = || Entrance { start: Some("ClearJabuJabu".into()), boot: None };
+        let t = ask_teleport_at(0, Some(at())).expect("a ticket");
+        assert_eq!(arrival_of(Ticket(t.0.wrapping_add(7))), None, "another ask's ticket finds none");
+        assert_eq!(arrival_of(t), Some(at()), "its ask finds it");
+        assert_eq!(arrival_of(t), None, "taken once");
+        let plain = ask_teleport(0).expect("a ticket");
+        assert_eq!(arrival_of(plain), None, "a plain teleport arrives where the destination does");
+        let _ = ask_teleport_at(0, Some(at())).expect("a ticket");
+        let later = ask_teleport(0).expect("a ticket");
+        assert_eq!(arrival_of(later), None, "a later ask replaces an entrance not taken yet");
+        assert_eq!(ask_teleport_at(DESTINATIONS.len(), Some(at())), None, "no such destination");
+        cancel(later);
     }
 }

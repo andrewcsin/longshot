@@ -1316,6 +1316,16 @@ fields = [
 ]
 
 [[record]]
+name = "TravelOptions"
+since = "0.1"
+options = true
+doc = "The options of `world.travel`: each may be left out. A field this version does not have is an ArgumentError."
+fields = [
+  { name = "entrance", type = "string", doc = "The start position Link arrives at, by its name in the map (as the game's map changes name it, their `NextStartPos`: `ClearJabuJabu`, `WarpFromForestTemple`, ...), up to 127 letters; left out, the map's first entrance." },
+  { name = "event", type = "string", doc = "The event the game would play on arrival, by its name (a flow's, as a map change's `BootEventName`), up to 127 letters. Refused for now: a travel with it settles `{ done: false }` with `why`, since no mod-chosen arrival event has been seen to start and one that does not start leaves the screen black." },
+]
+
+[[record]]
 name = "RumbleOptions"
 since = "0.1"
 options = true

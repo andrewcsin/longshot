@@ -510,7 +510,8 @@ impl Tools {
                 }
             }
             Some(Action::Teleport(i)) => {
-                let r = self.travel.teleport(g, actor, i);
+                let arrive = bridge.and_then(travel::arrival_of);
+                let r = self.travel.teleport_at(g, actor, i, arrive);
                 if let Some(t) = bridge {
                     travel::finish(t, Outcome::of(r));
                 }

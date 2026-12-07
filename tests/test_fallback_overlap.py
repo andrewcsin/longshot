@@ -37,7 +37,9 @@ def check_source():
             "c.offset + (VkDeviceSize)Shader::Backend::SPIRV::MESH_FALLBACK_DISPATCH_WORD * 4",
             "fallback_records_address = f->records_address + c.offset;",
             "const uint64_t records_alloc = records + 4096;"],
-        "gpu/vk/vk_replay.cpp": ["if (fallback_batch_pending() && !fallback_batch_goes_on(h.op, p + 8, h.size - 8)) fallback_batch_flush(cmd);",
+        "gpu/vk/vk_replay.cpp": ["static const bool batches = fallback_batch_able();",
+                                 "if (batches && fallback_batch_pending() && !fallback_batch_goes_on(h.op, p + 8, h.size - 8)) fallback_batch_flush(cmd);",
+                                 "if (batches && fallback_batch_pending()) fallback_batch_flush(cmd);   // (never past the stream's end)",
                                  "if (fallback_batch_pending()) fallback_batch_flush(cmd);   // (RX_VK_FALLBACK_OVERLAP: its draws go out in this part)"],
     }
     for path, wanted in needles.items():
@@ -66,8 +68,23 @@ def check_source():
     if "MESH_FALLBACK_FIT_SHIFT_PUSH_OFFSET, &fallback_fit_shift, 4);" not in push:
         raise SystemExit("vk_draw.cpp: fallback_push_data no longer pushes the slice's shift to the kept compute")
     keep = body(draw, "bool fallback_keep(")
-    if keep.find("fallback_fit_shift = fallback_slice_shift();") > keep.find("fallback_push_data(p, d.first_task, c.push);"):
+    shift_at = keep.find("fallback_fit_shift = fallback_slice_shift();")
+    push_at = keep.find("fallback_push_data(p, d.first_task, c.push);")
+    if shift_at < 0 or push_at < 0:
+        raise SystemExit("vk_draw.cpp: fallback_keep no longer sets its slice's shift and fills the kept push block")
+    if shift_at > push_at:
         raise SystemExit("vk_draw.cpp: fallback_keep pushes the kept compute's data before its slice's shift is set")
+    # (and the batch's end pushes that kept block to each stage before it dispatches)
+    flush = body(draw, "void fallback_batch_flush(VkCommandBuffer cmd) {")
+    stage = flush[flush.index("const auto stage = [&]"):]
+    stage = stage[:stage.index("\n        };")]
+    pushed = stage.find("vkCmdPushConstants(cmd, c.p->layout, c.p->push_stages, 0, kPushSize, c.push);")
+    dispatched = [at for at in (stage.find("vkCmdDispatchIndirect("), stage.find("vkCmdDispatch(cmd, n, 1, 1);")) if at >= 0]
+    if pushed < 0 or len(dispatched) != 2 or pushed > min(dispatched):
+        raise SystemExit("vk_draw.cpp: fallback_batch_flush no longer pushes the kept push block before each dispatch")
+    # (the kept compute is marked and counted as fallback_record's push_constants marks and counts it)
+    if "checkpoint(cmd, *c.p, 'c');" not in stage or "frame_overlap_op(true);" not in flush:
+        raise SystemExit("vk_draw.cpp: the batch's compute is no longer checkpointed and counted for frame overlap")
     if "MESH_FALLBACK_FIT_SHIFT_PUSH_OFFSET, &fallback_fit_shift, 4);" not in draw.replace(push, ""):
         raise SystemExit("vk_draw.cpp: the graphics draw's push constants no longer carry the slice's shift")
     # (a batch takes only compute that can wait beside others': no image read, no memory written, and a payload that fits
@@ -83,6 +100,13 @@ def check_source():
     if "fallback_overlap::kSlotTaskGroups" not in body(draw, "bool fallback_fits_slice(") or \
             "fallback_overlap::kSlotTaskGroups * p.fallback_payload_words" not in body(draw, "bool fallback_slot_buffers_of("):
         raise SystemExit("vk_draw.cpp: a slot's payload and the draws a batch takes no longer agree on kSlotTaskGroups")
+    # (a slot holds one payload: the one it outgrows, and a thread's last ones when it ends, are retired at the recording that
+    # last used them, then destroyed once it completed. tests/test_fallback_buffer_cleanup.py runs it)
+    slots = body(draw, "bool fallback_slot_buffers_of(")
+    if "fallback_slot_retire(have, now);" not in slots or "sets.push_back" in slots:
+        raise SystemExit("vk_draw.cpp: an outgrown slot payload is kept for the thread's life, not retired")
+    if "fallback_slot_reap();" not in body(draw, "void mesh_conv_begin_recording() {"):
+        raise SystemExit("vk_draw.cpp: a recording's begin no longer destroys the retired slot payloads that are done")
     if "capture_guard.cmd = rt_guard.cmd = history_guard.cmd = after_guard.cmd = each_guard.cmd = VK_NULL_HANDLE;" not in draw:
         raise SystemExit("vk_draw.cpp: a draw the batch took runs its after-draw guards before it is drawn")
 

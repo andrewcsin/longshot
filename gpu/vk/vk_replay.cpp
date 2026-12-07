@@ -2029,14 +2029,16 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             const uint8_t* end = nullptr) {
     // (RX_VK_LOG_RB_WRITERS, RX_VK_READBACK_EARLY: each op said, as the writer of what it writes)
     static const bool rb_writers = rb_writers_on(), early = readback_early_on(), note_ops = rb_writers || early;
+    // (RX_VK_FALLBACK_OVERLAP: a GPU that never batches the fallback's draws, mesh shaders' or a mixed one's, asks nothing an op)
+    static const bool batches = fallback_batch_able();
     for (;;) {
         if (p == end) {
-            if (fallback_batch_pending()) fallback_batch_flush(cmd);   // (RX_VK_FALLBACK_OVERLAP: never past the stream's end)
+            if (batches && fallback_batch_pending()) fallback_batch_flush(cmd);   // (never past the stream's end)
             return;
         }
         nvn_op_hdr h;
         std::memcpy(&h, p, sizeof h);
-        if (fallback_batch_pending() && !fallback_batch_goes_on(h.op, p + 8, h.size - 8)) fallback_batch_flush(cmd);
+        if (batches && fallback_batch_pending() && !fallback_batch_goes_on(h.op, p + 8, h.size - 8)) fallback_batch_flush(cmd);
         if (note_ops) memory_writer_note(h.op, 0);
         bool split_after = false;   // (RX_VK_READBACK_EARLY: an update of uniforms the CPU reads back: its part ends after it)
         const uint8_t* a = p + 8;

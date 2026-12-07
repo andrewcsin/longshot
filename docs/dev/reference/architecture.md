@@ -235,8 +235,9 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   surely fit a slice, with at most 64 task workgroups, whose task and mesh stages read no image and no stage writes memory,
   joins; any other draws the batch first and goes alone, and a draw the batch took has its after-draw work (a mod's
   history blend or effects) run once, when it is drawn. Not where some mesh draws are native, nor with the fallback's warp or
-  attribute counters (Mesa's Intel driver, some of AMD's Windows drivers) or the packed4 layout: those draw one by one
-  whatever the switch says. On an RX 580 (RADV) in Zora's River, the switch on against off within each run: the fallback
+  attribute counters (Mesa's Intel driver, some of AMD's Windows drivers) or the packed4 layout, nor with ray tracing on
+  (its scene captures each draw's records as they are made): those draw one by one whatever the switch says. A slot's
+  payload is retired, then destroyed once its last recording completed, when it is outgrown or its thread ends. On an RX 580 (RADV) in Zora's River, the switch on against off within each run: the fallback
   went from 10.3 to about 4.7 ms a frame, +14.9 % fps at 1080p and +20 % at 1440p upscaled from 1080p.
 - Its threads: the game's own; a render thread that replays every command buffer (under Auto from 4 cores with mirrored
   buffer pools, otherwise the game's submitting thread replays); a recorder thread, wherever Auto's mode is safe, that

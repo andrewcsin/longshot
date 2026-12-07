@@ -10111,6 +10111,7 @@ void mesh_batch_drop() {
 }
 bool fallback_overlap_able();
 int fallback_overlap_asked();
+void fallback_slot_reap();
 // (the draws this recording's batches take, a power of two from 2 to 16, or 0: mesh_conv_begin_recording)
 thread_local uint32_t fallback_overlap_n = 0;
 void mesh_conv_begin_recording() {
@@ -10125,6 +10126,7 @@ void mesh_conv_begin_recording() {
     const int asked = fallback_overlap_asked();
     const int ov = std::clamp(host && host->ab_value ? host->ab_value("RX_VK_FALLBACK_OVERLAP", asked) : asked, 0, 16);
     fallback_overlap_n = fallback_overlap_able() && ov >= 2 ? 1u << fallback_overlap::slice_shift((uint32_t)ov) : 0u;
+    fallback_slot_reap();   // (slot payloads outgrown, or left by a thread that ended, once their recordings completed)
 }
 } // namespace
 /// (vk_replay.cpp) RX_VK_MESH_CONV=2 on a GPU with mesh shaders: the replay scans after each barrier of the game's
@@ -10260,9 +10262,54 @@ struct FallbackBuffers {
 TLS_OBJECT(fallback_buffers, std::vector<FallbackBuffers>)
 thread_local VkBuffer fallback_draw_records = VK_NULL_HANDLE;   // (the last fallback_record's: its header is the draw's command)
 thread_local VkDeviceSize fallback_draw_offset = 0;   // (where in it: a slice's, fallback_overlap.h; 0 otherwise)
-// (RX_VK_FALLBACK_OVERLAP: a batch's slots past the first, each a payload of its own beside slot 0's records, which the slices
-// share; one list a slot, each grown as fallback_buffers is)
-TLS_OBJECT(fallback_slot_buffers, std::vector<std::vector<FallbackBuffers>>)
+// (RX_VK_FALLBACK_OVERLAP) Slot payloads let go of, outgrown or their thread ended: each destroyed once the timeline has
+// passed the value the last recording that used it completes at (vk_retirement_value, as sim_turf_retire's). One list for
+// every thread, as a thread that ends cannot wait for its own; never destroyed itself, as a thread may end after the statics
+struct FallbackRetired {
+    VkBuffer buf;
+    VmaAllocation mem;
+    uint64_t after;
+};
+std::mutex fallback_retired_mu;
+std::vector<FallbackRetired>& fallback_retired() {
+    static auto* v = new std::vector<FallbackRetired>();
+    return *v;
+}
+std::atomic<uint32_t> fallback_retired_n{0};   // (its length, read without the lock: a recording's begin looks at it)
+/// Destroys the retired payloads whose last recording has completed (a value of 0, no timeline: kept). A recording's begin
+/// and a slot's growth ask: with none retired, one relaxed load
+void fallback_slot_reap() {
+    if (!fallback_retired_n.load(std::memory_order_relaxed)) return;
+    const uint64_t completed = vk_timeline_completed();
+    std::lock_guard lk(fallback_retired_mu);
+    auto& v = fallback_retired();
+    std::erase_if(v, [completed](const FallbackRetired& r) {
+        if (!r.after || r.after > completed) return false;
+        destroy_buffer(r.buf, r.mem);
+        return true;
+    });
+    fallback_retired_n.store((uint32_t)v.size(), std::memory_order_relaxed);
+}
+/// Hands a slot's payload to the retired list (its records are slot 0's, fallback_buffers', and stay)
+void fallback_slot_retire(FallbackBuffers& f, uint64_t after) {
+    if (f.payload) {
+        std::lock_guard lk(fallback_retired_mu);
+        fallback_retired().push_back({f.payload, f.payload_mem, after});
+        fallback_retired_n.store((uint32_t)fallback_retired().size(), std::memory_order_relaxed);
+    }
+    f = FallbackBuffers{};
+}
+/// A recording thread's slots past a batch's first: each one payload beside slot 0's records, which the slices share. An
+/// outgrown payload is retired when its successor is made; the thread's last ones when it ends, at the last value they were
+/// used at
+struct FallbackSlots {
+    std::vector<FallbackBuffers> slot;   // ([k - 1]: slot k's)
+    std::vector<uint64_t> used;          // (the vk_retirement_value of its last use)
+    ~FallbackSlots() {
+        for (size_t i = 0; i < slot.size(); i++) fallback_slot_retire(slot[i], used[i]);
+    }
+};
+TLS_OBJECT(fallback_slot_buffers, FallbackSlots)
 uint32_t fallback_overlap_draws();
 
 uint32_t fallback_task_groups(const Program& p) {
@@ -10369,14 +10416,15 @@ bool fallback_slot_buffers_of(const Program& p, FallbackBuffers*& out, uint32_t 
     // workgroups a batched draw may have, fallback_fits_slice: ~0.3 MB, not the full dispatch's ~6.5 MB)
     const uint64_t cap = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
     const uint64_t need = p.fallback_task ? cap * 4 + (uint64_t)fallback_overlap::kSlotTaskGroups * p.fallback_payload_words * 4 : 0;
-    auto& lists = fallback_slot_buffers();
-    if (lists.size() < slot) lists.resize(slot);
-    auto& sets = lists[slot - 1];
-    for (auto it = sets.rbegin(); it != sets.rend(); ++it)
-        if (it->records == first->records && (!need || (it->payload && it->payload_bytes >= need))) {
-            out = &*it;
-            return true;
-        }
+    FallbackSlots& slots = fallback_slot_buffers();
+    if (slots.slot.size() < slot) slots.slot.resize(slot), slots.used.resize(slot, 0);
+    FallbackBuffers& have = slots.slot[slot - 1];
+    const uint64_t now = vk_retirement_value();   // (this recording's: the payload is read until it completes)
+    if (have.records == first->records && (!need || (have.payload && have.payload_bytes >= need))) {
+        slots.used[slot - 1] = now;
+        out = &have;
+        return true;
+    }
     FallbackBuffers f;
     f.records = first->records, f.records_mem = first->records_mem, f.records_address = first->records_address;
     f.records_bytes = first->records_bytes, f.warp_counters_cleared = first->warp_counters_cleared;
@@ -10393,10 +10441,15 @@ bool fallback_slot_buffers_of(const Program& p, FallbackBuffers*& out, uint32_t 
             return false;
         }
     }
-    sets.push_back(f);
-    out = &sets.back();
+    // (the one it replaces, outgrown or on records made again, may still be read by this recording, or one before it: retired at
+    // this recording's value, not kept for the thread's life)
+    fallback_slot_retire(have, now);
+    fallback_slot_reap();
+    have = f;
+    slots.used[slot - 1] = now;
+    out = &have;
     return true;
-    }
+}
 
 bool fallback_compute_pipelines(Program& p) {
     static std::mutex mu;
@@ -16452,6 +16505,8 @@ bool note_key_holds(const Program& p, const PipeNote& n) { return note_key_check
 namespace mkwvk {
 // (RX_VK_FALLBACK_OVERLAP, fallback_overlap.h: vk_draw.cpp's batch of the mesh fallback's draws, for the replay's loop)
 bool fallback_batch_pending() { return !fallback_batch().empty(); }
+/// Whether this GPU batches the fallback's draws at all (fallback_overlap_able): where not, the replay never asks the above
+bool fallback_batch_able() { return fallback_overlap_able(); }
 /// Whether the batch takes another mesh draw: a direct one while it has a slice left (draw() still draws the batch first if
 /// its records may not fit one); an indirect one never
 bool fallback_batch_room(bool indirect) { return !indirect && fallback_batch().size() < fallback_overlap_draws(); }
@@ -16477,11 +16532,13 @@ void fallback_batch_flush(VkCommandBuffer cmd) {
             vkCmdFillBuffer(cmd, c.records, c.offset + 8, 16, 0);   // (firstVertex, firstInstance, the allocator, the dispatch's x)
             vkCmdFillBuffer(cmd, c.records, c.offset + 24, 8, 1);   // (the dispatch's y and z)
             tasks |= c.task != VK_NULL_HANDLE;
+            frame_overlap_op(true);   // (as push_constants counts fallback_record's: its compute reads the game's memory)
         }
         full_barrier(cmd);
         const auto stage = [&](const FallbackCompute& c, bool mesh) {
             const VkPipeline pl = mesh ? c.mesh : c.task;
             if (!pl) return;
+            checkpoint(cmd, *c.p, 'c');   // (RX_VK_CHECKPOINTS: each stage's dispatch, as push_constants marks fallback_record's)
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl);
             if (c.set) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, c.p->layout, 0, 1, &c.set, 0, nullptr);
             else if (!c.writes.empty())

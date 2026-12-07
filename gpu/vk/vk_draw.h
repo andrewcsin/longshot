@@ -119,6 +119,7 @@ uint64_t linux_pressure_shortfall(uint64_t* seq = nullptr);
 uint64_t ub_generation();
 // (vk_draw.cpp, RX_VK_FALLBACK_OVERLAP: the mesh fallback's draws waiting in a batch, for the replay's loop. fallback_overlap.h)
 bool fallback_batch_pending();
+bool fallback_batch_able();
 bool fallback_batch_room(bool indirect);
 void fallback_batch_flush(VkCommandBuffer cmd);
 /// A background thread (shader translation, pipeline builds) reads guest memory from the captures only, never the stream's

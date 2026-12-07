@@ -18,6 +18,9 @@ namespace fallback_overlap {
 
 // (the most slices: their payload buffers are a recording thread's each, ~6.5 MB with a task stage)
 constexpr uint32_t kMaxShift = 4;
+/// The task workgroups a batched draw may have: a batch's slots past the first have a payload for this many (the plants' draws
+/// have 1 to 4; the full dispatch's 2048 would be ~6.5 MB a slot)
+constexpr uint32_t kSlotTaskGroups = 64;
 
 /// The shift for a batch of up to `draws` draws: the slices are the largest power of two not over it (2 to 16), 0 (none) under 2
 inline uint32_t slice_shift(uint32_t draws) {

@@ -231,9 +231,13 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   [`fallback_overlap.h`](../../../gpu/vk/fallback_overlap.h)): the game's plants are many draws of a few workgroups each,
   which one after another behind their barriers left a GCN GPU idle. A batch's draws each take a slice of the one records
   area (their stages are pushed its address and a shift of their records' stride), their task stages and then their mesh
-  stages run side by side behind one barrier each, and their draws follow in order. Only a draw whose records surely fit a
-  slice joins; an indirect one, whose count is the GPU's, draws the batch first and goes alone. On an RX 580 (RADV) in
-  Zora's River the fallback went from 10.3 to about 5 ms a frame, +23 % fps.
+  stages run side by side behind one barrier each, and their draws follow in order. Only a direct draw whose records
+  surely fit a slice, with at most 64 task workgroups, whose task and mesh stages read no image and no stage writes memory,
+  joins; any other draws the batch first and goes alone, and a draw the batch took has its after-draw work (a mod's
+  history blend or effects) run once, when it is drawn. Not where some mesh draws are native, nor with the fallback's warp or
+  attribute counters (Mesa's Intel driver, some of AMD's Windows drivers) or the packed4 layout: those draw one by one
+  whatever the switch says. On an RX 580 (RADV) in Zora's River, the switch on against off within each run: the fallback
+  went from 10.3 to about 4.7 ms a frame, +14.9 % fps at 1080p and +20 % at 1440p upscaled from 1080p.
 - Its threads: the game's own; a render thread that replays every command buffer (under Auto from 4 cores with mirrored
   buffer pools, otherwise the game's submitting thread replays); a recorder thread, wherever Auto's mode is safe, that
   makes the driver's calls for the replay and ends and submits each part it hands over; and a presenter thread

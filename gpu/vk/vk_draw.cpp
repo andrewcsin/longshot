@@ -10109,8 +10109,10 @@ void mesh_batch_drop() {
     st_mc[kMcDropped].fetch_add((int64_t)(mesh_batch.e.size() - mesh_batch.next), std::memory_order_relaxed);
     mesh_batch.clear();
 }
-uint32_t fallback_overlap_draws();
-thread_local bool fallback_overlap_now = false;   // (this recording batches the fallback's draws: mesh_conv_begin_recording)
+bool fallback_overlap_able();
+int fallback_overlap_asked();
+// (the draws this recording's batches take, a power of two from 2 to 16, or 0: mesh_conv_begin_recording)
+thread_local uint32_t fallback_overlap_n = 0;
 void mesh_conv_begin_recording() {
     static const int env = std::clamp(env_int("RX_VK_MESH_CONV", 2), 0, 2);
     // (HOS_AB=RX_VK_MESH_CONV=<v>: each recording converts one way whole)
@@ -10119,8 +10121,10 @@ void mesh_conv_begin_recording() {
     mesh_batch.clear();
     // (RX_VK_FALLBACK_OVERLAP for this recording: HOS_AB flips it between recordings, as hos_ab_value("RX_VK_FALLBACK_OVERLAP",
     // ...) through the host's ab_value; a batch is drawn before its recording ends, so each recording batches or not, whole)
-    const int overlap = fallback_overlap_draws();
-    fallback_overlap_now = overlap && (host && host->ab_value ? host->ab_value("RX_VK_FALLBACK_OVERLAP", overlap) : overlap) != 0;
+    // (the size asked, or HOS_AB's: 4 against 8, or 8 where the default is 0, are each measured within one run)
+    const int asked = fallback_overlap_asked();
+    const int ov = std::clamp(host && host->ab_value ? host->ab_value("RX_VK_FALLBACK_OVERLAP", asked) : asked, 0, 16);
+    fallback_overlap_n = fallback_overlap_able() && ov >= 2 ? 1u << fallback_overlap::slice_shift((uint32_t)ov) : 0u;
 }
 } // namespace
 /// (vk_replay.cpp) RX_VK_MESH_CONV=2 on a GPU with mesh shaders: the replay scans after each barrier of the game's
@@ -10236,6 +10240,7 @@ struct KeptVertex {
 };
 thread_local KeptVertex kept_vb[16];
 
+static bool writes_memory(const Program& p);   // (below: fallback_compute_batchable asks it too)
 // ---- (longshot) a GPU without mesh shaders: the task and mesh stages as compute dispatches and a
 // generated vertex stage, drawn through an ordinary graphics pipeline. Records and payloads live in two buffers a
 // recording thread reuses draw after draw (one pair, not one a program: see below); the commands are ordered, so each
@@ -10360,8 +10365,10 @@ bool fallback_buffers_of(const Program& p, FallbackBuffers*& out) {
 bool fallback_slot_buffers_of(const Program& p, FallbackBuffers*& out, uint32_t slot) {
     FallbackBuffers* first = nullptr;
     if (!fallback_buffers_of(p, first)) return false;
-    const uint64_t cap = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY, threads = std::max(1u, p.fallback_task_threads);
-    const uint64_t need = p.fallback_task ? cap * 4 + (cap + threads - 1) / threads * (uint64_t)p.fallback_payload_words * 4 : 0;
+    // (the map at its fixed place, a slot a started mesh workgroup, then a payload for each of the kSlotTaskGroups task
+    // workgroups a batched draw may have, fallback_fits_slice: ~0.3 MB, not the full dispatch's ~6.5 MB)
+    const uint64_t cap = Shader::Backend::SPIRV::MESH_FALLBACK_CAPACITY;
+    const uint64_t need = p.fallback_task ? cap * 4 + (uint64_t)fallback_overlap::kSlotTaskGroups * p.fallback_payload_words * 4 : 0;
     auto& lists = fallback_slot_buffers();
     if (lists.size() < slot) lists.resize(slot);
     auto& sets = lists[slot - 1];
@@ -10633,26 +10640,49 @@ void fallback_warp_counters(VkCommandBuffer cmd, const FallbackBuffers& f) {
     copied = frame, pending = true;
 }
 
-/// (longshot) RX_VK_FALLBACK_OVERLAP (fallback_overlap.h): the draws a batch takes, rounded down to a power of two (0 or 1: none).
-/// By default 8 where every task and mesh draw takes the fallback (no mesh shaders in use), none elsewhere
-uint32_t fallback_overlap_draws() {
-    static const uint32_t n = [] {
+/// (longshot) RX_VK_FALLBACK_OVERLAP (fallback_overlap.h): whether the fallback's draws can go in batches at all. Only where
+/// every task and mesh draw takes the fallback (no mesh shaders in use), whatever the switch asks: where some draw natively,
+/// a native draw between two batched ones would go before the batch's. Not with the shared warp's or the attribute pool's
+/// counters (Intel's ANV, some of AMD's Windows drivers), whose fills fallback_record makes and a batch does not, nor with the
+/// Packed4 layout, whose stride is not shifted
+bool fallback_overlap_able() {
+    static const bool able = [] {
         const bool all_fallback = !dev.mesh_shader && dev.mesh_fallback;
-        // (not with the shared warp's or the attribute pool's counters, whose fills fallback_record makes and a batch does not,
-        // nor with the Packed4 layout, whose stride is not shifted)
-        const bool able = !Shader::Backend::SPIRV::MeshFallbackCounters() && !Shader::Backend::SPIRV::mesh_fallback_global_attributes &&
-                          mesh_fallback_layout() != 2;
-        const int asked = std::clamp(env_int("RX_VK_FALLBACK_OVERLAP", all_fallback ? 8 : 0), 0, 16);
-        const uint32_t v = able && asked >= 2 ? 1u << fallback_overlap::slice_shift((uint32_t)asked) : 0u;
-        if (v) logf("vk: the mesh fallback's draws in batches of up to %u, their compute side by side (RX_VK_FALLBACK_OVERLAP=0: one by one)", v);
-        else if (asked >= 2) logf("vk: RX_VK_FALLBACK_OVERLAP=%d left off: the fallback's warp or attribute counters, or the packed4 layout, are on", asked);
-        return v;
+        const bool counters = Shader::Backend::SPIRV::MeshFallbackCounters() || Shader::Backend::SPIRV::mesh_fallback_global_attributes;
+        const bool ok = all_fallback && !counters && mesh_fallback_layout() != 2;
+        const int asked = fallback_overlap_asked();
+        if (ok && asked >= 2)
+            logf("vk: the mesh fallback's draws in batches of up to %u, their compute side by side (RX_VK_FALLBACK_OVERLAP=0: one by one)",
+                 1u << fallback_overlap::slice_shift((uint32_t)std::min(asked, 16)));
+        else if (all_fallback && !ok)
+            logf("vk: RX_VK_FALLBACK_OVERLAP off: the fallback's warp or attribute counters, or the packed4 layout, are on");
+        return ok;
     }();
-    return n;
+    return able;
 }
+/// The draws a batch takes as the switch asks: 8 where every mesh draw takes the fallback, else 0 (HOS_AB may change it)
+int fallback_overlap_asked() {
+    static const int asked = std::clamp(env_int("RX_VK_FALLBACK_OVERLAP", !dev.mesh_shader && dev.mesh_fallback ? 8 : 0), 0, 16);
+    return asked;
+}
+uint32_t fallback_overlap_draws() { return fallback_overlap_n; }
 uint32_t fallback_slice_shift() { return fallback_overlap::slice_shift(fallback_overlap_draws()); }
-bool fallback_overlap_on() { return fallback_overlap_now && fallback_overlap_draws() && !rt::on(); }
+bool fallback_overlap_on() { return fallback_overlap_draws() && !rt::on(); }
+/// Whether a draw's compute can wait for its batch's end beside others': its task and mesh stages sample or load no image
+/// (a later draw's preparation can move an image to another layout before the batch's end: a depth target sampled while
+/// written) and no stage writes memory (the batch's compute runs side by side, with no barrier between two draws')
+bool fallback_compute_batchable(const Program& p) {
+    for (const Stage& st : p.stages)
+        if (st.vk_stage == VK_SHADER_STAGE_COMPUTE_BIT &&
+            (!st.info.texture_descriptors.empty() || !st.info.image_descriptors.empty() ||
+             !st.info.texture_buffer_descriptors.empty() || !st.info.image_buffer_descriptors.empty()))
+            return false;
+    return !writes_memory(p);
+}
 bool fallback_fits_slice(const Program& p, const DrawArgs& d) {
+    // (a slot's payload has room for kSlotTaskGroups task workgroups: fallback_slot_buffers_of)
+    if (p.fallback_task && (uint64_t)d.groups[0] * std::max(1, d.groups[1]) * std::max(1, d.groups[2]) > fallback_overlap::kSlotTaskGroups)
+        return false;
     return !d.count_addr && fallback_overlap::fits_slice(d.indirect != 0, p.fallback_task, d.groups[0], p.fallback_task_threads,
                                                           p.fallback_vertices_per_workgroup, p.fallback_record_words,
                                                           Shader::Backend::SPIRV::MESH_FALLBACK_RECORD_WORDS, fallback_slice_shift());
@@ -10933,7 +10963,7 @@ enum BatchTake { kNot, kTaken, kRedone };
 BatchTake fallback_batch_take(VkCommandBuffer cmd, NvnState& s, Program& p, const DrawArgs& d) {
     if (fallback_batch_records || !fallback_overlap_on() || fallback_no_batch) return kNot;
     auto& batch = fallback_batch();
-    const bool fits = fallback_fits_slice(p, d) && batch.size() < fallback_overlap_draws();
+    const bool fits = fallback_compute_batchable(p) && fallback_fits_slice(p, d) && batch.size() < fallback_overlap_draws();
     if (fits && fallback_keep(p, d, (uint32_t)batch.size())) {
         batch.push_back({s, d, fallback_draw_records, fallback_draw_offset, fallback_payload_address, fallback_records_address,
                          fallback_indirect_input, fallback_fit_shift});
@@ -12196,7 +12226,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (p.fallback && d.mesh && fallback_batch_records) {
         fallback_draw_records = fallback_batch_records;   // (a batched draw at its batch's end: its records are made, its slice set)
     } else if (const BatchTake took = p.fallback && d.mesh ? fallback_batch_take(cmd, s, p, d) : kNot; took != kNot) {
-        // (RX_VK_FALLBACK_OVERLAP: in the batch, its compute kept as fallback_record's would have been, or made again after it)
+        // (RX_VK_FALLBACK_OVERLAP: in the batch, its compute kept as fallback_record's would have been, or made again after it.
+        // Not drawn here: its after-draw work (a mod's history blend and afterDraw effects, a dump's pass end, ray tracing's)
+        // runs once, after the draw, where draw() is called for it again: at the batch's end, or just now, alone)
+        capture_guard.cmd = rt_guard.cmd = history_guard.cmd = after_guard.cmd = each_guard.cmd = VK_NULL_HANDLE;
         if (took == kTaken && fallback_role == FallbackRole::Colour) fallback_list_hold(d.indirect, false);
         return;
     } else if (p.fallback && d.mesh && !fallback_record(cmd, p, d)) {

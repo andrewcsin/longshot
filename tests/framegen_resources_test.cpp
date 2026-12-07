@@ -109,7 +109,7 @@ void to_general(VkCommandBuffer, VkImage image) { CHECK(image && live.count(imag
 
 void clear_model() {
     CHECK(!gate_held);
-    CHECK(live.empty()); fg.init = fg.failed = false; fg.w = fg.h = 0; fg.mult = 0; fg.auto_slots = false;
+    CHECK(live.empty()); fg.init = fg.failed = false; fg.w = fg.h = 0; fg.mult = 0; fg.frame_ring = 0; fg.auto_slots = false;
     fg.have_prev = false; fg.recorded = nullptr; fg.nearest = fg.linear = 0;
     fg.copy = fg.luma = fg.flow = fg.median = fg.synth = {};
     fg.cur = fg.next_set = 0; fg.prev_ring = -1; fg.jobs.clear();
@@ -145,6 +145,20 @@ int run(const std::string& phase) {
             CHECK(fg.color_format == VK_FORMAT_UNDEFINED);
             inspect_disabled();
         }
+    }
+    // Auto mode: failing an extra ring image (frames[2] or frames[3]) falls back to the 2-frame copy path without failing.
+    for (int extra : {0, 1}) {
+        clear_model(); opts.framegen = 1; CHECK(init() && live.size() == 17);
+        fail_at = attempts + 2 * 9 + 1 + extra;
+        CHECK(ensure_size({}, 1720, 720, sdr));
+        CHECK(fg.frame_ring == 2 && barriers == 9 && live.size() == 17 + 3 * 9 && framegen_on());
+        drop_size(); drop_setup();
+    }
+    // Auto mode: failing any of the 9 required images (2 base frames + 4 luma/flow + 3 set frames) still rolls back.
+    for (int failed = 1; failed <= 2 * 9; ++failed) {
+        clear_model(); opts.framegen = 1; CHECK(init() && live.size() == 17);
+        fail_at = attempts + failed; CHECK(!ensure_size({}, 1720, 720, sdr));
+        inspect_disabled();
     }
     // Resize must drain old work before releasing it, then roll back a partially allocated replacement.
     clear_model(); opts.framegen = 2; CHECK(init()); CHECK(ensure_size({}, 1720, 720, sdr));

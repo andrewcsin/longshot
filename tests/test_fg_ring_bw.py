@@ -22,6 +22,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves tests/ off sys.path)
+from compiler_command import compiler_command, parse_compiler   # noqa: E402
 from srccut import block   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
@@ -178,8 +179,10 @@ int main() {
 def check_source(fg_cpp, fsr3_cpp):
     problems = []
     rec = block(fg_cpp, "bool framegen_record(")
-    if "vkCmdCopyImage(cmd, fg.frames[" in rec:
-        problems.append("framegen_record() still copies fg.frames[...] into set->frame[...] via vkCmdCopyImage")
+    if "const bool zero_copy = fg.frame_ring == State::kFrameRing;" not in rec:
+        problems.append("framegen_record() missing zero_copy = fg.frame_ring == State::kFrameRing")
+    if "if (zero_copy)" not in rec:
+        problems.append("framegen_record() missing zero_copy branch")
     if "pick_frame_ring(" not in rec:
         problems.append("framegen_record() does not call pick_frame_ring()")
     if "kFrameRing = 4" not in fg_cpp:
@@ -196,15 +199,18 @@ def check_source(fg_cpp, fsr3_cpp):
         problems.append("vk_framegen.cpp framegen_record() must read auto_rate from fg.auto_slots")
     if "ai.output_format = f.output.format;" not in fsr3_cpp:
         problems.append("vk_fsr3.cpp chain_evaluate() must pass ai.output_format on !direct_out")
-    if "ai.output_format = fsr3::output_storage_format();" not in fsr3_cpp:
-        problems.append("vk_fsr3.cpp fsr3_upscale() must pass ai.output_format = fsr3::output_storage_format()")
+    if "ai.output_format = VK_FORMAT_R16G16B16A16_SFLOAT;" not in fsr3_cpp:
+        problems.append("vk_fsr3.cpp fsr3_upscale() must keep RGBA16F perceptual intermediate")
     return problems
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cxx", default="g++")
+    p.add_argument("--cxx", default=None)
     a = p.parse_args()
+    cxx = parse_compiler(a.cxx) if a.cxx else compiler_command("CXX", "clang++", "g++", "c++")
+    if not cxx or not cxx[0]:
+        raise SystemExit("FAIL: no C++ compiler found (set CXX or pass --cxx)")
 
     fg_cpp = (ROOT / "gpu/vk/vk_framegen.cpp").read_text(encoding="utf-8")
     fsr3_cpp = (ROOT / "gpu/vk/vk_fsr3.cpp").read_text(encoding="utf-8")
@@ -222,7 +228,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="fg-ring-bw-") as tmp:
         cpp, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture.exe"
         cpp.write_text(src, encoding="utf-8")
-        subprocess.run([a.cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
+        subprocess.run(cxx + ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)], check=True)
         res = subprocess.run([str(exe)], capture_output=True, text=True)
         if res.stdout:
             print(res.stdout, end="")

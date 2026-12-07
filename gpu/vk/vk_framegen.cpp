@@ -152,6 +152,7 @@ struct State {
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
     static constexpr int kFrameRing = 4;   // (<= 2 other busy sets + 1 prev_ring = <= 3 pinned; 4th slot always free)
     Img frames[kFrameRing], lumas[2], flows[2];
+    int frame_ring = 0;   // (allocated count in frames[]: kFrameRing for zero-copy, 2 for Auto copy fallback)
     OutSet sets[3];   // (one shown, one waiting its place on the line, one being made: the pacer never holds the game back)
     int cur = 0, prev_ring = -1, next_set = 0;
     bool have_prev = false;
@@ -600,6 +601,7 @@ void drop_size() {
     fg.w = fg.h = 0;
     fg.color_format = VK_FORMAT_UNDEFINED;
     fg.mult = 0;
+    fg.frame_ring = 0;
     fg.auto_slots = false;
     fg.have_prev = false;
     fg.prev_ring = -1;
@@ -644,7 +646,7 @@ bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFormat color_for
     const uint32_t qw = (w + 3) / 4, qh = (h + 3) / 4, cw = (qw + 3) / 4, ch = (qh + 3) / 4;
     const VkImageUsageFlags rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     bool ok = true;
-    for (int i = 0; i < State::kFrameRing; i++)
+    for (int i = 0; i < 2; i++)
         ok = ok && make_img(fg.frames[i], w, h, color_format, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     for (int i = 0; i < 2; i++) {
         ok = ok && make_img(fg.lumas[i], qw, qh, VK_FORMAT_R16_SFLOAT, rw);
@@ -656,6 +658,24 @@ bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFormat color_for
         for (int k = 0; k < set_frames; k++)
             ok = ok && make_img(set.frame[k], w, h, color_format,
                                 rw | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    int ring = 2;
+    if (ok) {
+        if (!is_auto) {
+            for (int i = 2; i < State::kFrameRing; i++)
+                ok = ok && make_img(fg.frames[i], w, h, color_format, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            if (ok) ring = State::kFrameRing;
+        } else {
+            bool ring_ok = true;
+            for (int i = 2; i < State::kFrameRing; i++)
+                ring_ok = ring_ok && make_img(fg.frames[i], w, h, color_format, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            if (ring_ok) {
+                ring = State::kFrameRing;
+            } else {
+                for (int i = 2; i < State::kFrameRing; i++) drop_img(fg.frames[i]);
+                logf("vk: frame interpolation: extra ring images (%ux%u) unavailable; using copy path", w, h);
+            }
+        }
+    }
     if (!ok) {
         fg.failed = true;
         drop_size();
@@ -664,11 +684,11 @@ bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFormat color_for
         logf("vk: frame interpolation: its images (%ux%u) were not made: off", w, h);
         return false;
     }
-    fg.w = w, fg.h = h, fg.mult = mult, fg.auto_slots = is_auto;
+    fg.w = w, fg.h = h, fg.mult = mult, fg.frame_ring = ring, fg.auto_slots = is_auto;
     fg.color_format = color_format;
     if (color_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32)
         logf("vk: frame interpolation: 10-bit PQ color buffers (%ux%u, Vulkan format %u)", w, h, (unsigned)color_format);
-    for (int i = 0; i < State::kFrameRing; i++) to_general(cmd, fg.frames[i].image);
+    for (int i = 0; i < fg.frame_ring; i++) to_general(cmd, fg.frames[i].image);
     for (int i = 0; i < 2; i++) to_general(cmd, fg.lumas[i].image), to_general(cmd, fg.flows[i].image);
     for (OutSet& set : fg.sets)
         for (Img& t : set.frame)
@@ -2212,6 +2232,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     static const char* clock_env = getenv("RX_VK_FG_GAME_CLOCK");
     static const bool clock_off = clock_env && env_value_off(clock_env);
     const ClockPlace place = fixed_clock(fg.clock, game_at, game_wait, now, gap, clock_off);
+    const bool zero_copy = fg.frame_ring == State::kFrameRing;
     OutSet* set;
     int cur_ring;
     {
@@ -2221,11 +2242,15 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         set->game_ring = -1;
         set->busy = true;
         fg.next_set = (fg.next_set + 1) % 3;
-        cur_ring = pick_frame_ring(fg.have_prev, fg.prev_ring, fg.sets);
-        if (cur_ring < 0) {
-            set->busy = false;
-            fg.cv.notify_all();
-            return false;
+        if (zero_copy) {
+            cur_ring = pick_frame_ring(fg.have_prev, fg.prev_ring, fg.sets);
+            if (cur_ring < 0) {
+                set->busy = false;
+                fg.cv.notify_all();
+                return false;
+            }
+        } else {
+            cur_ring = fg.cur;
         }
     }
     // (the multiplier the sets were made for, ensure_size above: the row read again here could be one step up by now, the
@@ -2317,9 +2342,16 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
             set->game[k] = t[k] > 0.999f;
             set->due[k] = at[k] + fg.game_ns;
             if (set->game[k]) {
-                set->show_image[k] = fg.frames[cur_ring].image;
-                set->show_view[k] = fg.frames[cur_ring].view;
-                set->game_ring = cur_ring;
+                if (zero_copy) {
+                    set->show_image[k] = fg.frames[cur_ring].image;
+                    set->show_view[k] = fg.frames[cur_ring].view;
+                    set->game_ring = cur_ring;
+                } else {
+                    const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                        {0, 0, 0}, {uw, uh, 1}};
+                    vkCmdCopyImage(cmd, fg.frames[cur_ring].image, VK_IMAGE_LAYOUT_GENERAL, set->frame[k].image,
+                                   VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+                }
                 continue;
             }
             if (fsr) continue;   // (made above, into this slot)

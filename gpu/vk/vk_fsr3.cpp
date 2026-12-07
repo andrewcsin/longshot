@@ -1030,7 +1030,7 @@ bool fsr3_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, Vk
     } disturbed;
     fsr3::Inputs ai;
     ai.color = f.color, ai.depth = f.depth, ai.motion = f.motion;
-    ai.output_format = fsr3::output_storage_format();
+    ai.output_format = VK_FORMAT_R16G16B16A16_SFLOAT;
     ai.render_width = f.width, ai.render_height = f.height;
     ai.upscale_width = ow, ai.upscale_height = oh;
     ai.jitter[0] = f.jitter[0], ai.jitter[1] = f.jitter[1];

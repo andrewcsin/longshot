@@ -150,6 +150,7 @@ MkwVkEngList* list_begin(const MkwVkEngListDesc* d) {
     bi.pInheritanceInfo = secondary ? &inherit : nullptr;
     if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) return nullptr;
     EngList* l = new EngList();
+    state_gens_fresh(l->state, l->ubo_gen);
     l->cmd = cb;
     l->census_site = d ? d->census_site : 0;
     l->frame_value = value;

@@ -50,6 +50,13 @@ uint64_t* ubo_gen_for(const NvnState& s) {
     if (!ref_states.count(&s)) asked_for_other++;
     return ref_ubo[&s].data();
 }
+std::atomic<uint64_t> fake_state_gen_base{0};
+void state_gens_fresh(NvnState& s, uint64_t* ubo_gen) {
+    const uint64_t base = fake_state_gen_base.fetch_add(1ull << 32, std::memory_order_relaxed) + (1ull << 32);
+    s.bind_gen = base, s.rt_serial = base;
+    for (int k = 0; k < kNvnStages; k++) s.tex_gen[k] = base, s.ssbo_gen[k] = base;
+    for (int k = 0; k < 8; k++) ubo_gen[k] = base;
+}
 } // namespace mkwvk
 
 namespace {
@@ -204,6 +211,14 @@ MkwVkEngList* begin(uint64_t site, bool secondary = false) {
 struct Ref {
     NvnState s{};
     Ref() { ref_states.insert(&s); }
+    explicit Ref(const EngList& l) {
+        ref_states.insert(&s);
+        s.bind_gen = l.state.bind_gen;
+        s.rt_serial = l.state.rt_serial;
+        std::memcpy(s.tex_gen, l.state.tex_gen, sizeof s.tex_gen);
+        std::memcpy(s.ssbo_gen, l.state.ssbo_gen, sizeof s.ssbo_gen);
+        std::memcpy(ref_ubo[&s].data(), l.ubo_gen, sizeof l.ubo_gen);
+    }
     ~Ref() { ref_states.erase(&s); }
     void buffers(uint32_t kind, int32_t stage, int32_t first, int32_t n, const MkwVkEngRange* r) {
         nvn_p_bind_bufs p{};
@@ -245,9 +260,16 @@ void binds_reach_list_state() {
     check(!engine_group_on(0) && !engine_group_on(64), "no groups when kGroups is empty");
     MkwVkEngList* h = begin(0x80123456);
     EngList& l = *eng_list(h);
+    const uint64_t base = l.state.bind_gen;
+    check(base != 0 && l.state.rt_serial == base && l.state.tex_gen[0] == base && l.state.ssbo_gen[0] == base &&
+              l.ubo_gen[5] == base,
+          "list_begin takes fresh state generations");
+    MkwVkEngList* h2 = begin(0x80123456);
+    check(eng_list(h2)->state.bind_gen != base, "consecutive list_begin calls get distinct bind_gen bases");
+    e.list_discard(h2);
     check(l.census_site == 0x80123456 && !l.secondary && l.cmd && l.owner, "the list as begun");
     check(state_of(l.cmd) == RECORDING, "the list's command buffer is recording");
-    Ref ref;
+    Ref ref(l);
 
     // (the brief's binds: two uniform buffers of stage 5 from slot 2, one texture of stage 0 at slot 1)
     const MkwVkEngRange r[2] = {{0x20001000, 0x100}, {0x20002000, 0x100000000ull}};
@@ -260,15 +282,15 @@ void binds_reach_list_state() {
               l.state.ubo[5][2].index == 2 && l.state.ubo[5][3].addr == 0x20002000 && l.state.ubo[5][3].size == 0x100000000ull,
           "state.ubo[5][2..3] hold the ranges");
     check(l.state.tex[0][1] == 0x7f00000001ull, "state.tex[0][1] holds the handle");
-    check(ref.s.bind_gen == 3 && l.state.bind_gen == 3 && l.state.tex_gen[0] == 3 && l.ubo_gen[5] == 2,
-          "bind_gen 3, tex_gen[0] 3, stage 5's uniform generation 2");
+    check(ref.s.bind_gen == base + 3 && l.state.bind_gen == base + 3 && l.state.tex_gen[0] == base + 3 && l.ubo_gen[5] == base + 2,
+          "bind_gen base+3, tex_gen[0] base+3, stage 5's uniform generation base+2");
     same_binds(l, ref, "the binds leave the state op_apply leaves");
 
     // (the same again: nothing moves; then every kind, a slot of -1 (the call's 0xffffffff), past its kind's length, a stage
     // out of range, a run past the end, as op_apply has them)
     e.bind_buffers(h, MKWVK_ENG_UNIFORM, 5, 2, 2, r);
     e.bind_handles(h, MKWVK_ENG_TEXTURE, 0, 1, 1, th);
-    check(l.state.bind_gen == 3, "the same binds again move nothing");
+    check(l.state.bind_gen == base + 3, "the same binds again move nothing");
     struct B {
         bool handles;
         uint32_t kind, stage, first, n;
@@ -341,7 +363,7 @@ void two_lists_interleaved_one_thread() {
     EngList& b = *eng_list(hb);
     check(a.owner && a.owner == b.owner && a.owner->kind == CtxKind::Direct, "one engine context for the thread's lists");
     check(a.cmd != b.cmd, "each list its own command buffer");
-    Ref ra, rb;
+    Ref ra(a), rb(b);
     for (int k = 0; k < 16; k++) {
         const bool to_b = k & 1;
         const MkwVkEngRange r{0x1000000ull * (to_b ? 2 : 1) + (uint64_t)k * 0x100, 0x40};
@@ -451,7 +473,8 @@ void lists_on_threads_apart() {
             }
             const bool own = ubos == 1 && texs == 1 && l.state.ubo[stage][slot].addr == ((uint64_t)(t + 1) << 40 | (uint64_t)i << 8) &&
                              l.state.ubo[stage][slot].size == 0x100 + (uint64_t)t &&
-                             l.state.tex[stage][i % 128] == ((uint64_t)(t + 1) << 32 | (uint64_t)i) && l.state.bind_gen == 2;
+                             l.state.tex[stage][i % 128] == ((uint64_t)(t + 1) << 32 | (uint64_t)i) &&
+                             (l.state.bind_gen & 0xFFFFFFFFull) == 2 && (l.state.bind_gen >> 32) != 0;
             check(own, "a list holds its own binds and no other list's");
         }
     // (each thread used only its own pools)

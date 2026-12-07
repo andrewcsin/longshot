@@ -780,7 +780,6 @@ struct UbUpdate {
     uint64_t dst;
     std::vector<uint8_t> bytes;
 };
-void state_gens_fresh(NvnState& s, uint64_t* ubo_gen);   // (below, with use_queue_state)
 /// (longshot) The replay's state of the stream being replayed, in the stream block (vk_direct_ctx.h): the replay's, every
 /// thread's own context's, read and written under replay_mu as these globals were (replay_stream_init makes it before any
 /// thread records, its state the replay's); a Direct context's its own, its state own_state
@@ -1626,16 +1625,6 @@ uint64_t occ_open_oldest(const NvnState* except) {
         if (&t != except && t.occ_on) m = std::min(m, t.occ_first);
     return m;
 }
-/// (longshot) A state's generations made afresh from a base no other state has had: a queue's (use_queue_state) and a Direct
-/// stream's own state (ReplayStream). The caches keyed on a state's generations, and those keyed on its address too (vk_bank.cpp's
-/// pointer_table memo, per thread: vk_bank.cpp is stamped), never take another state's entries, even one made where a freed one was
-std::atomic<uint64_t> state_gen_base{0};
-void state_gens_fresh(NvnState& s, uint64_t* ubo_gen) {
-    const uint64_t base = state_gen_base.fetch_add(1ull << 32, std::memory_order_relaxed) + (1ull << 32);
-    s.bind_gen = base, s.rt_serial = base;
-    for (int k = 0; k < kNvnStages; k++) s.tex_gen[k] = base, s.ssbo_gen[k] = base;
-    for (int k = 0; k < 8; k++) ubo_gen[k] = base;
-}
 /// The state the replay goes on with: its queue's. (The draw path's caches made afresh: they are keyed on the state's
 /// counters, which the queues' states share no order of.)
 void use_queue_state(uint64_t queue) {
@@ -1875,6 +1864,17 @@ uint64_t* ubo_gen_for(const NvnState& s) {
     if (&s == rs.cur_state) return rs.cur_ubo_gen;
     if (&s == &state) return rs.state_ubo_gen_arr.data();
     return q_ubo_gens[&s].data();
+}
+/// (longshot) A state's generations made afresh from a base no other state has had: a queue's (use_queue_state), a Direct
+/// stream's own state (ReplayStream), and an engine list's state (engine_api.cpp). The caches keyed on a state's generations,
+/// and those keyed on its address too (vk_bank.cpp's pointer_table memo, per thread: vk_bank.cpp is stamped), never take
+/// another state's entries, even one made where a freed one was.
+std::atomic<uint64_t> state_gen_base{0};
+void state_gens_fresh(NvnState& s, uint64_t* ubo_gen) {
+    const uint64_t base = state_gen_base.fetch_add(1ull << 32, std::memory_order_relaxed) + (1ull << 32);
+    s.bind_gen = base, s.rt_serial = base;
+    for (int k = 0; k < kNvnStages; k++) s.tex_gen[k] = base, s.ssbo_gen[k] = base;
+    for (int k = 0; k < 8; k++) ubo_gen[k] = base;
 }
 void ub_thread_off() {
     ub_limit = 0;

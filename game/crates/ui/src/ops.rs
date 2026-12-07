@@ -465,8 +465,8 @@ pub struct NodeProps {
     pub no_title_bar: bool,
     /// A Window's `popOut={false}`: its title bar has no pop-out box, so it stays in the game's picture.
     pub no_pop_out: bool,
-    /// A Window's `popOutOnTop`: popped out, its system window stays above every other (the game's in full screen
-    /// too), as its mod's author chose; else it is a window like any (the game's covers it when the game is in front).
+    /// A Window's `popOutOnTop`: popped out, its system window is asked to stay above ordinary windows, as its mod's
+    /// author chose; else it is a window like any (the game's covers it when the game is in front).
     pub pop_out_on_top: bool,
     pub dock: Option<Dock>,
     pub pass_input: bool,

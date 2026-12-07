@@ -296,9 +296,11 @@ it changes; the host's window thread sets it while the cursor shows over the win
 `popouts` (`npopouts`, version 12) are the windows popped out that are mounted, every present while they are
 (`MkwUiPopoutAsk`, 48 bytes: `key`, `size` and `drag` in virtual px, `title`, `flags`); the renderer hands them to
 `MkwVkHost.popouts`, which opens a system window for a new key, closes one no longer asked and sizes and titles each as
-asked. `flags` (version 15) holds `MKW_UI_POPOUT_ON_TOP` while the window's mod gives it `popOutOnTop`: the host keeps
-that system window above every other (Windows: `WS_EX_TOPMOST`, `HWND_TOPMOST`; SDL: `SDL_SetWindowAlwaysOnTop`), set on
-the one open when it changes.
+asked. `flags` (version 15) holds `MKW_UI_POPOUT_ON_TOP` while the window's mod gives it `popOutOnTop`: the host asks
+for that system window to stay above ordinary windows (Windows: `WS_EX_TOPMOST`, then `HWND_TOPMOST` or `HWND_NOTOPMOST`,
+recorded once `SetWindowPos` took it, a refusal tried again; SDL: `SDL_SetWindowAlwaysOnTop`, not asked on native
+Wayland or an SDL without it), and asks the one open again when it changes. It is a request: how it stacks with a
+full-screen game is the system's (the window manager's under X11; the driver's with exclusive full screen on Windows).
 
 ## Idle frames
 

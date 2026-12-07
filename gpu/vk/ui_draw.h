@@ -231,8 +231,8 @@ typedef struct MkwUiPopoutAsk {
     uint32_t ntitle;
     uint32_t flags;           /* (version 15) MKW_UI_POPOUT_*: how the host shows it (a change applies to the one open) */
 } MkwUiPopoutAsk;
-#define MKW_UI_POPOUT_ON_TOP 1u   /* its mod's popOutOnTop: the system window stays above every other, the game's in full
-                                     screen too (Windows: topmost; SDL: always on top) */
+#define MKW_UI_POPOUT_ON_TOP 1u   /* its mod's popOutOnTop: the system window asked to stay above ordinary windows
+                                     (Windows: topmost; SDL: always on top); with a full-screen game, the system decides */
 
 /* What the UI asks of the renderer, as of the last tick done (72 bytes). Its texts are UTF-8, not NUL-terminated, and live
    until the next game_ui_present */
@@ -275,7 +275,8 @@ MKW_UI_ASSERT(sizeof(MkwUiInput) == 144 && offsetof(MkwUiInput, keys) == 48 && o
                offsetof(MkwUiInput, compose_caret) == 84 && offsetof(MkwUiInput, taken) == 88 && offsetof(MkwUiInput, now_ns) == 96 &&
                offsetof(MkwUiInput, popouts) == 104 && offsetof(MkwUiInput, pointer_in) == 120 && offsetof(MkwUiInput, focus_in) == 128 &&
                offsetof(MkwUiInput, nrepeat_keys) == 116 && offsetof(MkwUiInput, repeat_keys) == 136 &&
-               sizeof(MkwUiPopoutIn) == 16 && sizeof(MkwUiPopoutAsk) == 48 && offsetof(MkwUiPopoutAsk, title) == 32,
+               sizeof(MkwUiPopoutIn) == 16 && sizeof(MkwUiPopoutAsk) == 48 && offsetof(MkwUiPopoutAsk, title) == 32 &&
+               offsetof(MkwUiPopoutAsk, flags) == 44,
                "MkwUiInput: input.rs's InputC");
 MKW_UI_ASSERT(sizeof(MkwUiOutput) == 88 && offsetof(MkwUiOutput, popouts) == 72 && offsetof(MkwUiOutput, ime_rect) == 8 && offsetof(MkwUiOutput, copy) == 24 &&
                offsetof(MkwUiOutput, nlabel) == 48 && offsetof(MkwUiOutput, focus) == 56 &&

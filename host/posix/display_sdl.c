@@ -969,8 +969,16 @@ static void popouts_turn(void) {
         ReleaseSRWLockExclusive(&pop_lock);
         if (resize) hos_sdl_set_window_size(w, uw, uh);
         if (retitle) hos_sdl_set_window_title(w, title);
-        /* (popOutOnTop: above every window, the game's in full screen too, or back among them; before it is first shown) */
-        if (retop && !hos_sdl_window_on_top(w, top) && top) hos_log("display: a pop-out window cannot stay on top here: %s", hos_sdl_error());
+        /* (popOutOnTop: asked to stay above ordinary windows, or back among them; before it is first shown. Where there is no
+           such ask (an old SDL, native Wayland) it is a window like any, said once) */
+        if (retop) {
+            static int unasked_said;
+            const int got = hos_sdl_window_on_top(w, top);
+            if (got < 0 && top && !unasked_said)
+                unasked_said = 1, hos_log("display: pop-out windows cannot be asked to stay on top here (video driver %s, or no "
+                                          "SDL_SetWindowAlwaysOnTop): they stay windows like any", hos_sdl_video_driver());
+            else if (!got) hos_log("display: a pop-out window's stay-on-top (%s) was refused: %s", top ? "on" : "off", hos_sdl_error());
+        }
         if (pix) {
             if (first) hos_sdl_show_window(w);
             hos_sdl_window_blit(w, pix, (int)pw, (int)ph, (int)pw * 4, POP_BACKGROUND);

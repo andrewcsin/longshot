@@ -73,8 +73,8 @@ pub struct PopoutAsk {
     /// Its title bar but for its boxes, virtual px (left, top, right, bottom): a press there moves the system window,
     /// which the host does (the UI moves no popped-out window).
     pub drag: [f32; 4],
-    /// Its mod's `popOutOnTop`: the system window stays above every other, the game's in full screen too
-    /// ([`popout::ON_TOP`]); a change applies to the one open.
+    /// Its mod's `popOutOnTop`: the system window asked to stay above ordinary windows ([`popout::ON_TOP`]; with
+    /// a full-screen game the system decides); a change applies to the one open.
     pub on_top: bool,
 }
 

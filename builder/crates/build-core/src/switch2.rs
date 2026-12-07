@@ -1569,6 +1569,67 @@ mod tests {
         assert_eq!(read_flash(&f, 0x13040), None);
     }
 
+    #[test]
+    fn a_calibration_that_describes_no_stick_is_passed_over() {
+        let f = Fake::default();
+        // (the left's factory block erased: all ones, a neutral of 4095 that would hold the stick to one side)
+        let erased = [0xffu8; 0x40];
+        let mut right = [0u8; 0x40];
+        // (neutral 0x800 0x810, max 0x5dc 0x5dc, min 0x5dc 0x5dc)
+        right[0x28..0x31].copy_from_slice(&[0x00, 0x08, 0x81, 0xdc, 0xc5, 0x5d, 0xdc, 0xc5, 0x5d]);
+        // (the player's left blank: neutral 0x800, no reach either way)
+        let mut blank = [0u8; 0x40];
+        blank[0] = 0xb2;
+        blank[1] = 0xa1;
+        blank[2..11].copy_from_slice(&[0x00, 0x08, 0x80, 0, 0, 0, 0, 0, 0]);
+        // (the player's right with its x's neutral at 3500, off the middle of the scale)
+        let mut off = [0u8; 0x40];
+        off[0] = 0xb2;
+        off[1] = 0xa1;
+        off[2..11].copy_from_slice(&[0xac, 0x0d, 0x80, 0xdc, 0xc5, 0x5d, 0xdc, 0xc5, 0x5d]);
+        f.answers.borrow_mut().extend([
+            Err(Fail::Timeout),
+            Ok(flash(0x13080, &erased)),
+            Ok(flash(0x130c0, &right)),
+            Err(Fail::Timeout),
+            Ok(flash(0x1fc080, &off)),
+        ]);
+        let c = calibrate(&f);
+        assert_eq!((c.lx, c.ly), (Axis::default(), Axis::default()), "an erased factory block");
+        assert_eq!((c.rx.neutral, c.ry.neutral), (2048.0, 2064.0), "the factory's under a player's off the scale");
+        assert_eq!((c.rx.max, c.ry.min), (1500.0, 1500.0));
+        // (the erased left stick reads at rest where the default puts it, not pinned to one side)
+        let rest = report(&c, &canned([0; 4], 2048, 2048, [0; 3], [0; 3])).unwrap();
+        assert_eq!(rest.axes[..2], [0, 0]);
+        // (a player's block over a good factory's that describes no stick: the factory's. Blank; x's end up at 5048,
+        // past the report's 4095; x right and y with no reach up)
+        let player = |x: (u16, u16, u16), y: (u16, u16, u16)| {
+            let mut b = [0u8; 0x40];
+            b[0] = 0xb2;
+            b[1] = 0xa1;
+            for (k, (a, c)) in [(x.0, y.0), (x.1, y.1), (x.2, y.2)].into_iter().enumerate() {
+                b[2 + 3 * k..5 + 3 * k].copy_from_slice(&[a as u8, (a >> 8) as u8 | (c << 4) as u8, (c >> 4) as u8]);
+            }
+            b
+        };
+        for (block, why) in [
+            (blank, "blank"),
+            (player((3000, 2048, 1500), (2048, 1500, 1500)), "an end past 4095"),
+            (player((2048, 1500, 1500), (2048, 100, 1500)), "y with no reach up"),
+        ] {
+            let f = Fake::default();
+            f.answers.borrow_mut().extend([
+                Err(Fail::Timeout),
+                Ok(flash(0x13080, &right)),
+                Err(Fail::Timeout),
+                Ok(flash(0x1fc040, &block)),
+                Err(Fail::Timeout),
+            ]);
+            let c = calibrate(&f);
+            assert_eq!((c.lx.neutral, c.ly.neutral, c.lx.max, c.ly.min), (2048.0, 2064.0, 1500.0, 1500.0), "{why}");
+        }
+    }
+
     /// A report as the controller sends it: buttons at 5..8, sticks at 11.., the sensor at 0x31.
     fn canned(buttons: [u8; 4], lx: u16, ly: u16, accel: [i16; 3], gyro: [i16; 3]) -> Vec<u8> {
         let mut d = vec![0u8; 0x40];

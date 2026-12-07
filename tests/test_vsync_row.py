@@ -109,7 +109,8 @@ DlssWhy dlss_why() { return why; }
 void logf(const char*, ...) {}
 namespace headset { bool is = false; bool on() { return is; } }   // (vk_headset.h)
 // (the device's policy, device_policy.h: vsync_auto_fifo, on with NVIDIA's driver on Linux)
-struct { struct { bool vsync_auto_fifo = false; } policy; } dev;
+enum class Sw { vsync_auto_fifo };
+struct { struct { bool vsync_auto_fifo = false; bool set(Sw) const { return false; } } policy; } dev;
 /* RUNS */
 /* MOST */
 /* CAPPED */

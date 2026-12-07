@@ -64,6 +64,7 @@ FIXTURE_HEAD = r'''
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -110,7 +111,7 @@ struct Policy {   // (device_policy.h's acquire_ahead: the PC's default, acquire
 };
 struct Device { int device = 1; VkSwapchainKHR swapchain = 1; uint64_t swapchain_generation = 0; Extent swap_extent;
     struct { uint32_t vendorID = 0; } props;
-    std::vector<VkSemaphore> swap_rendered{901, 902, 903, 904}; QueueLock present_mu, presenter_queue_mu;
+    std::vector<VkSemaphore> swap_rendered{901, 902, 903, 904}; QueueLock present_mu, presenter_queue_mu, present_queue_mu;
     VkPresentModeKHR swap_mode = VK_PRESENT_MODE_IMMEDIATE_KHR; Policy policy; } dev;
 struct Frame { VkCommandPool pool = 11; VkCommandBuffer cmd = 12; VkFence done = 13; VkSemaphore acquired = 0, retired_acquire = 0; };
 namespace fps_stats { enum { kGpuWait, kPace }; }
@@ -126,6 +127,7 @@ int64_t now_ns = 0;   // (the model's clock: only the waits move it, and the fra
 int64_t fps_clock() { return now_ns; }
 thread_local int64_t present_shown_at = 0, present_shown_wait = 0;   // (do_present's: the game's present, for the pacer)
 int64_t pace_cap_period() { return 0; }   // (the pacer's period at the hand-over: none in this model)
+int present_wait_back(bool) { return 0; }   // (under FIFO the present waited for, at the hand-over: its own in this model)
 std::vector<std::string> logs;
 template<class... T> void logf(const char* f, T... a) {
     char b[1024];
@@ -140,6 +142,7 @@ bool present_thread_on() { return true; }   // (on every PC since #1763)
 struct Lost {};
 int lost_reports = 0;
 [[noreturn]] void device_lost() { ++lost_reports; throw Lost{}; }
+void present_gate_signal_locked(uint64_t) {}   // (the present gate, #3298: off here, every hand-over's value 0)
 int problems = 0;
 void problem(const char* what) {   // (the first 12 said)
     if (++problems <= 12) std::printf("FAIL (%s, %s): %s\n", PLATFORM, MODE, what);
@@ -314,6 +317,7 @@ void presenter_run() {   // (the presenter thread's turn: the present handed ove
     presenter_presented = false;
     const bool copied = true;
     VkResult res = model_present(index, sc);
+    if (!gate_signalled) gate_signal();   // (presenter_loop's, right after its present: the present gate, #3298)
     presenter_lk = &lk;
     struct Off { ~Off() { presenter_lk = nullptr; } } off;
 @@LOOP_TAIL@@
@@ -323,7 +327,7 @@ bool present_out(uint32_t index, std::unique_lock<QueueLock>& qk, OutputTrialSou
     if (!qk.owns_lock()) problem("the present made without the queue's lock");
     if (!present_copy_done) problem("present_image's present without its copy's fence: not handed to the presenter");
     qk.unlock();
-    present_hand_off(index, present_copy_done, 0, 0, {trial.generation});
+    present_hand_off(index, present_copy_done, 0, 0, {trial.generation}, 0);
     if (presenter.trial.generation != trial.generation) problem("trial receipt lost at hand-over");
     return true;
 }
@@ -728,7 +732,7 @@ def fixture(replay, windows, mode):
     idle = block(replay, "bool presenter_wait_idle(std::unique_lock<std::mutex>& lk, int limit_ms = 0) {")
     idle = (idle.replace("presenter.cv.wait_for(lk, std::chrono::milliseconds(limit_ms), idle)", "model_wait(lk, idle)")
                 .replace("presenter.cv.wait(lk, idle);", "if (!model_wait(lk, idle)) problem(\"a hand-over waits without end\");"))
-    hand = block(replay, "void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial) {")
+    hand = block(replay, "void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial, uint64_t gate) {")
     hand = hand.replace('::mkwvk::cxx_escape::spawn_needed("presenter", presenter_loop);', "")
     drain = block(replay, "bool present_thread_drain() {")
     loop = block(replay, "void presenter_loop() {")

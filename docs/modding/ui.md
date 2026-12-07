@@ -65,7 +65,7 @@ and `margin`, `hideWithGame`. A slot's: `mod` and `name` (the slot's owner and i
 | `Scroll` | its children scrolled (`axis`: `"block"`, `"inline"`, `"both"`; `follow: "end"` for a log) |
 | `Canvas` | free drawing, `onDraw(d)` as [below](#free-drawing-canvas), its colours tokens too (`"$accent"`) |
 | `ButtonPrompt` | the player's controller's glyph for an action, or a key cap (`action`, `keyName`) |
-| `Window` | a window: `title`, `x`, `y`, `width`, `height`, `resizable`, `dock` (`"top"`, `"bottom"`, `"start"`, `"end"`), `passInput`, `closeOn`, `onClose`, `onMove`, `onResize` |
+| `Window` | a window: `title`, `x`, `y`, `width`, `height`, `resizable`, `dock` (`"top"`, `"bottom"`, `"start"`, `"end"`), `passInput`, `closeOn`, `titleBar`, `popOut`, `popOutOnTop`, `onClose`, `onMove`, `onResize` |
 | `TabsBase` | the kit's `Tabs`, for now drawn by the engine: use the kit's |
 | `World` | a label over a point of the world: `at` (a point, or an actor the game follows), `offset`, `maxDistance`, `fade`, `occlude` (`"hide"`, `"fade"`, `"none"`, `"depth"`: drawn in the scene), `metres`; display only |
 | `Slot` | a place other mods fill by its `name` (`mount(el, { surface: "slot", mod, name })`), as tall as they are; their controls join its window's focus |
@@ -732,7 +732,7 @@ mount(element, options?): Mounted
 |---|---|---|
 | `"hud"` | any node | over the game, under the Insert menu, in a cell of the screen's 3x3 grid (`region`), `anchor` across it, `margin` from the edges; hidden with the game's HUD unless `hideWithGame: false`; never takes input; 8 a mod |
 | `"world"` | a `World` | over a point of the world ([below](#world-labels-over-the-world)); 64 a mod |
-| `"window"` | a `Window` | floating (or `fullscreen`), with a title bar the game draws; input only while it has the focus ([below](#windows-and-the-games-input)); 4 a mod |
+| `"window"` | a `Window` | floating (or `fullscreen`), with a title bar the game draws (none with `titleBar={false}`); input only while it has the focus ([below](#windows-and-the-games-input)); 4 a mod |
 | `"settings"` | any node | the mod's page, which the host lays into its place: the Insert menu's body is `system/menu`'s, a mod's page in the Mods tab is a `ModPage` of it; one a mod |
 | `"debug"` | a `Window` | the mod's debug page ([below](#a-debug-page)); one a mod |
 | `"slot"` | any node | into another mod's (or its own) `Slot`: `{ mod, name }` ([below](#slots-mods-ui-together)) |
@@ -760,6 +760,81 @@ A HUD root hides while the game hides its own HUD (a cutscene, a movie) and show
 with `hideWithGame: false` (a speedrun timer). A mod's own `hideGameHud()` does not hide the mods' HUD. World roots
 hide with it too; windows do not.
 
+### The game's action ring: showActionPrompt
+
+The ring of face buttons the game shows near the bottom of the picture ("Check", "Talk", "Finish") is the game's own
+screen. `showActionPrompt(button, command)` (`ui.hud`) puts a command on it, on one of the Switch's buttons, while the
+handle is held, in place of what the game asks there:
+
+```ts
+import { showActionPrompt } from "longshot/ui";
+
+const prompt = showActionPrompt("Y", "FatalBlow");   // "Finish" on Switch Y, as on Ganon's final blow
+// ...
+prompt.release();                                    // the ring is the game's again
+```
+
+The ring draws it as it draws its own: the button where the player's controls put it (the Layout preset's place on the
+ring), its icon in the player's Button prompts, and the command's text in the player's language. Where the game shows no
+ring (Link has nothing to talk to or check), the ring opens for the prompt, and the game does not close it while the
+prompt is held. `button` is `"A"`, `"B"`, `"X"` or `"Y"` (the ring has no icon for any other). The newest prompt held,
+of all mods, shows: the ring shows one command at a time, as the game's does. Releasing it gives the ring to the one held
+before it, or back to the game, and a mod's prompts go when it stops.
+
+**The command** is a label of the game's `LayoutMsg/DoCommand_00.msbt`: one of the game's (`Talk`, `Check`, `Open`,
+`Grab`, `Take`, `Dive`, `Ride`, `PullOut`, `FatalBlow` ...), or one your mod adds to that file with
+[`text`](content.md#texts) from its content module, in every language:
+
+```ts
+// src/content.ts
+import { text } from "longshot/content";
+text({ file: "LayoutMsg/DoCommand_00.msbt", label: "MyMod_Read", text: { en: "Read", fr: "Lire" } });
+
+// src/main.ts
+const prompt = showActionPrompt("Y", "MyMod_Read");
+```
+
+A name is letters, digits and `_`, at most 63 bytes. A name the file does not have sets no text: the label keeps the
+last text the ring showed, so check your label's name (the game's own lookup fails quietly). The game keeps each name
+it was shown for the rest of the run, so a run takes at most 256 different names, of all mods together. After that, a
+new one throws `LimitError` (a name shown before still works): show a fixed set of commands, not names made up as you
+go.
+
+**The press.** A prompt is only a picture: pressing the button still does what the game would. To make the press your
+mod's, take it with an [input filter](input.md#changing-what-the-game-reads-a-filter) while the prompt shows, by the
+Switch button's name, which follows the player's controls as the ring does:
+
+```ts
+import { pad } from "longshot/input";
+
+const filter = pad.intercept((draft) => {
+  if (draft.buttons.y) {
+    draft.buttons.y = false;   // (the game does not see it)
+    // ... your action
+  }
+});
+```
+
+**A game build without it.** The ring takes a prompt only in the game builds Longshot places its hooks in. On another,
+`showActionPrompt` throws `NotAvailableError`: catch it, and leave the button to the game there, since the player sees no
+prompt for your press:
+
+```ts
+import { NotAvailableError } from "longshot";
+
+try {
+  prompt = showActionPrompt("Y", "MyMod_Read");
+} catch (err) {
+  if (!(err instanceof NotAvailableError))
+    throw err;
+  // no prompt: no filter on Y either
+}
+```
+
+The example [quick-note](examples/quick-note) shows "Read" on Y in play and reads a note when it is pressed. In a mod's
+tests, the fake game's `game.actionPrompt` is the prompt shown (`{ button, command }`, null for none), and
+`game.allowActionPrompt(false)` is a build whose ring cannot show one.
+
 ### The player's HUD layout
 
 The player can move each HUD root to another region, or hide it, on the Mods tab's **HUD layout** page. The place is kept
@@ -780,6 +855,36 @@ End and the shoulders switch its `Tabs`, Esc and B close it (what is open inside
 window by its title bar and, when `resizable`, resizes it; `onMove` and `onResize` tell the mod, and its `x`, `y`,
 `width` and `height` props win again when they change. A `fullscreen` window fills the screen and is never dragged.
 The player closing a window always closes it: `isOpen` turns false and `onClose` hears it after, as a notice.
+
+Where the host can show a window in a system window of its own (a desktop), the title bar has a pop-out box left of the
+close box: the player moves the window out of the game's picture, and the same box (or its close box, Esc or B) puts it
+back. `popOut={false}` takes that box away, for a window made for the game's picture (a popped-out one comes back).
+A popped-out window is a window like any: when the player clicks the game, the game's window covers it, so with the game
+in full screen on one monitor it is out of view until the player switches to it (Alt+Tab). `popOutOnTop` asks the system
+to keep it above ordinary windows instead, other programs' too while it is out (Windows: a topmost window; Linux under
+X11: SDL's always on top): for a window the player keeps an eye on while playing (a timer, a tracker). It is a request,
+and over the game in full screen the system decides: on Windows the game's window is an ordinary one, so the pop-out stays
+above it in borderless full screen, while in exclusive full screen the driver may give exclusive mode up while the pop-out
+shows (in our runs on NVIDIA it kept it and the pop-out stayed visible); under X11 the window manager decides, and one
+that puts a focused full-screen window above every other covers it as soon as the player clicks the game. Two windows on
+top cannot both be above each other. Native Wayland has no such request, so there it is a window like any. Leave it out
+for a window the player puts on a second monitor or looks at now and then. A change applies to the window already out.
+`titleBar={false}` takes the whole bar away (its title, close box and pop-out box), its contents starting at its top: a
+popup or a menu of the mod's own (a window draws no fill of its own: give it a `background` in its style, such as
+`$card`). The player cannot drag it, so place it with `x`, `y` or `dock`; Esc, B and its
+`closeOn` key close it while it has the focus, so mount it with `focus: true` when the player opens it, and give it a
+way to close a mouse can reach (a Close button). With `passInput` the game keeps the keys and the controller, so
+neither Back nor `closeOn` reaches it: such a window needs a Close control (or an action of the mod's) of its own.
+
+```tsx
+// (practice_menu: a keybind setting of the mod's; its key opens the menu and, pressed in it, closes it)
+mount(
+  <Window titleBar={false} width={760} closeOn="practice_menu">
+    <PracticeMenu />
+  </Window>,
+  { open: true, focus: true },
+);
+```
 
 ## World: labels over the world
 
@@ -850,6 +955,9 @@ open and the status. A new generation forgets the declarations and rows kept (th
   next, then drawn; `undefined` until then. `page` null reads nothing. `first` false: a page made ready while another is shown, read
   after it. A declaration or a row that reads the same as in the generation before keeps its object, so its line is not
   drawn again.
+- `warm(pages, lay?, keysOf?)`: pages laid out before they are wanted, one a frame while the menu is closed and again
+  after each new generation (their declarations only; their rows are read as they are shown), so a page opened is drawn
+  the frame after, not two. The Insert menu warms its tabs at its start.
 - `useRows(keys, select)`: `select` of those rows as kept, drawn again only when its result changes (shallowly). After
   a new generation it gives the rows kept from before until the page is read again (a row never read is read then).
 - `useStatus()`, `useStatusOf(select)`, `useMenu()`: the status, what `select` takes of it (drawn again only when that

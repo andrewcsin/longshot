@@ -87,6 +87,12 @@ float hos_sdl_window_scale(void *window);
 float hos_sdl_window_density(void *window);
 /* a press at (x, y), window units, moves the window when drag says so (SDL_SetWindowHitTest): 1 set */
 int hos_sdl_window_drag(void *window, int (*drag)(void *window, int x, int y, void *data), void *data);
+/* SDL's video driver ("x11", "wayland", ...; "none" before SDL's video started) */
+const char *hos_sdl_video_driver(void);
+/* (a pop-out window's popOutOnTop) asked to stay above ordinary windows, or back among them (SDL_SetWindowAlwaysOnTop;
+   the window manager decides how it stacks with a full-screen window): 1 asked, 0 SDL refused (hos_sdl_error says why),
+   -1 no such ask here (an SDL older than 2.0.16, or native Wayland: nothing asked) */
+int hos_sdl_window_on_top(void *window, int on);
 /* bgra (w x h, stride bytes, premultiplied) over background (0xRRGGBB) on the window's surface, scaled to it: 1 shown */
 int hos_sdl_window_blit(void *window, const uint8_t *bgra, int w, int h, int stride, uint32_t background);
 int hos_sdl_wait_event(HosSdlEvent *e, int timeout_ms);   /* 1 when there was one */
@@ -133,8 +139,18 @@ void hos_sdl_pads_update(void);
 int hos_sdl_pad_button(void *pad, int button);
 int16_t hos_sdl_pad_axis(void *pad, int axis);
 const char *hos_sdl_pad_name(void *pad);
-/* Connection diagnostics only: hardware GUID and active mapping name, never a serial number or device path. */
-void hos_sdl_pad_log_connection(void *pad, int motion, int steam);
+/* Connection diagnostics only: hardware GUID, active mapping name, and already-queried connect metadata; never a device
+   serial number or device path. */
+typedef struct {
+    int32_t id;
+    uint32_t serial;   /* process-local monotonic open counter, not a hardware serial number */
+    uint16_t vendor, product;
+    int wireless, virtual_pad, type, vib_kind, battery, motion, steam;
+} HosSdlPadDiag;
+static inline const char *hos_sdl_pad_transport(int wireless) {
+    return wireless == 1 ? "wireless" : wireless == 0 ? "wired" : "unknown";
+}
+void hos_sdl_pad_log_connection(void *pad, const HosSdlPadDiag *diag);
 int32_t hos_sdl_pad_id(void *pad);
 void hos_sdl_pad_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms);
 /* (HD rumble, host/pad_sdl.c) the pad's SDL_GetGamepadType / SDL_GameControllerGetType, in the loaded SDL's numbers (0

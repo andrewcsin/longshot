@@ -37,6 +37,7 @@ inline void slot_begin(uint64_t) {}
 inline void slot_done() {}
 inline uint64_t produced() { return 0; }
 struct OwnSlot { OwnSlot() {} ~OwnSlot() {} };   // (a scope, as the real one)
+template <class F> bool post_slot_begin(const F&) { return false; }   // (no recorder: the slot begun here)
 enum Mode { OFF, THREAD, DEFER };
 inline Mode mode() { return OFF; }   // (RX_VK_RECORDER: no recorder)
 inline bool wait_part(uint64_t) { return true; }   // (RX_VK_RECORDER_PARTS: no recorder thread here, every part submitted by the replay)
@@ -87,7 +88,9 @@ void pipelines_undrawn_tick() {}
 void cmd_fast_begin_recording() {}
 void desc_span_fast_begin_recording() {}
 void ubo_ssbo_fast_begin_recording() {}
+void span_heat_plain_begin_recording() {}
 void draw_overhead_lean_begin_recording() {}
+void push_words_bulk_begin_recording() {}
 void mesh_conv_begin_recording() {}   // (vk_draw.cpp: RX_VK_MESH_CONV read for the recording)
 VKAPI_ATTR VkResult VKAPI_CALL vkResetDescriptorPool(VkDevice,VkDescriptorPool,VkDescriptorPoolResetFlags) { return VK_SUCCESS; }
 VKAPI_ATTR void VKAPI_CALL vkDestroyDescriptorPool(VkDevice,VkDescriptorPool,const VkAllocationCallbacks*) {}
@@ -135,6 +138,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetFences(VkDevice,uint32_t,const VkFence*){r
 VKAPI_ATTR VkResult VKAPI_CALL vkWaitSemaphores(VkDevice,const VkSemaphoreWaitInfo* info,uint64_t){require(info->semaphoreCount==1 && *info->pValues<=batch_flushed,"held batch must be submitted before its GPU wait");read_pending();pending.clear();return VK_SUCCESS;}
 VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandPool(VkDevice,VkCommandPool,VkCommandPoolResetFlags){return VK_SUCCESS;}
 VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer,const VkCommandBufferBeginInfo*){return VK_SUCCESS;}
+[[noreturn]] void device_lost(const char* why) {
+    std::fprintf(stderr, "FAIL: device_lost: %s\n", why);
+    std::exit(1);
+}
+[[noreturn]] void fatal_end(const char* why) {
+    std::fprintf(stderr, "FAIL: fatal_end: %s\n", why);
+    std::exit(1);
+}
 /* RECORDING_WAIT */
 /* RECORDING_BEGIN */
 /* BACKEND */

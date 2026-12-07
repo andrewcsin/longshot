@@ -4,7 +4,9 @@ GetThreadTimes counts in the scheduler's ticks (15.625 ms), so a 0.2 ms callback
 CPU: three of those in a minute stopped system/menu and mod-inspector. Builds the clock's own code as it is, as for
 Windows, over a fake PC: a timestamp counter, a monotonic clock, the thread's cycle count (which stands still while the
 thread is off its core) and a GetThreadTimes that steps by whole ticks. A second run has no usable cycle count (a system
-that does not keep one): the clock is then the monotonic one, never the ticks.
+that does not keep one): the clock is then the monotonic one, never the ticks. The frame trace's main-thread CPU time
+(hos_thread_times_of, main_cpu_ms) reads the same cycle count, of the thread it is asked for, not of the one that reads:
+a 2 ms frame across a tick reads 2 ms, not 0 or 15.6, and not the 7 ms the reading thread ran meanwhile.
 
 python -I -B tests/test_thread_cpu_clock.py [--cc gcc]
 """
@@ -35,6 +37,8 @@ typedef struct { uint32_t dwLowDateTime, dwHighDateTime; } FILETIME;
 /* the fake PC: a 3 GHz counter, the monotonic clock and what this thread has run, all in ns */
 #define TICK 15625000LL
 static int64_t wall = 5000000000LL, ran = 0;
+/* what the game's main thread (handle 1) has run, apart from `ran`, the thread that reads: they are not the same thread */
+static int64_t target_ran = 123456789LL;
 static int no_cycles;
 static void run(int64_t ns) { wall += ns, ran += ns; }
 static void preempted(int64_t ns) { wall += ns; }
@@ -43,10 +47,9 @@ static uint64_t fake_tsc(void) { run(10); return (uint64_t)wall * 3; }
 #define HOS_RDTSC() fake_tsc()
 static HANDLE GetCurrentThread(void) { return 0; }
 static BOOL QueryThreadCycleTime(HANDLE h, unsigned long long *cycles) {
-    (void)h;
     run(30);
     if (no_cycles) return 0;
-    *cycles = (unsigned long long)ran * 3;
+    *cycles = (unsigned long long)(h == (HANDLE)1 ? target_ran : ran) * 3;
     return 1;
 }
 static BOOL GetThreadTimes(HANDLE h, FILETIME *c, FILETIME *e, FILETIME *k, FILETIME *u) {
@@ -68,6 +71,19 @@ static BOOL CloseHandle(HANDLE h) { (void)h; return 1; }
 
 /* ---- host/hos_thread.c's own ---- */
 @CLOCK@
+/* ---- */
+
+/* (the frame trace's thread table, for hos_thread_times_of: one thread, the fake PC's own) */
+typedef struct { int unused; } SRWLOCK;
+static void AcquireSRWLockShared(SRWLOCK *l) { (void)l; }
+static void ReleaseSRWLockShared(SRWLOCK *l) { (void)l; }
+typedef struct HosThread { char name[32]; HANDLE handle; int64_t vc_wait_total, blocked_total; } HosThread;
+static HosThread main_thread = {"sead::MainThread", (HANDLE)1, 0, 0};
+static HosThread *threads[1] = {&main_thread};
+static int nthreads = 1;
+static SRWLOCK threads_lock;
+/* ---- host/hos_thread.c's own ---- */
+@TIMES@
 /* ---- */
 
 static int failed;
@@ -116,6 +132,20 @@ int main(int argc, char **argv) {
         fprintf(stderr, "FAIL: %lld ns shown as the kernel's over 0.2 ms of work\n", (long long)kernel);
         failed = 1;
     }
+    /* (the frame trace's main-thread CPU time, hos_thread_times_of: a 2 ms frame across a tick reads 2 ms, not 0 or 15.6.
+       The game's thread works 2 ms while the thread that reads works 7 ms: the 2 ms are the target's, not the reader's) */
+    if (!no_cycles) {
+        int64_t a[3], b[3];
+        near_tick(1000000);
+        if (!hos_thread_times_of("sead::MainThread", a)) fprintf(stderr, "FAIL: the main thread not found\n"), failed = 1;
+        target_ran += 2000000;
+        run(7000000);
+        hos_thread_times_of("sead::MainThread", b);
+        if (b[2] - a[2] < 1990000 || b[2] - a[2] > 2010000) {
+            fprintf(stderr, "FAIL: a 2 ms frame (the reader ran 7 ms) read as %lld ns of the main thread's CPU\n", (long long)(b[2] - a[2]));
+            failed = 1;
+        }
+    }
     if (!failed) printf("PASS: %s\n", no_cycles ? "without a cycle count" : "from the thread's cycle count");
     return failed;
 }
@@ -132,7 +162,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="thread-cpu-clock-") as tmp:
         c = Path(tmp) / "fixture.c"
         exe = Path(tmp) / "fixture.exe"
-        c.write_text(FIXTURE.replace("@CLOCK@", clock), encoding="utf-8")
+        times = between(source, "int hos_thread_times_of(const char *name, int64_t out[3]) {", "void hos_thread_destroy(")
+        c.write_text(FIXTURE.replace("@CLOCK@", clock).replace("@TIMES@", times), encoding="utf-8")
         subprocess.run([a.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", str(c), "-o", str(exe)],
                        check=True)
         failed = [mode for mode in ([], ["no-cycles"]) if subprocess.run([str(exe), *mode]).returncode]

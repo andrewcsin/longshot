@@ -130,7 +130,7 @@ static int sens_from_file;   /* (mouse_setup: <user>/mouse_sens.txt was there) *
 static void mouse_sens_keys(void) {
     static int prev_minus, prev_plus, from_env = -1;
     if (from_env < 0) {
-        from_env = getenv("HOS_MOUSE_SENS") && atof(getenv("HOS_MOUSE_SENS")) > 0;
+        from_env = getenv("HOS_MOUSE_SENS") && atof(getenv("HOS_MOUSE_SENS")) > 0 && isfinite(atof(getenv("HOS_MOUSE_SENS")));
         if (!from_env && sens_from_file && HOS_SETTING(mouse_sensitivity, -1) >= 0) {   /* (the game is there to take it) */
             if (hos_mouse_sens > 0 && fabs(hos_mouse_sens - 1.0) > 0.01 && HOS_SETTING(mouse_sensitivity, 100) == 100)
                 mouse_sens_set(hos_mouse_sens);
@@ -276,12 +276,12 @@ static void mouse_setup(void) {   /* (once: the sensitivity kept in <user>/mouse
         FILE *f = fopen(path, "r");
         if (f) {
             double v;
-            if (fscanf(f, "%lf", &v) == 1 && v > 0) hos_mouse_sens = v;
+            if (fscanf(f, "%lf", &v) == 1 && v > 0 && isfinite(v)) hos_mouse_sens = v;
             fclose(f);
             sens_from_file = 1;
         }
         const char *e = getenv("HOS_MOUSE_SENS");
-        if (e && atof(e) > 0) hos_mouse_sens = atof(e);
+        if (e && atof(e) > 0 && isfinite(atof(e))) hos_mouse_sens = atof(e);
     }
 }
 
@@ -293,20 +293,87 @@ double hos_mouse_sensitivity(void) {
     double s = hos_mouse_sens;
     if (s > 0) return s;
     const char *e = getenv("HOS_MOUSE_SENS");
-    s = e && atof(e) > 0 ? atof(e) : HOS_SETTING(mouse_sensitivity, 100) / 100.0;
+    s = e && atof(e) > 0 && isfinite(atof(e)) ? atof(e) : HOS_SETTING(mouse_sensitivity, 100) / 100.0;
     return s < 0.1 ? 0.1 : s > 5 ? 5 : s;
 }
 
 /* (game-core's menus.rs) The item carousel, shown while L or R is held in play (Q or R on the keyboard), ran a frame: for 100 ms
    on (its frames come each one) the mouse's motion steers nothing (read_input), since a pointing stick held over runs its
-   choice to the row's end; the wheel turns it. Windows tells the host so; Linux has no carousel wheel yet, so there the
-   mouse still steers as before (Longshot #2672) */
+   choice to the row's end (Longshot #2672). The motion and the wheel press the row's D-pad Left and Right instead
+   (item_choice_buttons) */
 static volatile LONG64 item_choice_ns;
 void hos_mouse_item_choice_shown(void) { InterlockedExchange64(&item_choice_ns, hos_now_ns()); }
 int hos_mouse_item_choice(void) {
     const int64_t at = InterlockedCompareExchange64(&item_choice_ns, 0, 0);
     return at && hos_now_ns() - at < 100000000;
 }
+
+/* (the item carousel's steps) One scheduler for the row's presses of D-pad Left and Right, from the mouse's motion across
+   (Controls' Mouse turns items) and the wheel's notches: a press ITEM_PRESS_NS long, the next ITEM_STEP_NS after it began
+   at the earliest (the row slides meanwhile), all on the host's clock. The controller's reads come from more than one of
+   the game's threads, so the state is item_lock's */
+enum { ITEM_STEP_COUNTS = 120, ITEM_PRESS_NS = 60000000, ITEM_STEP_NS = 120000000, ITEM_WHEEL_MOST = 6 };
+static SRWLOCK item_lock = SRWLOCK_INIT;
+static double item_motion;          /* the motion not yet turned, in counts at Mouse sensitivity 1, at most one step */
+static int8_t item_wheel[ITEM_WHEEL_MOST];   /* the wheel's notches waiting, oldest first: -1 left, 1 right */
+static int item_wheel_n;
+static int item_press;              /* the press that began last: -1 left, 1 right, 0 none */
+static int item_press_mouse;        /* it is the motion's, not the wheel's */
+static int64_t item_press_ns;       /* when it began */
+
+/* (read_input's, for this thread's read: the item carousel's frames run and the player's input is the game's there; the
+   captured mouse's motion is the player's there too. npad_states presses the row by them, once the toggles have spoken) */
+static __thread int item_row_live, item_mouse_live;
+
+/* mouse_stick, with the row shown: motion across, right positive. While a step is pressed or sliding it is dropped, so a
+   flick never leaves a turn to come once the mouse has stopped */
+static void item_choice_motion(double counts, int64_t now) {
+    if (counts == 0 || !isfinite(counts)) return;
+    AcquireSRWLockExclusive(&item_lock);
+    if (item_press_ns && now - item_press_ns < ITEM_STEP_NS) item_motion = 0;
+    else {
+        item_motion += counts;
+        if (item_motion > ITEM_STEP_COUNTS) item_motion = ITEM_STEP_COUNTS;
+        if (item_motion < -ITEM_STEP_COUNTS) item_motion = -ITEM_STEP_COUNTS;
+    }
+    ReleaseSRWLockExclusive(&item_lock);
+}
+
+/* (game-core's menus.rs, Windows) the wheel's notches over the row, positive away from the player: to the left. Each is
+   kept in turn, never netted against one the other way: at the row's end the first moves nothing and the second does */
+void hos_mouse_item_wheel(int notches) {
+    AcquireSRWLockExclusive(&item_lock);
+    const int8_t way = notches > 0 ? -1 : 1;
+    for (int64_t left = llabs((long long)notches); left > 0 && item_wheel_n < ITEM_WHEEL_MOST; left--)
+        item_wheel[item_wheel_n++] = way;
+    ReleaseSRWLockExclusive(&item_lock);
+}
+
+/* npad_states, at every read, once the toggles have said what is held: the D-pad bits the row is pressed with now. `row`:
+   the carousel is open (L or R in the report) and the player's input is the game's; `mouse`: the captured mouse's motion is
+   the player's there too. Without them what waited is dropped, and a press of theirs ends */
+static uint64_t item_choice_buttons(int row, int mouse, int64_t now) {
+    uint64_t bits = 0;
+    AcquireSRWLockExclusive(&item_lock);
+    const int motion = row && mouse && HOS_SETTING(mouse_item_choice, 1);
+    if (!row) item_wheel_n = 0, item_press = 0;
+    if (!motion) {
+        item_motion = 0;
+        if (item_press_mouse) item_press = 0;
+    }
+    if (row && (!item_press_ns || now - item_press_ns >= ITEM_STEP_NS)) {
+        item_press = item_press_mouse = 0;
+        if (item_wheel_n) {   /* (the wheel's notches first, each its own press) */
+            item_press = item_wheel[0];
+            memmove(item_wheel, item_wheel + 1, --item_wheel_n * sizeof *item_wheel);
+        } else if (fabs(item_motion) >= ITEM_STEP_COUNTS) item_press = item_motion > 0 ? 1 : -1, item_press_mouse = 1;
+        if (item_press) item_motion = 0, item_press_ns = now;
+    }
+    if (item_press && now - item_press_ns < ITEM_PRESS_NS) bits = 1ULL << (item_press > 0 ? B_RIGHT : B_LEFT);
+    ReleaseSRWLockExclusive(&item_lock);
+    return bits;
+}
+/* (end of the item carousel's steps) */
 
 static int mouse_stick(int32_t *rx, int32_t *ry, int pointing) {
     static int64_t next_tick;
@@ -323,8 +390,11 @@ static int mouse_stick(int32_t *rx, int32_t *ry, int pointing) {
         /* (a mod's pointer capture has the mouse's motion: host/pad_mods.h hos_pointer_held) */
         if (hos_pointer_held()) dx = dy = 0, captured = 1;
         else captured = hos_mouse_take(&dx, &dy);
+        if (captured && hos_mouse_item_choice())
+            item_choice_motion((invert_x ? -(double)dx : (double)dx) * hos_mouse_sens, now);
         if (pointing != was_pointing) look_x = look_y = 0, was_pointing = pointing;
-        if (!captured) look_x = look_y = 0;
+        /* (over the item row nothing builds up: a held push came through, and turned it, whenever its frames paused) */
+        if (!captured || hos_mouse_item_choice()) look_x = look_y = 0;
         else if (pointing) {
             const double k = hos_mouse_sens * 0.03;
             look_x += (invert_x ? -dx : dx) * k;
@@ -855,6 +925,43 @@ static void xinput_read(int64_t now, uint64_t *raw, int32_t s[4], int *pads) {
 #endif
 }
 
+/* (longshot) Whether Windows' Xbox mode (its gaming full screen experience) is on, asked of Windows at most once a
+   second. In it a controller's input goes only to the process in front: the builder reads the pads from the background,
+   and its SDL3 opens them but reads them at rest whichever way it asks (XInput, Windows.Gaming.Input, GameInput), so
+   nothing pressed reached the game (#3399: an MSI Claw 8 EX; an Xbox pad the same). The game, in front, gets XInput's
+   presses, so pads_read reads XInput beside SDL while it is on. Through its API set, loaded once: a Windows without it is
+   never in Xbox mode. On pads_read's thread, as its own statics. tests/test_xinput_xbox_mode.py */
+typedef int(WINAPI *XboxModeFn)(void);
+#define XBOX_MODE_ASK_NS 1000000000LL
+static int xbox_mode_on(int64_t now) {
+#ifdef __EMSCRIPTEN__
+    (void)now;
+    return 0;
+#else
+    static XboxModeFn active;
+    static int looked, on;
+    static int64_t asked;
+    if (asked && now - asked < XBOX_MODE_ASK_NS) return on;
+    asked = now;
+    if (!looked) {
+        looked = 1;
+#ifdef _WIN32   /* (System32's) */
+        HMODULE m = LoadLibraryExA("api-ms-win-gaming-experience-l1-1-0.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+#else
+        HMODULE m = LoadLibraryA("api-ms-win-gaming-experience-l1-1-0.dll");
+#endif
+        if (m) active = (XboxModeFn)GetProcAddress(m, "IsGamingFullScreenExperienceActive");
+    }
+    const int was = on;
+    on = active && active();
+    if (on != was)
+        hos_log(on ? "hid: Windows' Xbox mode is on: XInput's controllers are read in the game too (Windows gives their "
+                     "input only to the window in front, not to the builder's SDL)"
+                   : "hid: Windows' Xbox mode is off: XInput's controllers are left to SDL again");
+    return on;
+#endif
+}
+
 /* (longshot) The right stick pushed past half way, by its main axis, as an input of its own (HOS_PAD_RS_*), the way the
    player holds it: the Invert camera rows undone, so up is up. Only the Ocarina controls row's N64 / GameCube plays them
    (oc_notes); no control binds them */
@@ -865,6 +972,22 @@ static uint64_t pad_right_stick_way(const int32_t s[4]) {
     const int32_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
     if (ax <= 16384 && ay <= 16384) return 0;
     return 1ULL << (ax > ay ? (x > 0 ? HOS_PAD_RS_RIGHT : HOS_PAD_RS_LEFT) : (y > 0 ? HOS_PAD_RS_UP : HOS_PAD_RS_DOWN));
+}
+
+/* (longshot) The left stick pushed one way, as an input of its own (HOS_PAD_LS_*) the Insert menu moves on as on the
+   D-pad (gpu/vk/vk_ui_keys.h pad_ways); no control binds it. x and y as the game has them (dead zone and range applied,
+   y up). A way is taken once the stick is past half its travel, the way it leans most, and held (held: the last read's)
+   until that axis comes back under 30 percent, so a stick resting near the line or turning toward a diagonal does not
+   press again */
+static uint64_t pad_left_stick_way(int32_t x, int32_t y, uint64_t held) {
+    enum { ON = 16384, OFF = 9830 };
+    if (held & 1ULL << HOS_PAD_LS_UP && y > OFF) return 1ULL << HOS_PAD_LS_UP;
+    if (held & 1ULL << HOS_PAD_LS_DOWN && y < -OFF) return 1ULL << HOS_PAD_LS_DOWN;
+    if (held & 1ULL << HOS_PAD_LS_LEFT && x < -OFF) return 1ULL << HOS_PAD_LS_LEFT;
+    if (held & 1ULL << HOS_PAD_LS_RIGHT && x > OFF) return 1ULL << HOS_PAD_LS_RIGHT;
+    const int32_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+    if (ax <= ON && ay <= ON) return 0;
+    return 1ULL << (ax > ay ? (x > 0 ? HOS_PAD_LS_RIGHT : HOS_PAD_LS_LEFT) : (y > 0 ? HOS_PAD_LS_UP : HOS_PAD_LS_DOWN));
 }
 
 static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
@@ -899,13 +1022,15 @@ static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_inp
     }
     /* Polling XInput alongside SDL causes double-reads and conflicting button mappings when Steam Input
        or controller wrappers emulate an XInput controller for a pad SDL is already reading.
-       Only poll XInput when SDL has no open controllers, unless HOS_XINPUT=1 is explicitly requested. */
+       Only poll XInput when SDL has no open controllers, unless HOS_XINPUT=1 is explicitly requested, or in Windows'
+       Xbox mode, where SDL's read at rest and only the game, in front, gets XInput's presses (xbox_mode_on, #3399). */
     static int poll_xinput_env = -1;
     if (poll_xinput_env < 0) poll_xinput_env = env_on("HOS_XINPUT");
     int xinput_pads = 0;
-    if (!sdl_pads || poll_xinput_env) xinput_read(now, &raw, s, &xinput_pads);
+    if (!sdl_pads || poll_xinput_env || xbox_mode_on(now)) xinput_read(now, &raw, s, &xinput_pads);
     if (!sdl_pads && xinput_pads > 0) controlled = xinput_pads;   /* (XInput-only: no SDL pad to count it) */
     raw |= pad_right_stick_way(s);
+    raw |= pad_left_stick_way(s[0], s[1], (uint64_t)(uint32_t)pad_raw_now & HOS_PAD_LS_MASK);
     /* (while the ocarina waits for a note and the stick plays them: the stick is the notes', not the camera's) */
     if (oc_consumed_pads & HOS_PAD_RS_MASK) s[2] = s[3] = 0;
     InterlockedExchange(&pad_raw_now, (LONG)raw);
@@ -1235,6 +1360,7 @@ static void aim_invert(uint64_t buttons, int32_t stick[4]) {
 static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     *buttons = *taps = 0;
     memset(stick, 0, 4 * sizeof *stick);
+    item_row_live = item_mouse_live = 0;   /* (set below, where the player's mouse and keys are the game's) */
     sprint_now = 0;
     sprint_excluded = 0;
     input_in_front = 0;
@@ -1382,7 +1508,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
         captured = mouse_stick(&mouse[2], &mouse[3], (int)((*buttons | *taps | toggles.latched) >> B_L & 1));
         if (deck_builtin_input) mouse[2] = mouse[3] = 0;   /* (taken for the pointer's sake, never the camera's) */
         int hos_mouse_item_choice(void);
-        if (hos_mouse_item_choice()) mouse[2] = mouse[3] = 0;   /* (the item carousel: the wheel's, not the motion's) */
+        if (hos_mouse_item_choice()) mouse[2] = mouse[3] = 0;   /* (the item carousel: the motion steps it, never holds the stick) */
         if (captured) stick_max(stick, mouse);
     }
     /* (the side buttons in the game's menus; not with Mouse camera Off, where no button of the mouse is a control) */
@@ -1398,6 +1524,11 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     for (int i = 0; i < HOS_SW_N; i++)   /* (captured or not: a press held as the capture ended still counts) */
         if (bound_down(i, 1)) *buttons |= 1ULL << i;
     last_buttons = *buttons;   /* (the mouse's bound buttons included: the next read's native camera gate) */
+    /* (the item carousel: the motion only from a mouse captured here, not the Deck's own or one a mod holds) */
+    int hos_mouse_item_choice(void);
+    item_row_live = !hos_input_held() && hos_mouse_item_choice();
+    int hos_mouse_captured_now(void);   /* display.c: now, not at mouse_stick's last tick: Esc lets it go between two */
+    item_mouse_live = as_stick && captured && hos_mouse_captured_now() && !deck_builtin_input && !hos_pointer_held();
     if (bound_down(HOS_KEY_SPRINT, 1)) sprint_now |= SPRINT_KEY, player_used();
     /* (the left stick's and the camera's keys: WASD and the arrows or IJKL by default; the movement keys tilt the stick
        less while Link walks: game_walk_read) */
@@ -1410,10 +1541,12 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     const int32_t keys[4] = {move[0], move[1], cx * 32767, cy * 32767};
     stick_max(stick, keys);
     if (keys[0] || keys[1] || keys[2] || keys[3]) player_used();
-    /* (longshot, mouse_native.c) the keys and the pads are the right stick too: while they turn the camera, its angles are
-       the native mouse's new start, so the two do not undo each other */
-    hos_mouse_native_stick(stick[2] != 0 || stick[3] != 0);
 done:
+    /* (longshot, mouse_native.c) the keys and the pads are the right stick too: while they turn the camera, its angles are
+       the native mouse's new start, so the two do not undo each other. On every way out, behind another window too: there
+       the pads alone (Controller in background) turned it, and the native camera put its angles back each frame, so the
+       stick only wiggled it (Longshot #3334) */
+    hos_mouse_native_stick(stick[2] != 0 || stick[3] != 0);
     return;   /* (the report still needs this snapshot for oc_pad_word) */
 }
 
@@ -1495,6 +1628,10 @@ static void npad_states(Ctx *c) {
         /* Pause/map must release shield/aim before the game's menu reads input. */
         const uint64_t pause = buttons & ~toggles.previous & ((1ULL << B_PLUS) | (1ULL << B_MINUS));
         buttons = hold_toggle_apply(&toggles, buttons, enabled, reset || pause) | taps;
+        /* (the item carousel's presses, by the L and R the game is given: a Toggle's second press closes the row in this
+           report, with no press in it. After the toggles, so none latches them) */
+        const int item_row = item_row_live && (buttons & ((1ULL << B_L) | (1ULL << B_R))) != 0;
+        buttons |= item_choice_buttons(item_row, item_row && item_mouse_live, hos_now_ns());
         aim_invert(buttons, stick);   /* (#1084: the ZR the game is given, a Toggle's latch and its release included) */
         const int free_camera = free_camera_on();
         const int flying = flight_jump_shortcut(&buttons, flight_mode(), menu_open, free_camera);

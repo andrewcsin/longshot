@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0x573f38cffb3b61bbull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0xaaa89d00d31f3e07ull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -33,6 +33,7 @@ typedef struct LsSettings {
     int32_t mouse_aim_sensitivity;           /* mouse_aim_sensitivity (controls: host) */
     int32_t invert_mouse_vertical;           /* invert_mouse_vertical (controls: host) */
     int32_t invert_mouse_horizontal;         /* invert_mouse_horizontal (controls: host) */
+    int32_t mouse_item_choice;               /* mouse_item_choice (controls: host) */
     int32_t invert_camera_x;                 /* invert_camera_x (controls: host) */
     int32_t invert_camera_y;                 /* invert_camera_y (controls: host) */
     int32_t invert_aim_x;                    /* invert_aim_x (controls: host) */
@@ -209,6 +210,7 @@ typedef struct LsSettings {
     int32_t mirror_small_pct;                /* mirror_small_pct (memory-settings: renderer, at the next start) */
     int32_t buffer_mirrors;                  /* buffer_mirrors (memory-settings: renderer, at the next start) */
     int32_t sparse_keep;                     /* sparse_keep (memory-settings: renderer, at the next start) */
+    int32_t mirror_small;                    /* mirror_small (memory-settings: renderer, at the next start) */
     int32_t texture_capture_max_mb;          /* texture_capture_max_mb (memory-settings: renderer, at the next start) */
     int32_t staging_idle_seconds;            /* staging_idle_seconds (memory-settings: renderer, at the next start) */
     int32_t staging_keep_mb;                 /* staging_keep_mb (memory-settings: renderer, at the next start) */
@@ -348,6 +350,7 @@ typedef struct LsSettings {
     X(mouse_aim_sensitivity, "mouse_aim_sensitivity") \
     X(invert_mouse_vertical, "invert_mouse_vertical") \
     X(invert_mouse_horizontal, "invert_mouse_horizontal") \
+    X(mouse_item_choice, "mouse_item_choice") \
     X(invert_camera_x, "invert_camera_x") \
     X(invert_camera_y, "invert_camera_y") \
     X(invert_aim_x, "invert_aim_x") \
@@ -502,6 +505,7 @@ typedef struct LsSettings {
     X(mirror_small_pct, "mirror_small_pct") \
     X(buffer_mirrors, "buffer_mirrors") \
     X(sparse_keep, "sparse_keep") \
+    X(mirror_small, "mirror_small") \
     X(texture_capture_max_mb, "texture_capture_max_mb") \
     X(staging_idle_seconds, "staging_idle_seconds") \
     X(staging_keep_mb, "staging_keep_mb") \

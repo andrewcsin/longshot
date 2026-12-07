@@ -119,7 +119,8 @@ enum Op : uint16_t {
 #undef RX_REC_OP
     OP_COUNT,
     OP_PART = OP_COUNT,   // (RX_VK_RECORDER_PARTS: a part's end and submit, post_part; no vkCmd* call)
-    OP_UPDATE_SET         // (vkUpdateDescriptorSetWithTemplate + vkCmdBindDescriptorSets)
+    OP_UPDATE_SET,        // (vkUpdateDescriptorSetWithTemplate + vkCmdBindDescriptorSets)
+    OP_SLOT_BEGIN         // (RX_VK_RECORDER_SLOT_BEGIN: a recording slot's own resets and begins, post_slot_begin)
 };
 inline const char* op_name(uint32_t op) {
     static const char* const names[] = {
@@ -128,7 +129,8 @@ inline const char* op_name(uint32_t op) {
 #undef RX_REC_NAME
     };
     return op < OP_COUNT ? names[op] : op == OP_PART ? "a part's end and submit"
-         : op == OP_UPDATE_SET ? "descriptor set template update+bind" : "?";
+         : op == OP_UPDATE_SET ? "descriptor set template update+bind"
+         : op == OP_SLOT_BEGIN ? "a recording slot's resets and begins" : "?";
 }
 
 /// (THREAD) where the producer waited for the recorder: each boundary call, then the recorder's own reasons
@@ -180,6 +182,16 @@ inline bool g_stats_log = true;   // (RX_VK_RECORDER_STATS=0: no stats line ever
 /// (THREAD) RX_VK_RECORDER_OWN=1: a recording slot's own command pool resets and begins, and its descriptor pool's reset, at the
 /// slot's reuse, without the wait for the recorder (OwnSlot, below). Read when the mode is: tests change it
 inline bool g_own = false;
+/// (THREAD) RX_VK_RECORDER_RETIRED: a pooled render target's image and views destroyed, when its memory is taken by size, without
+/// the wait for the recorder (Retired, below); on unless =0. mode_init stores it from the switch before it publishes the mode
+/// (release; mode() reads the mode with acquire), so a thread that sees THREAD through mode() sees the switch; false until then,
+/// as with =0 (two threads' mode_init may store it at once, the same value). Tests change it
+inline std::atomic<bool> g_retired{false};
+/// (THREAD, parts) RX_VK_RECORDER_SLOT_BEGIN: a recording slot's own command pool resets and command buffer begins made by the
+/// recorder, in the ring's order (post_slot_begin); on unless =0. mode_init stores it from the switch before it publishes the
+/// mode, as g_retired, so a thread that sees THREAD through mode() sees the switch; false until then, as with =0: the render
+/// thread makes them itself (two threads' mode_init may store it at once, the same value). Tests change it
+inline std::atomic<bool> g_slot_begin{false};
 /// (THREAD) RX_VK_RECORDER_IDLE=wait: with nothing to run the recorder spins 20 us, then waits on W itself (WaitOnAddress; the
 /// futex under host/posix's on Linux), and a publish wakes it; unset or spin: the spin above and a condition variable, as before.
 /// Read when the mode is; off again at the recorder's start without the two functions below: tests change it
@@ -226,13 +238,17 @@ inline int mode_init() {
         if (const char* s = getenv("RX_VK_RECORDER_STATS")) g_stats_log = atoi(s) != 0;
         if (const char* s = getenv("RX_VK_RECORDER_SPIN_US")) g_spin_ns = (uint64_t)std::max(1, atoi(s)) * 1000;
         g_own = env_on("RX_VK_RECORDER_OWN");
+        g_retired.store(env_on_or("RX_VK_RECORDER_RETIRED", 1), std::memory_order_relaxed);
+        g_slot_begin.store(env_on_or("RX_VK_RECORDER_SLOT_BEGIN", 1), std::memory_order_relaxed);
         const char* idle = getenv("RX_VK_RECORDER_IDLE");
         g_idle_wait = idle && !strcmp(idle, "wait");
         g_parts.store(env_on_or("RX_VK_RECORDER_PARTS", 1), std::memory_order_relaxed);
         g_fast.store(env_on_or("RX_VK_RECORDER_FAST", 1), std::memory_order_relaxed);
     }
     int was = -1;
-    if (!g_mode.compare_exchange_strong(was, m, std::memory_order_relaxed)) return was;   // (another thread read it first)
+    // (release: a thread that reads the mode through mode() sees the switches stored above; acquire when another thread read
+    // it first: its stores)
+    if (!g_mode.compare_exchange_strong(was, m, std::memory_order_release, std::memory_order_acquire)) return was;
     if (m == DEFER)
         ::mkwvk::logf("vk: RX_VK_RECORDER=defer: vkCmd* packed and held, drained in order at each command buffer begin, end and "
                       "reset, submit, wait, readback, destruction and replay lock release%s",
@@ -242,10 +258,15 @@ inline int mode_init() {
                       "handed over by part (RX_VK_RECORDER_PARTS): a part's packets at its end, and its end and submit made by "
                       "the recorder; the replay waits for it at a reset, begin, destruction or direct recording, and for a part's "
                       "submit where a wait, a fence or the queue needs it; ring %zu KB, the recorder waits on the ring after %llu "
-                      "us%s%s",
+                      "us%s%s%s%s",
                       g_ring_bytes >> 10, (unsigned long long)(kPartsSpin / 1000),
                       g_poison.load(std::memory_order_relaxed) ? "; packets poisoned once run" : "",
-                      g_own ? "; RX_VK_RECORDER_OWN=1" : "");
+                      g_own ? "; RX_VK_RECORDER_OWN=1" : "",
+                      g_retired.load(std::memory_order_relaxed)
+                          ? ""
+                          : "; RX_VK_RECORDER_RETIRED=0: a pooled target's destroys wait for the recorder",
+                      g_slot_begin.load(std::memory_order_relaxed) ? "; a recording slot's resets and begins made by the recorder"
+                                   : "; RX_VK_RECORDER_SLOT_BEGIN=0: a recording slot's resets and begins made by the render thread");
     else if (m == THREAD)
         ::mkwvk::logf("vk: RX_VK_RECORDER=thread: vkCmd* packed on the replay thread and run in order by a recorder thread; the "
                       "replay waits for it at each command buffer begin, end and reset, submit, wait, readback, destruction and "
@@ -258,7 +279,7 @@ inline int mode_init() {
     return m;
 }
 inline int mode() {
-    const int m = g_mode.load(std::memory_order_relaxed);
+    const int m = g_mode.load(std::memory_order_acquire);   // (mode_init's release: the switches it stored)
     return m >= 0 ? m : mode_init();
 }
 inline bool on() { return mode() != OFF; }
@@ -609,7 +630,7 @@ struct Recorder {
         spin([&] { return cap - (w - (r_seen = R.load(std::memory_order_acquire))) >= need; });
         note_wait(B_RING_FULL, now_ns() - t0, true);
     }
-    /// (the producer, fast POD path) `need` contiguous 16-aligned bytes (sizeof(Packet) <= need <= room); wraps cleanly at tail
+    /// (the producer) `need` contiguous 16-aligned bytes (sizeof(Packet) <= need <= room); wraps cleanly at tail
     Packet* reserve_exact(size_t need) {
         size_t off = (size_t)(w & mask), tail = cap - off;
         if (tail < need) [[unlikely]] {
@@ -1135,6 +1156,36 @@ struct OwnSlot {
     OwnSlot& operator=(const OwnSlot&) = delete;
 };
 
+/// (THREAD, RX_VK_RECORDER_RETIRED on) A pooled render target's image and views destroyed when a new target takes its memory by
+/// size (vk_texture.cpp pool_take_memory). Every packet that names a target was written while it was alive, before it went into
+/// the pool; pool_put keeps the ring's position then (ring_mark). Once the recorder has run past that mark no packet in the ring
+/// names the image or its views, whatever recording read it last (a frame generation pass recorded after the present's), so the
+/// destroys go to the driver without the wait (vkDestroyImageView was the recorder's most waited-for call in the Market, about
+/// 0.15 ms a frame of the replay thread's). Not past it, the switch off, or not the producer: they wait as before. Every other
+/// destroy still waits. tests/recorder_parts_test.cpp
+inline constinit thread_local bool t_retired = false;
+/// (RX_VK_RECORDER_RETIRED) whether Retired may let a pooled target's destroys go without the wait: the recorder thread with the
+/// switch on, its ring and thread made or still to be made (broken, every call is made directly, as without the recorder).
+/// do_present keeps its source past its sweep's reading only then; otherwise the sweep reads the GPU at its call, as before
+inline bool retired_on() { return mode() == THREAD && g_retired.load(std::memory_order_relaxed) &&
+                                    !g_rec.broken.load(std::memory_order_relaxed); }
+constexpr bool retired_call(Bound k) { return k == B_vkDestroyImageView || k == B_vkDestroyImage; }
+/// (the producer) the ring's position after all written so far, for Retired; none (never past) without the ring
+inline uint64_t ring_mark() {
+    const Recorder* g = t_prod;
+    return g ? g->w : UINT64_MAX;
+}
+struct Retired {
+    const bool was = t_retired;
+    explicit Retired(uint64_t mark) {
+        const Recorder* g = t_prod;
+        t_retired = g_retired.load(std::memory_order_relaxed) && g && g->idle_at(mark);
+    }
+    ~Retired() { t_retired = was; }
+    Retired(const Retired&) = delete;
+    Retired& operator=(const Retired&) = delete;
+};
+
 /// (THREAD, parts) the longest a boundary's wait for the parts is (a fence or timeline wait, a fence's reset): a part's submit
 /// can wait behind a present holding the queue's lock; past this the call is made, as it was without the recorder
 constexpr uint64_t kSettleNs = 250000000;
@@ -1153,6 +1204,7 @@ inline void boundary_parts(Bound k) {
     }
     if (parts_unordered(k)) return;
     if (t_own_slot && own_slot_call(k)) return;   // (a slot's own resets: its part waited for, OwnSlot)
+    if (t_retired && retired_call(k)) return;   // (a pooled target's destroys, the recorder past its mark: Retired)
     if (t_settled && (k == B_vkQueuePresentKHR || k == B_vkAcquireNextImageKHR)) return;   // (the presenter: its copy's fence waited)
     if (Recorder* g = t_prod) g->wait_idle(k);
     else g_rec.foreign_wait(k);
@@ -1172,6 +1224,7 @@ inline void boundary(Bound k) {
         else if (g_parts.load(std::memory_order_relaxed)) boundary_parts(k);
         else if (unordered(k)) return;
         else if (t_own_slot && own_slot_call(k)) return;   // (RX_VK_RECORDER_OWN: a slot's own resets, OwnSlot)
+        else if (t_retired && retired_call(k)) return;   // (a pooled target's destroys, the recorder past its mark: Retired)
         else if (Recorder* g = t_prod) g->wait_idle(k);
     }
 }
@@ -1357,6 +1410,29 @@ inline uint64_t post_part(const F& f) {
     g->w += (uint64_t)(end - reinterpret_cast<uint8_t*>(hdr));
     g->flush();
     return ticket;
+}
+/// (THREAD, parts, RX_VK_RECORDER_SLOT_BEGIN on; the producer) A recording slot's own command pool resets and command buffer
+/// begins, f (a closure of values, vk_replay.cpp SlotBegin), into the ring and published: the recorder makes them in the ring's
+/// order, after the slot's last part (its ends and submit, which the producer's recording_wait waited for) and before the
+/// new recording's first packet. The producer waits only for ring room. Not a part: no ticket, nothing counted done. false when not
+/// taken (the switch off, no hand-off by part, no ring): the caller makes the calls itself, as before
+// doc: docs/dev/reference/threads.md#the-hand-off-by-part
+template <class F>
+inline bool post_slot_begin(const F& f) {
+    static_assert(std::is_trivially_copyable_v<F> && std::is_trivially_destructible_v<F>, "a packet holds values only");
+    static_assert(alignof(F) <= alignof(Packet), "a closure aligned beyond the header");
+    if (!g_slot_begin.load(std::memory_order_relaxed) || !parts_wanted() || t_recorder) return false;
+    Recorder* g = t_prod;
+    if (!g || (!g->ready.load(std::memory_order_relaxed) && !g->start()) || !g->parts) return false;
+    constexpr size_t need = (sizeof(Packet) + sizeof(F) + alignof(Packet) - 1) & ~(alignof(Packet) - 1);
+    if (need > g->room) return false;
+    Packet* hdr = g->reserve_exact(need);
+    new (static_cast<void*>(hdr + 1)) F(f);
+    hdr->run = &thunk_at<F>, hdr->op = OP_SLOT_BEGIN, hdr->size = sizeof(Packet);
+    hdr->next = reinterpret_cast<Packet*>(reinterpret_cast<uint8_t*>(hdr) + need);
+    g->w += need;
+    g->flush();
+    return true;
 }
 
 /// One packet being encoded: its copies, then emit() with the closure that makes the call and the direct call. Sync: run at emit, the

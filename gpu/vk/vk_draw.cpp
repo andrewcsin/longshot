@@ -1479,7 +1479,7 @@ bool pcache_load_off() {
         std::string dir;
         const bool looked = pcache_load::needs_cache(sw, preparing, at_create, linux_nvidia, ram_mb, windows_nvidia, file_mb);
         if (looked && windows_nvidia) {
-            cache = pcache_load::nvidia_cache_windows(getenv("LOCALAPPDATA"), &dir);
+            cache = pcache_load::nvidia_cache_windows(getenv("LOCALAPPDATA"), &dir, getenv("__GL_SHADER_DISK_CACHE_PATH"));
         } else if (looked) {
             const char* c = getenv("__GL_SHADER_DISK_CACHE");
             cache = pcache_load::nvidia_cache(c && *c && env_value_off(c), getenv("__GL_SHADER_DISK_CACHE_PATH"),
@@ -5071,6 +5071,7 @@ thread_local int draw_overhead_lean_mode = 1;
 thread_local uint32_t tl_gp_log_div = 0;
 thread_local draw_overhead_lean::CheckStats draw_lean_stats{};
 thread_local ReadSpanTable tl_read_span_table{};
+thread_local bool span_heat_plain = true;   // (RX_VK_SPAN_HEAT_PLAIN, read per recording: add_read_span_heat)
 thread_local uint64_t ubo_ssbo_fast_checks = 0, ubo_ssbo_fast_hits = 0, ubo_ssbo_fast_misses = 0,
                       ubo_ssbo_fast_ub_bypasses = 0, ubo_ssbo_fast_mismatches = 0;
 
@@ -5138,7 +5139,7 @@ inline void ubo_ssbo_fast_log_summary_if_due() {
     const uint64_t stamp = g_bind_stamp_fast.load(std::memory_order_relaxed);
     if (ubo_ssbo_fast_mode == 1) {
         BufferRef b;
-        if (tl_read_span_table.lookup(addr, size, stamp, b)) return b;
+        if (tl_read_span_table.lookup(addr, size, stamp, b, true, span_heat_plain)) return b;
         ReadSpan span{};
         b = gpu_buffer_bind_with_span(addr, size, &span);
         if (span.buf != VK_NULL_HANDLE) tl_read_span_table.insert(addr, span);
@@ -5173,6 +5174,12 @@ void ubo_ssbo_fast_begin_recording() {
     // (HOS_AB=RX_VK_UBO_SSBO_FAST=<v>: each recording runs one way whole)
     const int v = host && host->ab_value ? host->ab_value("RX_VK_UBO_SSBO_FAST", env) : env;
     ubo_ssbo_fast_mode = std::clamp(v, 0, 2);
+}
+void span_heat_plain_begin_recording() {
+    static const int env = draw_overhead_lean::parse_mode(getenv("RX_VK_SPAN_HEAT_PLAIN"));
+    // (HOS_AB=RX_VK_SPAN_HEAT_PLAIN=<v>: each recording runs one way whole)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_SPAN_HEAT_PLAIN", env) : env;
+    span_heat_plain = v != 0;
 }
 void draw_overhead_lean_begin_recording() {
     static const int env = parse_draw_overhead_lean_env();
@@ -6587,6 +6594,18 @@ VkResult own_cache_sdk_pipelines(PFN_vkCreateComputePipelines create, VkDevice d
 /// (longshot) The driver faults the pipeline compiles caught so far (guarded_graphics, guarded_compute): the preparation's
 /// watchdog says so (vk_main.cpp). Outside the unnamed namespace: vk_main.cpp links to it
 int driver_faults() { return st_driver_faults.load(std::memory_order_relaxed); }
+/// (longshot) RAM available for the load marker's pressure heuristic, sampled by vk_programs.cpp's background thread.
+uint64_t probe_load_ram_mb() {
+#ifdef _WIN32
+    return memory_available_mb();
+#else
+    uint64_t avail = 0, swap = 0;
+    const uint64_t host_mb = linux_pressure::read_meminfo(&avail, &swap) ? avail >> 20 : compute_gate::kUnknownMB;
+    const auto group = compute_gate::cgroup_memory("/proc/self/cgroup", "/sys/fs/cgroup",
+                                                   compute_gate::CgroupRoom::ReclaimFileCache);
+    return std::min(host_mb, group.available_mb);
+#endif
+}
 std::atomic<int64_t> st_driver_out_of_memory{0};
 /// (longshot) The guarded driver calls, for vk_shader.cpp and vk_temporal.cpp. Declaring guarded_* itself in the header
 /// is a second function (the definitions sit in the unnamed namespace) and every call in this file is ambiguous.
@@ -6835,6 +6854,34 @@ bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program
     return leg;
 }
 
+// (longshot) RX_VK_PUSH_WORDS_BULK (1, the default): a full push's words are sized once and filled (draw_key.h words_store_all),
+// where words_append grew them one push_back at a time (~19k a frame at Market center, each out of line). =0: words_append;
+// =check: both, compared; the first 20 differences logged, and the counts every 100,000 checks (HOS_AB may flip between recordings)
+thread_local int push_words_bulk_mode = 1;
+thread_local uint64_t push_words_checks = 0, push_words_mismatches = 0;
+void push_words_bulk_begin_recording() {
+    static const int env = draw_overhead_lean::parse_mode(getenv("RX_VK_PUSH_WORDS_BULK"));
+    // (HOS_AB=RX_VK_PUSH_WORDS_BULK=<v>: each recording runs one way whole)
+    const int v = host && host->ab_value ? host->ab_value("RX_VK_PUSH_WORDS_BULK", env) : env;
+    push_words_bulk_mode = std::clamp(v, 0, 2);
+}
+[[gnu::noinline]] void push_words_bulk_check(const Pushed& ps, const std::vector<VkWriteDescriptorSet>& ws) {
+    static thread_local std::vector<uint64_t> words;
+    static thread_local std::vector<uint32_t> at;
+    words_store_all(ws.data(), ws.size(), words, at);
+    if ((words != ps.words || at != ps.at) && ++push_words_mismatches <= 20)
+        logf("vk: push_words_bulk mismatch: %zu writes, %zu words (bulk %zu)", ws.size(), ps.words.size(), words.size());
+    if (++push_words_checks % 100000 == 0)
+        logf("vk: push_words_bulk check: %llu checks, %llu mismatches", (unsigned long long)push_words_checks,
+             (unsigned long long)push_words_mismatches);
+}
+inline void pushed_words_store(Pushed& ps, const std::vector<VkWriteDescriptorSet>& ws) {
+    if (push_words_bulk_mode == 1) return words_store_all(ws.data(), ws.size(), ps.words, ps.at);
+    ps.words.clear(), ps.at.clear();
+    for (const VkWriteDescriptorSet& w : ws) ps.at.push_back((uint32_t)ps.words.size()), words_append(w, ps.words);
+    if (push_words_bulk_mode == 2) push_words_bulk_check(ps, ws);
+}
+
 bool bind_descriptors_lean(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p) {
 #ifdef TRACY_ENABLE
     HT_SCOPE_DRAW("bind_descriptors");
@@ -6863,8 +6910,7 @@ bool bind_descriptors_lean(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Pr
             vkCmdPushDescriptorSetKHR(cmd, bp, p.layout, 0, (uint32_t)wr.writes.size(), wr.writes.data());
         }
         ps.cmd = cmd, ps.layout = p.layout, ps.n = wr.writes.size();
-        ps.words.clear(), ps.at.clear();
-        for (const VkWriteDescriptorSet& w : wr.writes) ps.at.push_back((uint32_t)ps.words.size()), words_append(w, ps.words);
+        pushed_words_store(ps, wr.writes);
         return true;
     }
     static const bool ub_every = ub_snapshot_wanted() && ub_snap_dedup_mode() == 1;
@@ -7038,7 +7084,42 @@ const char* checkpoint_kind(char c) {
          : c == 'p' ? "upscaler's input passes, for network" : c == 'e' ? "upscaler's evaluate, for network"
          : c == 'n' ? "DLSS neural rendering chain, for network"
          : c == 'o' ? "upscaler's output pass, for network"
+         // (the ray tracing work, gpu/vk/vk_rt_*.cpp: R's key is the pass's name, rt_mark)
+         : c == 'L' ? "rt bottom levels' build, count" : c == 'T' ? "rt top level's build, instances"
+         : c == 'O' ? "rt micromaps' build, count" : c == 'M' ? "rt mesh capture, draw of program"
+         : c == 'X' ? "rt mesh capture, transform feedback draw" : c == 'A' ? "rt alpha bits, mesh draw"
+         : c == 'R' ? "rt pass"
          : "?";
+}
+// (the rt passes' names (kind R, rt_mark in vk_rt.h): string literals, each kept once, at the index its markers' key holds.
+// The report reads a name by that index, checked against the count: a ring entry read while a thread writes it (a
+// watchdog's report while the recording goes on) can give one marker's kind and another's key, and an index is safe
+// to read either way, where a pointer would not be)
+constexpr uint32_t kCheckpointNames = 256;
+std::atomic<const char*> checkpoint_names[kCheckpointNames];
+std::atomic<uint32_t> checkpoint_names_n{0};
+std::mutex checkpoint_names_mu;
+uint32_t checkpoint_name_index(const char* name) {
+    const uint32_t n = checkpoint_names_n.load(std::memory_order_acquire);
+    for (uint32_t i = 0; i < n; i++)
+        if (checkpoint_names[i].load(std::memory_order_relaxed) == name) return i;
+    std::lock_guard lk(checkpoint_names_mu);
+    const uint32_t m = checkpoint_names_n.load(std::memory_order_relaxed);
+    for (uint32_t i = n; i < m; i++)
+        if (checkpoint_names[i].load(std::memory_order_relaxed) == name) return i;
+    if (m == kCheckpointNames) return UINT32_MAX;   // (all taken: the report says "?")
+    checkpoint_names[m].store(name, std::memory_order_relaxed);
+    checkpoint_names_n.store(m + 1, std::memory_order_release);
+    return m;
+}
+// (a marker as the report names it: its kind and key; an rt pass's key is its name's index)
+std::string checkpoint_what(char kind, uint64_t key) {
+    char s[192];
+    const char* name = kind == 'R' && key < checkpoint_names_n.load(std::memory_order_acquire)
+                           ? checkpoint_names[key].load(std::memory_order_relaxed) : nullptr;
+    if (name) snprintf(s, sizeof s, "%s %s", checkpoint_kind(kind), name);
+    else snprintf(s, sizeof s, "%s %016llx", checkpoint_kind(kind), (unsigned long long)key);
+    return s;
 }
 
 } // namespace
@@ -7075,6 +7156,11 @@ void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind) {
     const uint32_t seq = ++checkpoint_n, i = (seq - 1) & 0xFFFF;
     checkpoints[i] = {key, texture_frame_no(), seq, kind};
     set_checkpoint(cmd, i, seq);
+}
+
+void checkpoint_name_mark(VkCommandBuffer cmd, const char* name) {
+    if (!checkpoints_on()) return;
+    checkpoint_mark(cmd, checkpoint_name_index(name), 'R');
 }
 
 void buffer_markers_init() {
@@ -7133,8 +7219,7 @@ void buffer_markers_report() {
     logf("vk: device lost: %u markers set, %u reached; the last whose earlier work all finished: %u", n, reached, last_done);
     const auto line = [](const char* what, uint32_t s) {
         const Checkpoint& k = checkpoints[(s - 1) & 0xFFFF];
-        logf("vk:   %s: marker %u (%s %016llx, frame %llu)", what, s, checkpoint_kind(k.kind), (unsigned long long)k.prog,
-             (unsigned long long)k.frame);
+        logf("vk:   %s: marker %u (%s, frame %llu)", what, s, checkpoint_what(k.kind, k.prog).c_str(), (unsigned long long)k.frame);
     };
     for (uint32_t s = last_done > 6 ? last_done - 6 : 1; last_done && s < last_done; s++) line("finished before", s);
     // (from the last finished marker to the first reached one whose earlier work did not finish: what the GPU was running)
@@ -7182,18 +7267,17 @@ void checkpoints_report() {
         const uint32_t i = (uint32_t)(uintptr_t)c.pCheckpointMarker - 1;
         if (i >= (1u << 16)) continue;
         const Checkpoint& k = checkpoints[i];
-        const auto kind = checkpoint_kind;
-        logf("vk:   stage %#x: marker %u (%s %016llx, frame %llu)", (unsigned)c.stage, k.seq, kind(k.kind),
-             (unsigned long long)k.prog, (unsigned long long)k.frame);
+        logf("vk:   stage %#x: marker %u (%s, frame %llu)", (unsigned)c.stage, k.seq, checkpoint_what(k.kind, k.prog).c_str(),
+             (unsigned long long)k.frame);
         // (the ones before it, for context)
         for (uint32_t b = 1; b <= 6; b++) {
             const Checkpoint& o = checkpoints[(i - b) & 0xFFFF];
-            logf("vk:     before: %s %016llx", kind(o.kind), (unsigned long long)o.prog);
+            logf("vk:     before: %s", checkpoint_what(o.kind, o.prog).c_str());
         }
         // (and the ones after it: what the GPU never reached)
         for (uint32_t b = 1; b <= 8; b++) {
             const Checkpoint& o = checkpoints[(i + b) & 0xFFFF];
-            logf("vk:     after: marker %u %s %016llx, frame %llu", o.seq, kind(o.kind), (unsigned long long)o.prog, (unsigned long long)o.frame);
+            logf("vk:     after: marker %u %s, frame %llu", o.seq, checkpoint_what(o.kind, o.prog).c_str(), (unsigned long long)o.frame);
         }
     }
 }
@@ -8342,6 +8426,7 @@ namespace {
 void mesh_conv_begin_recording();   // (below, with the indirect mesh draws' conversion)
 void tex_desc_memo_begin_recording();
 void ubo_ssbo_fast_begin_recording();
+void span_heat_plain_begin_recording();
 thread_local bool g_cmd_fast = true;
 void cmd_fast_begin_recording() {
     static const int env = env_on_or("RX_VK_CMD_FAST", 1) ? 1 : 0;
@@ -8402,7 +8487,9 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     tex_desc_memo_begin_recording();   // (RX_VK_TEX_DESC_MEMO read for the recording; HOS_AB flips between recordings)
     pipe_fast_begin_recording();       // (RX_VK_PIPE_FAST read for the recording; HOS_AB flips between recordings)
     ubo_ssbo_fast_begin_recording();   // (RX_VK_UBO_SSBO_FAST read for the recording; HOS_AB flips between recordings)
+    span_heat_plain_begin_recording();   // (RX_VK_SPAN_HEAT_PLAIN read for the recording; HOS_AB flips between recordings)
     draw_overhead_lean_begin_recording();   // (RX_VK_DRAW_OVERHEAD_LEAN read for the recording; HOS_AB flips between recordings)
+    push_words_bulk_begin_recording();   // (RX_VK_PUSH_WORDS_BULK read for the recording; HOS_AB flips between recordings)
     rec_value = value;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];
@@ -11275,7 +11362,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         // (asked only for a draw with a depth target, the only kind that can be the scene; with no upscaler or frame
         //  generation the scene's other takers too: scene_takers_no_engine, temporal_note_scene_draw's own list)
         const bool temporal_scene_on =
-            draw_overhead_lean::temporal_note_scene_needed(kEnvTemporalOrFg, upscaler_row, opts.framegen,
+            draw_overhead_lean::temporal_note_scene_needed(kEnvTemporalOrFg, upscaler_row, framegen_running(),
                                                            reshade::depth_requested.load(std::memory_order_relaxed)) ||
             scene_takers_no_engine();
         const bool fsr3_scene_on = draw_overhead_lean::fsr3_note_scene_needed(
@@ -11293,7 +11380,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             const bool ubo_ok = draw_overhead_lean::scene_draw_ubo_ready(s.ubo[0][0].addr, s.ubo[0][0].size);
             if (!ubo_ok || !temporal_scene_on) {
                 // (temporal_note_scene_draw's own list of takers, against the fast one)
-                const bool leg = ubo_ok && (temporal_wanted() || temporal_spatial() || temporal_fg_inputs() ||
+                const bool leg = ubo_ok && (temporal_wanted() || temporal_spatial() || temporal_fg_inputs() || framegen_on() ||
                                             world_depth_wanted() || world_layer_any() || fx_depth_wanted() ||
                                             sharpen_depth_wanted() || reshade::depth_requested.load(std::memory_order_relaxed));
                 draw_lean_note_check("temporal_note_scene", !leg || (ubo_ok && temporal_scene_on), true, 0, leg);
@@ -12958,6 +13045,22 @@ static void world_depth_at(VkCommandBuffer cmd, const NvnState& s, const Program
     if (out_handle) texture_view_of(out_handle, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
     temporal_world_depth(cmd, known, in, out, level);
 }
+/// (longshot) Any gameplay upscale dispatch (whichever path draws it: fsr3_stand_in, temporal_stand_in, taau_stand_in or
+/// the game's own network) stamps this frame as a 3D gameplay scene for frame generation (vk_temporal.h temporal_scene_now).
+static void scene_upscale_at(const NvnState& s, const Program& p) {
+    if (!framegen_on() || !upscale_program(p)) return;
+    const Stage& st = p.stages[0];
+    if (st.info.texture_descriptors.empty() || st.info.image_descriptors.empty()) return;
+    Texture* in = nullptr;
+    if (const uint32_t h = handle_of(s, st, st.info.texture_descriptors[0], 0))
+        texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, VK_FORMAT_UNDEFINED, &in);
+    const auto& od = st.info.image_descriptors[0];
+    Texture* out = nullptr;
+    uint32_t level = 0;
+    if (const uint32_t h = handle_of(s, st, od, 0))
+        texture_view_of(h, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, image_format(od.format), &out, &level);
+    temporal_note_scene_upscale(gameplay_network(p.key), in, out, level);
+}
 /// (longshot) A temporal upscaler (NVIDIA DLSS, AMD FSR 4: vk_temporal.cpp) in place of the gameplay upscale network, when
 /// one is on and its inputs are as expected: the network's input as it samples it, its output's storage view
 /// (longshot-rt) A compute program writing one storage image and no more: the game's SSAO is such a one, left out when the traced
@@ -13645,6 +13748,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
     }
     pcache_init();   // (once, here: the workers below build compute pipelines into it)
     std::atomic<size_t> next{0}, done{0}, made{0}, libs{0}, variants{0}, asking{0}, capped{0};
+    PrepareSteps steps(programs);   // (the programs whose three steps are all done: the builder's count, PrepareSteps)
     // (longshot) The compute programs first: each is its texture variants, up to 64 translations and as many driver compiles, seconds
     // to tens of seconds on one worker, where a graphics program is a few milliseconds. In the seed's order they were spread over its
     // second half, the last of them the seed's very last program: the other workers ran out of work and waited on the last few
@@ -13733,7 +13837,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
                     if (!apart && warm_seen)   // (its compiles, all counted)
                         work += work_of.warm_each - std::min(warm_credited, work_of.warm_each);
                 }
-                done++, work++;
+                done++, work++, steps.step(i);
                 continue;
             }
             // (its stage libraries are not built here any more, but by warm_libraries below, from the program cache: here
@@ -13754,7 +13858,7 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
                 for (Stage& st : p->stages)
                     if (st.module) vkDestroyShaderModule(dev.device, st.module, nullptr);
             }
-            done++, work++;
+            done++, work++, steps.step(i);
         }
     };
     std::vector<std::thread> threads;
@@ -13767,12 +13871,14 @@ bool prepare_run(void (*progress)(size_t done, size_t total), bool background, b
              segment_heap() ? "the segment heap: as many as the free memory allows" : "half the CPUs");
     for (unsigned i = 0; i < workers; i++) threads.emplace_back(worker);
     while (done.load() < total && !prepare_stopped()) {
+        prepare_programs_done().total.store(programs), prepare_programs_done().done.store(steps.finished.load());
         if (progress) progress(work_of.done(work.load()), programs);   // (in programs' worth, as the log counts them, PrepareWork)
         compute_compiles_log();
         Sleep(100);
         if (next.load() >= total + threads.size()) break;
     }
     for (std::thread& t : threads) t.join();
+    if (!prepare_stopped()) prepare_programs_done().done.store(steps.finished.load());   // (the last count the builder is told)
     if (!background) state_list_prepare(nullptr);   // (in play it is too late for the precompile: an update's is state_list_run, before)
     if (!env_on("RX_VK_SEED_CHECK")) seed_close();
     if (prepare_stopped()) {   // (closed: what was made is in the program cache already, the rest is made at the next start)
@@ -14566,6 +14672,8 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
     } else {
         for (std::thread& t : threads) t.join();
         compute_counts();
+        // (the last count: the workers can finish between two polls of the loop above, and the next line the builder gets is the cache's save)
+        if (progress && !prepare_stopped()) progress(pre->done.load(), total);
         delete pre;
     }
     logf("vk: precompile: %zu programs, %zu graphics and %zu compute pipelines, %zu mesh fallback programs in %.0f ms (%.0f ms "
@@ -15017,9 +15125,13 @@ uint64_t driver_cache_bytes(std::string* where, bool* partial) {
     std::vector<fs::path> dirs;
 #ifdef _WIN32
     const auto env = [](const char* n) -> std::string { const char* v = getenv(n); return v ? v : ""; };
+    const std::string nv_override = env("__GL_SHADER_DISK_CACHE_PATH");
+    if (!nv_override.empty()) dirs.push_back(fs::path(nv_override) / "GLCache");
     const std::string local = env("LOCALAPPDATA");
-    if (!local.empty())
-        for (const char* d : {"NVIDIA\\GLCache", "AMD\\VkCache", "Intel\\ShaderCache"}) dirs.push_back(fs::path(local) / d);
+    if (!local.empty()) {
+        if (nv_override.empty()) dirs.push_back(fs::path(local) / "NVIDIA\\GLCache");
+        for (const char* d : {"AMD\\VkCache", "Intel\\ShaderCache"}) dirs.push_back(fs::path(local) / d);
+    }
 #else
     for (const std::string& d : driver_cache_env::folders(getenv)) dirs.push_back(fs::path(d));
 #endif
@@ -15287,10 +15399,15 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                                   cp->stages[0].info.uses_cooperative_matrix, gameplay_network(cp->key)) ||
                                (force_stub && cp->stages[0].info.uses_cooperative_matrix &&
                                 (force_stub >= 2 || !gameplay_network(cp->key))));
-    if ((!cp || cp->failed || slow_network) && upscale_stub(cmd, s, compute_code_key(s))) {
+    const uint64_t stub_key = (!cp || cp->failed || slow_network) ? compute_code_key(s) : 0;
+    if ((!cp || cp->failed || slow_network) && upscale_stub(cmd, s, stub_key)) {
+        if (stub_picture && stub_input && framegen_on())
+            temporal_note_scene_upscale(gameplay_network(stub_key), stub_input, stub_picture, 0);
         // (a gameplay upscale's picture, as the dispatch below copies its own: frame generation's HUD mark)
-        if (stub_picture)
-            finish_upscale_picture(cmd, stub_picture, 0, stub_input, temporal_colour_pair(stub_picture->format, stub_picture->format));
+        if (stub_picture) {
+            const bool pair = temporal_colour_pair(stub_input->format, stub_picture->format);
+            finish_upscale_picture(cmd, stub_picture, 0, stub_input, pair, pair);
+        }
         return void(st_dispatches++);
     }
     if (slow_network) SKIP_HERE();   // (an earlier pass of the network: the stub is its last pass)
@@ -15550,6 +15667,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     // (for every taker that keeps a scene with no engine: scene_takers_no_engine)
     if (picture && scene_takers_no_engine()) temporal_note_picture(picture, picture_level);
     world_depth_at(cmd, s, p);   // (longshot: the mods' World roots' depth test, before an upscaler takes the dispatch)
+    scene_upscale_at(s, p);      // (longshot: stamp 3D gameplay scene across all upscale/native routes for frame generation)
     if (picture && !sharpen_only && fx_any() && fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE, scene_in, scene_format))
         bound().reset();   // (the effects bound pipelines of their own; the dispatch's descriptors are pushed again: fx_run)
     if (fsr3_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(st_dispatches++);

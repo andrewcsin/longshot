@@ -50,6 +50,11 @@
 static_assert(HOS_MOUSE_LEFT == MKW_UI_BUTTON_LEFT && HOS_MOUSE_RIGHT == MKW_UI_BUTTON_RIGHT && HOS_MOUSE_MIDDLE == MKW_UI_BUTTON_MIDDLE &&
               HOS_MOUSE_X1 == MKW_UI_BUTTON_X1 && HOS_MOUSE_X2 == MKW_UI_BUTTON_X2 &&
               MKW_UI_BUTTONS == (MKW_UI_BUTTON_LEFT | MKW_UI_BUTTON_RIGHT | MKW_UI_BUTTON_MIDDLE | MKW_UI_BUTTON_X1 | MKW_UI_BUTTON_X2));
+// (the menu's moves, vk_ui_keys.h pad_ways: the D-pad's bits and the left stick's are the host's)
+static_assert(mkwvk::ui_keys::kUp == HOS_PAD_UP && mkwvk::ui_keys::kDown == HOS_PAD_DOWN && mkwvk::ui_keys::kLeft == HOS_PAD_LEFT &&
+              mkwvk::ui_keys::kRight == HOS_PAD_RIGHT && mkwvk::ui_keys::kStickUp == HOS_PAD_LS_UP &&
+              mkwvk::ui_keys::kStickDown == HOS_PAD_LS_DOWN && mkwvk::ui_keys::kStickLeft == HOS_PAD_LS_LEFT &&
+              mkwvk::ui_keys::kStickRight == HOS_PAD_LS_RIGHT);
 
 namespace mkwvk {
 namespace {
@@ -70,12 +75,13 @@ std::atomic<uint32_t> asked{0};        // (MKW_UI_OUT_* of the last frame taken)
 // ---- the input's state across presents ----
 
 uint32_t held_buttons = 0, pad_held = 0;
+ui_keys::PadWays menu_ways;   // (the menu's moves held across presents: a stick pushed as the menu opens is no press)
 int64_t last_tick = 0;
 bool pad_last = false;   // (the last input was the controller's: its glyphs)
 bool text_on = false;    // (take_text is given HOS_TEXT_ON: the window's text input is on)
 int theme_told = -1;
 bool fonts_told = false;
-ui_keys::HeldRepeats pad_repeats[4];   // (the D-pad held)
+ui_keys::HeldRepeats pad_repeats[4];   // (the D-pad held, or the left stick in the Insert menu: pad_ways)
 // (the keys that move through a list, held: the window hands over a key's first press alone, so their repeats are made here)
 constexpr int kRepeatKeys[] = {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, 'W', 'A', 'S', 'D', VK_PRIOR, VK_NEXT};
 ui_keys::HeldRepeats key_repeats[std::size(kRepeatKeys)];
@@ -602,6 +608,35 @@ static void put_key(MkwUiInput& in, std::vector<uint16_t>& keys, int vk) {
     }
 }
 
+/// A pop-out's presses, text and navigation repeats. The UI dispatches repeats after it handles the pointer.
+static void popout_keys(MkwUiInput& in, std::vector<uint16_t>& keys, std::vector<uint16_t>& repeats, std::string& typed,
+                        const MkwVkPopout& pop, uint32_t last) {
+    if (last & MKW_UI_OUT_TEXT) {
+        for (uint32_t i = 0; i < std::min<uint32_t>(pop.ntext, MKW_VK_POPOUT_TEXT); i++) {
+            const uint32_t c = pop.text[i];
+            if (c & HOS_TEXT_KEY) keys.push_back((uint16_t)(c & 0xFFFF));
+            else if (c >= 0x20 && c != 0x7F && !(c >= 0x80 && c < 0xA0) && c <= 0x10FFFF && !(c >= 0xD800 && c < 0xE000))
+                utf8_put(typed, c);
+        }
+        if (!keys.empty() || !typed.empty()) pad_last = false;
+        return;
+    }
+    const bool listens = (last & MKW_UI_OUT_LISTENS) != 0;
+    for (uint32_t i = 0; i < std::min<uint32_t>(pop.nkeys, MKW_VK_POPOUT_KEYS); i++)
+        if (ui_hears(pop.keys[i], listens)) put_key(in, keys, pop.keys[i]);
+    if (listens) return;
+    for (uint32_t i = 0; i < std::min<uint32_t>(pop.nrepeats, MKW_VK_POPOUT_REPEATS); i++) {
+        const uint16_t marked = pop.repeats[i];
+        if (!(marked & MKW_VK_POPOUT_REPEAT)) continue;
+        const int vk = marked & ~MKW_VK_POPOUT_REPEAT;
+        if (std::find(std::begin(kRepeatKeys), std::end(kRepeatKeys), vk) == std::end(kRepeatKeys) || !ui_hears(vk, false))
+            continue;
+        repeats.push_back((uint16_t)vk);
+        pad_last = false;
+    }
+    in.repeat_keys = repeats.data(), in.nrepeat_keys = (uint32_t)repeats.size();
+}
+
 /// The keys pressed since the last present, taken from the window's queue (so the game does not see them; but its own
 /// keys of this present (ui_begin), and the modifiers unless a Keybind listens: MKW_UI_OUT_LISTENS, which takes them
 /// as its key), into keys and as in's moves. A headless run's too: the control bridge's menu_key presses come through the
@@ -665,9 +700,9 @@ void ui_tick() {
     in.dt = last_tick ? (float)std::min((now - last_tick) / 1e9, 0.25) : 1.0f / 60.0f;
     in.now_ns = host->now_ns ? host->now_ns() : 0;   // (the present on the host's clock: what a style's drift moves by)
     last_tick = now;
-    // (the pop-out windows, version 94: those the last present asked opened, closed or sized by the host, and what the
-    //  shown ones did since; their pictures read back since shown. Not headless: no desktop)
-    const bool pop_host = !dev.offscreen && host->version >= 94 && host->popouts && host->popout_show && host->popouts_able;
+    // (the pop-out windows, input updated in version 99: those the last present asked opened, closed or sized by the
+    //  host, and what the shown ones did since; their pictures read back since shown. Not headless: no desktop)
+    const bool pop_host = !dev.offscreen && host->version >= 99 && host->popouts && host->popout_show && host->popouts_able;
     const MkwVkPopout *pop_ptr = nullptr, *pop_focus = nullptr;
     MkwUiPopoutIn pop_in[8];
     uint32_t npop_in = 0;
@@ -690,6 +725,7 @@ void ui_tick() {
         ui::popouts_collect(host->popout_show);
     }
     std::vector<uint16_t> keys;
+    std::vector<uint16_t> repeats;
     std::string typed;
     char compose[256];
     int compose_caret = -1, ncompose = 0;
@@ -760,15 +796,17 @@ void ui_tick() {
         const bool pass = ours && (last & MKW_UI_OUT_PASS_INPUT) && !(last & MKW_UI_OUT_TEXT);
         const uint32_t raw = host->pad_raw ? host->pad_raw() : 0, press = raw & ~pad_held;
         pad_held = raw;
+        uint32_t ways = 0;
+        const uint32_t way_press = menu_ways.tick(raw, modal, &ways);
         if (ours && !pass) {
-            // the controller: its D-pad (held: repeated as the menu's), the buttons A and B are bound to, the shoulders
+            // the controller: its D-pad, and its left stick in the Insert menu (held: repeated as the menu's), the buttons
+            // A and B are bound to, the shoulders
             int confirm = ui_keys::kSouth, back = ui_keys::kEast;
             if (host->binding) ui_keys::confirm_back(host->binding(HOS_BIND_PAD, HOS_SW_A, 0), host->binding(HOS_BIND_PAD, HOS_SW_B, 0), &confirm, &back);
-            const int pads[4] = {HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
             const uint32_t dirs[4] = {MKW_UI_NAV_UP, MKW_UI_NAV_DOWN, MKW_UI_NAV_LEFT, MKW_UI_NAV_RIGHT};
             for (int i = 0; i < 4; i++) {
-                const bool pressed = (press >> pads[i] & 1) != 0;
-                if (pad_repeats[i].tick(pressed, (raw >> pads[i] & 1) != 0, now) || pressed) in.nav |= dirs[i];
+                const bool pressed = (way_press >> i & 1) != 0;
+                if (pad_repeats[i].tick(pressed, (ways >> i & 1) != 0, now) || pressed) in.nav |= dirs[i];
             }
             if (press >> confirm & 1) in.nav |= MKW_UI_NAV_CONFIRM;
             if (press >> back & 1) in.nav |= MKW_UI_NAV_BACK;
@@ -777,19 +815,7 @@ void ui_tick() {
             if (press) pad_last = true;
             if (pop_focus) {
                 // a popped-out window has the system's focus: its own window's keys and text (the game window has none)
-                if (last & MKW_UI_OUT_TEXT) {
-                    for (uint32_t i = 0; i < std::min<uint32_t>(pop_focus->ntext, MKW_VK_POPOUT_TEXT); i++) {
-                        const uint32_t c = pop_focus->text[i];
-                        if (c & HOS_TEXT_KEY) keys.push_back((uint16_t)(c & 0xFFFF));
-                        else if (c >= 0x20 && c != 0x7F && !(c >= 0x80 && c < 0xA0) && c <= 0x10FFFF && !(c >= 0xD800 && c < 0xE000))
-                            utf8_put(typed, c);
-                    }
-                } else {
-                    const bool listens = (last & MKW_UI_OUT_LISTENS) != 0;
-                    for (uint32_t i = 0; i < std::min<uint32_t>(pop_focus->nkeys, MKW_VK_POPOUT_KEYS); i++)
-                        if (ui_hears(pop_focus->keys[i], listens)) put_key(in, keys, pop_focus->keys[i]);
-                }
-                if (pop_focus->nkeys || pop_focus->ntext) pad_last = false;
+                popout_keys(in, keys, repeats, typed, *pop_focus, last);
             } else if (last & MKW_UI_OUT_TEXT) {
                 // a field is typed into: its characters and editing keys from the window's text input (Ctrl+V pastes)
                 uint32_t got_text[64];

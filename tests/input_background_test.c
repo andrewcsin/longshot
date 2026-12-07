@@ -18,6 +18,7 @@ static int player_stamps;   /* (host/nn_hid.c player_used: the input the game me
 static uint64_t physical_buttons;
 static int physical_deck_builtin;   /* (the Deck's built-in controls give gameplay input: its mouse must not) */
 static int32_t physical_rstick;     /* (the right stick they give, which Steam's Desktop layout also drives the mouse with) */
+static int32_t physical_rystick;    /* (the right stick's Y alone: a fix reading only its X passed the X case, #3334) */
 static int InterlockedExchange(int *p, int v) { int old = *p; *p = v; return old; }
 /* API spies must not collide with Windows SDK/import-library names. */
 #define GetCurrentProcessId fixture_GetCurrentProcessId
@@ -69,7 +70,7 @@ volatile int64_t hos_hid_last_read;
 volatile uint64_t hos_hid_buttons;   /* (the cheats system mod reads it) */
 volatile uint64_t hos_hid_given;     /* (the word given: host_sys::input::buttons_given) */
 volatile int hos_nvn_sync_log_on;
-static int32_t bridge_stick[4];   /* (the bridge's sticks: the stick-directions case) */
+static int32_t bridge_stick[4];   /* (the bridge's sticks: the stick-directions and background-stick-exclusive cases) */
 int hos_control_input(uint64_t *buttons, int32_t stick[4]) {
     if (bridge_up) stick[1] = 32767;
     *buttons |= bridge_buttons;
@@ -136,7 +137,7 @@ int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
 void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
     /* The physical backend boundary is a spy; actual routing merges its result with the script below. */
     if (deck_builtin_input) *deck_builtin_input = physical_deck_builtin;
-    if (controls_case) { *buttons |= physical_buttons; stick[2] = physical_rstick; return; }
+    if (controls_case) { *buttons |= physical_buttons; stick[2] = physical_rstick; stick[3] = physical_rystick; return; }
     pad_merges++; *buttons |= 1ULL << B_B; stick[0] = -12000; stick[2] = 8000;
 }
 static void binds_fresh(void) {}
@@ -161,8 +162,12 @@ int hos_mouse_in_game_menu(void) { return game_menu_mouse; }
 /* (host/nn_hid.c, told by game-core's menus.rs: the item carousel, L or R held, shown in the last moment) */
 static int item_choice_now;
 int hos_mouse_item_choice(void) { return item_choice_now; }
+static int hos_pointer_held(void) { return 0; }   /* (host/pad_mods.c: no mod holds the mouse here) */
+static int capture_gone;   /* (host/display.c: let go since mouse_stick's last tick, which still says captured) */
+int hos_mouse_captured_now(void) { return !capture_gone; }
 void hos_mouse_native_free(int free) { native_free = free; }
-void hos_mouse_native_stick(int held) { (void)held; }
+static int native_stick = -1;   /* (what the native mouse camera was last told: the player's right stick turns the camera) */
+void hos_mouse_native_stick(int held) { native_stick = held; }
 static int native_zr, native_wheel;   /* (#352: ZR, the aim, and L, the item wheel, held as the native camera is told) */
 void hos_mouse_native_held(int zr, int wheel) { native_zr = zr, native_wheel = wheel; }
 static void mouse_setup(void) {}
@@ -527,6 +532,33 @@ static void item_choice_motion_case(void) {
     before = mouse_queries;
     packet(l, 0, 0, 0);
     CHECK(mouse_queries > before);
+    /* a step of motion (mouse_stick's, stood in for here): Right in the report the game gets, for ITEM_PRESS_NS */
+    const uint64_t right = 1ULL << B_RIGHT;
+    item_choice_motion(200, now_ns);
+    packet(l | right, 0, 0, 0);
+    now_ns += ITEM_PRESS_NS; packet(l, 0, 0, 0);
+    /* the row closed as L is let go: the press ends with it, and nothing waits */
+    now_ns += ITEM_STEP_NS; item_choice_motion(200, now_ns); packet(l | right, 0, 0, 0);
+    physical_buttons = 0; packet(0, 0, 0, 0);
+    physical_buttons = l; packet(l, 0, 0, 0);
+    /* the window behind another one: no press, and what moved before is gone on return */
+    now_ns += ITEM_STEP_NS; item_choice_motion(200, now_ns);
+    front = 0; packet(0, 0, 0, 0);
+    front = 1; packet(l, 0, 0, 0);
+    /* Esc lets the mouse go between two of mouse_stick's ticks: the motion's press ends with that read */
+    now_ns += ITEM_STEP_NS; item_choice_motion(200, now_ns); packet(l | right, 0, 0, 0);
+    capture_gone = 1; packet(l, 0, 0, 0);
+    capture_gone = 0; packet(l, 0, 0, 0);
+    /* L on a Toggle: the second press closes the row, and its report has no press of the row's */
+    physical_buttons = 0; packet(0, 0, 0, 0);
+    toggle_flags = (int)l;
+    now_ns += ITEM_STEP_NS;
+    physical_buttons = l; packet(l, 0, 0, 0);
+    physical_buttons = 0; packet(l, 0, 0, 0);          /* latched: the row stays open */
+    item_choice_motion(200, now_ns); packet(l | right, 0, 0, 0);
+    now_ns += ITEM_STEP_NS; item_choice_motion(200, now_ns);
+    physical_buttons = l; packet(0, 0, 0, 0);          /* pressed again: the row closes, a step ready */
+    physical_buttons = 0; toggle_flags = 0; packet(0, 0, 0, 0);
     item_choice_now = 0; physical_buttons = 0; mouse_mode = 0;
     packet(0, 0, 0, 20000);   /* (the carousel gone: the motion is the camera's again) */
     mouse_motion[0] = 0;
@@ -552,6 +584,59 @@ static void held_input_case(void) {
     physical_buttons = zl | l; packet(zl | l, 0, 0, 0); CHECK(player_stamps == 4);   /* a second one, the first held */
     physical_buttons = l; packet(l, 0, 0, 0); CHECK(player_stamps == 4);
     physical_buttons = 0; packet(0, 0, 0, 0); CHECK(player_stamps == 4);
+}
+
+/* With Mouse camera on Native, the camera's angles are the mouse's own, put back at every update, unless the player's
+   right stick turns the camera (host/mouse_native.c hos_mouse_native_stick). Behind another window with Controller in
+   background on, the pad's right stick reached the game but the native camera was never told, so it put its angles
+   back each frame and the camera only wiggled (Longshot #3334). Behind with the pads kept out, the player's pads don't
+   turn it (a script or the bridge still can): not a stick held at the last read in front. Through the real read_input. */
+static void background_stick_case(void) {
+    const int32_t tilt = 20000;
+    controls_case = 1;
+    mouse_mode = 1;   /* (Native: the fixture's camera has the capture) */
+    menu_background = 1;   /* (Controller in background) */
+    front = 1;
+    packet(0, 0, 0, 0); CHECK(native_stick == 0);                              /* in front, the stick at rest */
+    front = 0;
+    physical_rystick = tilt; packet4(0, 0, 0, 0, tilt); CHECK(native_stick == 1);   /* behind, the pad's Y alone: a stick */
+    physical_rystick = -tilt; packet4(0, 0, 0, 0, -tilt); CHECK(native_stick == 1);
+    physical_rystick = 0; packet(0, 0, 0, 0); CHECK(native_stick == 0);         /* behind, let go */
+    physical_rstick = tilt; packet(0, 0, 0, tilt); CHECK(native_stick == 1);    /* behind, the pad's X alone */
+    physical_rstick = -tilt; packet(0, 0, 0, -tilt); CHECK(native_stick == 1);
+    physical_rstick = 0; packet(0, 0, 0, 0); CHECK(native_stick == 0);          /* behind, let go */
+    front = 1;
+    physical_rstick = tilt; packet(0, 0, 0, tilt); CHECK(native_stick == 1);   /* in front: the stick turns it */
+    front = 0;
+    packet(0, 0, 0, tilt); CHECK(native_stick == 1);                           /* behind, still held */
+    menu_background = 0;   /* (Controller in background off: the pads count in front only) */
+    packet(0, 0, 0, 0); CHECK(native_stick == 0);                              /* behind, the pad kept out: not the last held */
+    front = 1;
+    packet(0, 0, 0, tilt); CHECK(native_stick == 1);                           /* in front again */
+    CHECK(key_queries > 0);
+}
+
+/* The two other ways read_input leaves early behind another window now tell the native camera too: the control
+   bridge's exclusive input (hos_control_input returning nonzero), and HOS_INPUT_EXCLUSIVE's scripted run. A right stick
+   on either turns the camera; centred, it does not (Longshot #3334). The script is HOS_INPUT_SCRIPT=0:RRIGHT/200 with
+   HOS_INPUT_EXCLUSIVE=1 (test_input_background.py). Through the real read_input. */
+static void background_stick_exclusive_case(void) {
+    const int32_t tilt = 20000;
+    controls_case = 1;
+    mouse_mode = 1;   /* (Native: the fixture's camera has the capture) */
+    menu_background = 1;
+    front = 0;
+    /* (the script's press holds the right stick's X for its first 200 ms: the early read is the script's alone) */
+    packet(0, 0, 0, 32767); CHECK(native_stick == 1);   /* scripted exclusive, the stick tilted */
+    now_ns += 1000000000LL;   /* (1 s: the press over, the run still exclusive for 5 s more) */
+    packet(0, 0, 0, 0); CHECK(native_stick == 0);      /* scripted exclusive, centred */
+    /* (the control bridge's exclusive input, the script's press over) */
+    bridge_active = 1;
+    bridge_stick[2] = tilt;
+    packet(0, 0, 0, tilt); CHECK(native_stick == 1);   /* the bridge's exclusive stick turns it */
+    memset(bridge_stick, 0, sizeof bridge_stick);
+    packet(0, 0, 0, 0); CHECK(native_stick == 0);      /* the bridge's exclusive input, centred */
+    bridge_active = 0;
 }
 
 /* Walk reads its raw key before the Npad button latch. Neither toggle drives the other. */
@@ -719,6 +804,16 @@ int main(int argc, char **argv) {
     if (!strcmp(name, "stick-directions")) {
         stick_directions_case();
         puts("PASS: the Npad states carry the buttons alone, whatever the sticks; the D-pad still reaches them");
+        free(memory); return 0;
+    }
+    if (!strcmp(name, "background-stick")) {
+        background_stick_case();
+        puts("PASS: behind another window the pads' right stick turns the native mouse camera, and only while it is tilted");
+        free(memory); return 0;
+    }
+    if (!strcmp(name, "background-stick-exclusive")) {
+        background_stick_exclusive_case();
+        puts("PASS: behind another window the bridge's exclusive input and a scripted run tell the native camera the stick turns it, and only while it is tilted");
         free(memory); return 0;
     }
     if (!strcmp(name, "held-input")) {

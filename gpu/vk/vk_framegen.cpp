@@ -29,6 +29,7 @@
 #include "framegen_rows.h"   // (longshot: Auto's multiplier by DLSS FG, auto_dlss_multiplier / auto_settle)
 #include "vk_antilag.h"   // (AMD Anti-Lag 2: which game frame a set shows, antilag_frame / antilag_present_frame)
 #include "vk_dlss.h"   // (NVIDIA DLSS Frame Generation through NGX: dlss_fg_frames)
+#include "vk_temporal.h"   // (temporal_scene_now: pause frame generation on 2D menus, movies and loading screens)
 #include "vk_reflex.h"   // (NVIDIA Reflex: which game frame a set shows, reflex_frame / reflex_present_frame)
 #include "vk_ui.h"   // (ui_modal)
 #include "vk_dlssg.h"   // (NVIDIA DLSS Frame Generation through Streamline: this file's frame generation is off while it runs)
@@ -44,6 +45,7 @@
 #include "shaders/fg_copy_comp_spv.h"
 #include "shaders/fg_copy_pq_comp_spv.h"
 #include "shaders/fg_flow_comp_spv.h"
+#include "shaders/fg_flow_untiled_comp_spv.h"
 #include "shaders/fg_hud_comp_spv.h"
 #include "shaders/fg_hud_pq_comp_spv.h"   // (AMD FSR 3.1's interpolation source with the HUD marked: hud_source)
 #include "shaders/fg_hud_composite_comp_spv.h"   // (the HUD over FSR 3.1's made frames: fsr3fi_frames)
@@ -89,7 +91,10 @@ struct Img {
 };
 struct OutSet {
     Img frame[kMaxMult];
-    int made = 0;   // (frame[0..made) are made frames; frame[made] is the game's)
+    VkImage show_image[kMaxMult] = {};   // (what display_main presents: frame[k] for made frames, fg.frames[game_ring] for the game's)
+    VkImageView show_view[kMaxMult] = {};
+    int game_ring = -1;                  // (index in fg.frames[] referenced by this set while busy, -1 none)
+    int made = 0;   // (frame[0..made) are made frames; show_image[made] is the game's)
     bool busy = false;
     // (Auto: frame[0..shown) each at its own time, due[k] (steady clock), game[k] the game's own frame; shown < 0: the
     // fixed multipliers' frames, made + 1 of them. A fixed multiplier's set with made frames has its times on the game's
@@ -145,9 +150,11 @@ struct State {
     bool pq_failed = false;
     VkFormat color_format = VK_FORMAT_UNDEFINED;
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
-    Img frames[2], lumas[2], flows[2];
+    static constexpr int kFrameRing = 4;   // (<= 2 other busy sets + 1 prev_ring = <= 3 pinned; 4th slot always free)
+    Img frames[kFrameRing], lumas[2], flows[2];
+    int frame_ring = 0;   // (allocated count in frames[]: kFrameRing for zero-copy, 2 for Auto copy fallback)
     OutSet sets[3];   // (one shown, one waiting its place on the line, one being made: the pacer never holds the game back)
-    int cur = 0, next_set = 0;
+    int cur = 0, prev_ring = -1, next_set = 0;
     bool have_prev = false;
     int64_t last_at = 0;
     std::mutex mu;
@@ -157,6 +164,7 @@ struct State {
     OutSet* recorded = nullptr;   // (the set the last framegen_record filled, for framegen_queue)
     int64_t recorded_at = 0;
     int mult = 0;   // (the multiplier the sets' frames were made for)
+    bool auto_slots = false;   // (Auto may show mult made frames with 0 game frames; Fixed needs only mult - 1)
     int64_t game_ns = 0;     // (Auto: the game's frame time, smoothed: the delay its frames are shown at)
     FixedClock clock;   // (a fixed multiplier's sets' places on the game's timeline, fixed_clock)
     int64_t slot_next = 0;   // (Auto: the display's next refresh to be given a frame, on the game's timeline)
@@ -451,6 +459,18 @@ void drop_setup() {
     fg.nearest = fg.linear = VK_NULL_HANDLE;
 }
 
+/// Shared memory bytes needed by fg_flow.comp for block-matching search radius r.
+constexpr uint32_t flow_lds_bytes(int r) {
+    const uint32_t la = 36u, lb = la + 2u * (uint32_t)r;
+    return (la * la + lb * lb) * 4u;
+}
+
+/// Whether fg_flow.comp's LDS tiles fit max_shared_bytes for search radius r (Vulkan 1.0 guarantees >= 16384 B, which fits
+/// the default R=8 at 16000 B; R=9..16 need 16848..23680 B and fall back to fg_flow_untiled_comp on 16 KB devices).
+constexpr bool flow_tiled_fits(int r, uint32_t max_shared_bytes) {
+    return !max_shared_bytes || flow_lds_bytes(r) <= max_shared_bytes;
+}
+
 bool init() {
     if (fg.init) return !fg.failed;
     fg.init = true;
@@ -459,11 +479,16 @@ bool init() {
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return false;
     const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     const int radius = settings_start().framegen_radius > 0 ? std::min(settings_start().framegen_radius, 16) : 8;   // (0 Auto)
+    const bool flow_tiled = flow_tiled_fits(radius, dev.props.limits.maxComputeSharedMemorySize);
+    if (!flow_tiled)
+        logf("vk: frame interpolation: flow search radius %d needs %u B shared memory (limit %u B), using untiled search",
+             radius, flow_lds_bytes(radius), dev.props.limits.maxComputeSharedMemorySize);
     const VkSpecializationMapEntry me{0, 0, 4};
     const VkSpecializationInfo spec{1, &me, 4, &radius};
     if (!make_pipe(fg.copy, BUILTIN_SPV_ARGS(FG_COPY_COMP_SPV), {S, I}, 16) ||
         !make_pipe(fg.luma, BUILTIN_SPV_ARGS(FG_LUMA_COMP_SPV), {S, I}, 0) ||
-        !make_pipe(fg.flow, BUILTIN_SPV_ARGS(FG_FLOW_COMP_SPV), {S, S, I}, 0, &spec) ||
+        !(flow_tiled ? make_pipe(fg.flow, BUILTIN_SPV_ARGS(FG_FLOW_COMP_SPV), {S, S, I}, 0, &spec)
+                     : make_pipe(fg.flow, BUILTIN_SPV_ARGS(FG_FLOW_UNTILED_COMP_SPV), {S, S, I}, 0, &spec)) ||
         !make_pipe(fg.median, BUILTIN_SPV_ARGS(FG_MEDIAN_COMP_SPV), {S, I}, 0) ||
         !make_pipe(fg.synth, BUILTIN_SPV_ARGS(FG_SYNTH_COMP_SPV), {S, S, S, I}, 4))
         return undo();
@@ -551,17 +576,35 @@ void to_general(VkCommandBuffer cmd, VkImage image) {
     vkCmdPipelineBarrier2(cmd, &d);
 }
 
+// Pick a free slot in fg.frames[0..kFrameRing) not held as prev_ring and not referenced by any busy OutSet.
+// Caller holds fg.mu and has cleared the current set's game_ring = -1 before calling.
+int pick_frame_ring(bool have_prev, int prev_ring, const OutSet sets[3]) {
+    for (int i = 0; i < State::kFrameRing; i++) {
+        if (have_prev && i == prev_ring) continue;
+        bool in_use = false;
+        for (int s = 0; s < 3; s++)
+            if (sets[s].busy && sets[s].game_ring == i) { in_use = true; break; }
+        if (!in_use) return i;
+    }
+    return -1;
+}
+
 // Only after the display jobs and device have drained (ensure_size), or before any frame used these images.
 void drop_size() {
-    for (int i = 0; i < 2; i++) {
-        drop_img(fg.frames[i]), drop_img(fg.lumas[i]), drop_img(fg.flows[i]);
-    }
-    for (OutSet& set : fg.sets)
+    for (int i = 0; i < State::kFrameRing; i++) drop_img(fg.frames[i]);
+    for (int i = 0; i < 2; i++) drop_img(fg.lumas[i]), drop_img(fg.flows[i]);
+    for (OutSet& set : fg.sets) {
         for (Img& t : set.frame) drop_img(t);
+        for (int k = 0; k < kMaxMult; k++) set.show_image[k] = VK_NULL_HANDLE, set.show_view[k] = VK_NULL_HANDLE;
+        set.game_ring = -1;
+    }
     fg.w = fg.h = 0;
     fg.color_format = VK_FORMAT_UNDEFINED;
     fg.mult = 0;
+    fg.frame_ring = 0;
+    fg.auto_slots = false;
     fg.have_prev = false;
+    fg.prev_ring = -1;
     fg.recorded = nullptr;
 }
 
@@ -591,7 +634,9 @@ void drain_framegen_sets() {
 }
 
 bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFormat color_format) {
-    if (fg.w == w && fg.h == h && fg.mult == multiplier() && fg.color_format == color_format) return true;
+    const bool is_auto = framegen_now() == 1;
+    if (fg.w == w && fg.h == h && fg.mult == multiplier() && fg.auto_slots == is_auto && fg.color_format == color_format)
+        return true;
     drain_framegen_sets();   // (the display thread is done with the old sets first)
     {
         std::lock_guard qk(dev.present_mu);   // (every queue idle: the present queue's too, device_wait_idle_locked)
@@ -601,16 +646,36 @@ bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFormat color_for
     const uint32_t qw = (w + 3) / 4, qh = (h + 3) / 4, cw = (qw + 3) / 4, ch = (qh + 3) / 4;
     const VkImageUsageFlags rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     bool ok = true;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 2; i++)
         ok = ok && make_img(fg.frames[i], w, h, color_format, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    for (int i = 0; i < 2; i++) {
         ok = ok && make_img(fg.lumas[i], qw, qh, VK_FORMAT_R16_SFLOAT, rw);
         ok = ok && make_img(fg.flows[i], cw, ch, VK_FORMAT_R16G16B16A16_SFLOAT, rw);
     }
     const int mult = multiplier();
+    const int set_frames = is_auto ? mult : std::max(0, mult - 1);
     for (OutSet& set : fg.sets)
-        for (int k = 0; k < mult; k++)
+        for (int k = 0; k < set_frames; k++)
             ok = ok && make_img(set.frame[k], w, h, color_format,
                                 rw | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    int ring = 2;
+    if (ok) {
+        if (!is_auto) {
+            for (int i = 2; i < State::kFrameRing; i++)
+                ok = ok && make_img(fg.frames[i], w, h, color_format, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            if (ok) ring = State::kFrameRing;
+        } else {
+            bool ring_ok = true;
+            for (int i = 2; i < State::kFrameRing; i++)
+                ring_ok = ring_ok && make_img(fg.frames[i], w, h, color_format, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            if (ring_ok) {
+                ring = State::kFrameRing;
+            } else {
+                for (int i = 2; i < State::kFrameRing; i++) drop_img(fg.frames[i]);
+                logf("vk: frame interpolation: extra ring images (%ux%u) unavailable; using copy path", w, h);
+            }
+        }
+    }
     if (!ok) {
         fg.failed = true;
         drop_size();
@@ -619,17 +684,17 @@ bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h, VkFormat color_for
         logf("vk: frame interpolation: its images (%ux%u) were not made: off", w, h);
         return false;
     }
-    fg.w = w, fg.h = h, fg.mult = mult;
+    fg.w = w, fg.h = h, fg.mult = mult, fg.frame_ring = ring, fg.auto_slots = is_auto;
     fg.color_format = color_format;
     if (color_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32)
         logf("vk: frame interpolation: 10-bit PQ color buffers (%ux%u, Vulkan format %u)", w, h, (unsigned)color_format);
-    for (int i = 0; i < 2; i++) {
-        to_general(cmd, fg.frames[i].image), to_general(cmd, fg.lumas[i].image), to_general(cmd, fg.flows[i].image);
-    }
+    for (int i = 0; i < fg.frame_ring; i++) to_general(cmd, fg.frames[i].image);
+    for (int i = 0; i < 2; i++) to_general(cmd, fg.lumas[i].image), to_general(cmd, fg.flows[i].image);
     for (OutSet& set : fg.sets)
         for (Img& t : set.frame)
             if (t.image) to_general(cmd, t.image);   // (only the multiplier's frames are made: a barrier on no image crashed the driver)
     fg.have_prev = false;
+    fg.prev_ring = -1;
     return true;
 }
 
@@ -846,7 +911,7 @@ void display_main() {
         antilag_present_frame = (timed ? j.set->game[f] : f == j.set->made) ? j.set->antilag_id : 0;
         present_defer_into = &s.pending[k];
         const int64_t t0 = now_ns();
-        present_image(j.set->frame[f].image, fg.w, fg.h, nullptr, j.set->frame[f].view, false, true, fg.color_format);
+        present_image(j.set->show_image[f], fg.w, fg.h, nullptr, j.set->show_view[f], false, true, fg.color_format);
         present_defer_into = nullptr;
         s.pending[k].game = timed ? j.set->game[f] : f == j.set->made;   // (RX_VK_PRESENT_PROBE's columns, as at its copy)
         s.pending[k].set = s.id;
@@ -1077,7 +1142,7 @@ void display_main() {
                 // (NVIDIA Reflex: the set's game frame is presented as the game frame it was made at, made frames as none)
                 reflex_present_frame = (timed ? j.set->game[f] : f == j.set->made) ? j.set->reflex_id : 0;
                 antilag_present_frame = (timed ? j.set->game[f] : f == j.set->made) ? j.set->antilag_id : 0;
-                present_image(j.set->frame[f].image, fg.w, fg.h, nullptr, j.set->frame[f].view, false, true, fg.color_format);
+                present_image(j.set->show_image[f], fg.w, fg.h, nullptr, j.set->show_view[f], false, true, fg.color_format);
             }
             fg_latency_note(j.at, t, timed ? j.set->game[f] : f == j.set->made, j.set->reflex_id,
                             s.ahead ? s.pending[k].swapchain : VK_NULL_HANDLE, s.ahead ? s.pending[k].swapchain_generation : 0);   // (RX_VK_FG_LATENCY_LOG)
@@ -1100,6 +1165,7 @@ void display_main() {
         }
         {
             std::lock_guard lk(fg.mu);
+            j.set->game_ring = -1;
             j.set->busy = false;
             fg.cv.notify_all();
         }
@@ -1146,8 +1212,12 @@ void framegen_hold() {
     held_last.store(opts.framegen);
     held_kind.store(framegen_restart_value(opts.framegen));
 }
+namespace {
+std::atomic<int> framegen_row{0};   // (opts.framegen as the settings owner applied it: framegen_row_publish; its default, Off)
+}
+void framegen_row_publish(int v) { framegen_row.store(v, std::memory_order_release); }
 int framegen_running() {
-    const int v = opts.framegen, kind = held_kind.load(std::memory_order_relaxed);
+    const int v = framegen_row.load(std::memory_order_acquire), kind = held_kind.load(std::memory_order_relaxed);
     if (kind < 0) return v;
     // (NVIDIA Streamline makes the frames, from the row as it is: vk_dlssg.cpp rows_now. No hold then: each change runs at
     // once, and the last value seen is what ran, should Streamline give up during the run and the hold come back)
@@ -1536,7 +1606,7 @@ VkImage framegen_made_image(uint32_t* w, uint32_t* h, int* index) {
     static int turn = 0;
     const int k = all ? turn++ % fg.recorded->made : 0;
     if (index) *index = all ? k : -1;
-    return fg.recorded->frame[k].image;
+    return fg.recorded->show_image[k];
 }
 
 namespace {
@@ -2133,6 +2203,10 @@ int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32
     return count;
 }
 
+/// (longshot) No 3D gameplay scene in this frame or the two before (vk_temporal.h temporal_scene_now): the game's own
+/// menus, movies and loading screens draw no 3D, so every frame generation maker holds (Auto and fixed multipliers alike).
+bool fg_holds() { return !temporal_scene_now(); }
+
 bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4], bool native_pq,
                      int64_t game_at, int64_t game_wait) {
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
@@ -2162,19 +2236,38 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     static const char* clock_env = getenv("RX_VK_FG_GAME_CLOCK");
     static const bool clock_off = clock_env && env_value_off(clock_env);
     const ClockPlace place = fixed_clock(fg.clock, game_at, game_wait, now, gap, clock_off);
+    const bool zero_copy = fg.frame_ring == State::kFrameRing;
     OutSet* set;
+    int cur_ring;
     {
         std::unique_lock lk(fg.mu);
         fg.cv.wait(lk, [] { return !fg.sets[fg.next_set].busy; });
         set = &fg.sets[fg.next_set];
+        set->game_ring = -1;
         set->busy = true;
         fg.next_set = (fg.next_set + 1) % 3;
+        if (zero_copy) {
+            cur_ring = pick_frame_ring(fg.have_prev, fg.prev_ring, fg.sets);
+            if (cur_ring < 0) {
+                set->busy = false;
+                fg.cv.notify_all();
+                return false;
+            }
+        } else {
+            cur_ring = fg.cur;
+        }
     }
     // (the multiplier the sets were made for, ensure_size above: the row read again here could be one step up by now, the
     // menu runs on the display thread, and the set's last image would be one that was never made)
-    const int cur = fg.cur, prev = cur ^ 1, m = fg.mult;
-    const bool auto_rate = framegen_now() == 1;   // (read once, for the same reason; not Auto at DLSS FG's)
-    const bool blend = fg.have_prev && !gap;
+    const int luma_cur = fg.cur, luma_prev = luma_cur ^ 1, m = fg.mult;
+    const int prev_ring = fg.prev_ring;
+    const bool auto_rate = fg.auto_slots;   // (exact snapshot ensure_size allocated set->frame for)
+    const bool blend = fg.have_prev && prev_ring >= 0 && !gap;
+    const int set_frames = auto_rate ? m : std::max(0, m - 1);
+    for (int k = 0; k < set_frames; k++) {
+        set->show_image[k] = set->frame[k].image;
+        set->show_view[k] = set->frame[k].view;
+    }
     set->reflex_id = reflex_frame();   // (NVIDIA Reflex: the game frame this set shows, vk_reflex.cpp)
     set->antilag_id = antilag_frame();   // (AMD Anti-Lag 2: the same, vk_antilag.cpp)
     static uint64_t sequence = 0;
@@ -2183,10 +2276,10 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     const uint32_t qw = (uw + 3) / 4, qh = (uh + 3) / 4, cw = (qw + 3) / 4, ch = (qh + 3) / 4;
     full_barrier(cmd);
     const int32_t pc[4] = {x0, y0, w, h};
-    pass(cmd, copy_pipe, {{src, fg.nearest}, {fg.frames[cur].view, VK_NULL_HANDLE}}, uw, uh, pc, sizeof pc);
-    pass(cmd, fg.luma, {{fg.frames[cur].view, fg.nearest}, {fg.lumas[cur].view, VK_NULL_HANDLE}}, qw, qh);
+    pass(cmd, copy_pipe, {{src, fg.nearest}, {fg.frames[cur_ring].view, VK_NULL_HANDLE}}, uw, uh, pc, sizeof pc);
+    pass(cmd, fg.luma, {{fg.frames[cur_ring].view, fg.nearest}, {fg.lumas[luma_cur].view, VK_NULL_HANDLE}}, qw, qh);
     // (AMD FSR 3.1's source with the HUD marked, when it is asked: read by fsr3fi_frames below)
-    hud_source(cmd, fg.frames[cur].view, fg.color_format, sw, sh, x0, y0, uw, uh, native_pq);
+    hud_source(cmd, fg.frames[cur_ring].view, fg.color_format, sw, sh, x0, y0, uw, uh, native_pq);
     set->made = 0;
     set->shown = -1;
     set->by_time = false;   // (a reused set: only a fixed multiplier's below sets it)
@@ -2209,10 +2302,11 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         const int64_t gpu_delta = have_gpu_delta ? gpu_now - fg_auto.last_gpu_ns : 0;
         fg_auto.last_gpu_ns = gpu_now;
         const bool pace_bad = fg_auto.pace_bad.exchange(0, std::memory_order_relaxed) != 0;
+        const bool held = fg_holds();
         float t[kMaxMult];
         int64_t at[kMaxMult];
         int n;
-        if (blend) {
+        if (blend && !held) {
             const uint32_t d0 = fg_auto.auto_guard.step_downs, u0 = fg_auto.auto_guard.step_ups, h0 = fg_auto.auto_guard.hitches_capped;
             const auto dec = fg_auto.auto_guard.step({now - before, gpu_delta, have_gpu_delta, pace_bad, cap_made,
                                                       base_period, guard_on, target_choice, heavy_maker});
@@ -2243,29 +2337,35 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         int made_slot[kMaxMult], made_n = 0;
         for (int k = 0; k < n; k++)
             if (t[k] <= 0.999f) made_t[made_n] = t[k], made_slot[made_n++] = k;
-        const int fsr_n = blend ? made_n : 0;
-        const bool fsr = fsr3fi::frames_wanted() &&
-                         fsr3fi_frames(cmd, *set, cur, uw, uh, sequence, native_pq, made_t, made_slot, fsr_n) == fsr_n &&
+        const int fsr_n = blend && !held ? made_n : 0;
+        const bool fsr = !held && fsr3fi::frames_wanted() &&
+                         fsr3fi_frames(cmd, *set, cur_ring, uw, uh, sequence, native_pq, made_t, made_slot, fsr_n) == fsr_n &&
                          fsr_n > 0;
         bool flow = false;
         for (int k = 0; k < n; k++) {
             set->game[k] = t[k] > 0.999f;
             set->due[k] = at[k] + fg.game_ns;
             if (set->game[k]) {
-                const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                                    {0, 0, 0}, {uw, uh, 1}};
-                vkCmdCopyImage(cmd, fg.frames[cur].image, VK_IMAGE_LAYOUT_GENERAL, set->frame[k].image,
-                               VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+                if (zero_copy) {
+                    set->show_image[k] = fg.frames[cur_ring].image;
+                    set->show_view[k] = fg.frames[cur_ring].view;
+                    set->game_ring = cur_ring;
+                } else {
+                    const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                        {0, 0, 0}, {uw, uh, 1}};
+                    vkCmdCopyImage(cmd, fg.frames[cur_ring].image, VK_IMAGE_LAYOUT_GENERAL, set->frame[k].image,
+                                   VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+                }
                 continue;
             }
             if (fsr) continue;   // (made above, into this slot)
             if (!flow) {
                 flow = true;
-                pass(cmd, fg.flow, {{fg.lumas[prev].view, fg.nearest}, {fg.lumas[cur].view, fg.nearest},
+                pass(cmd, fg.flow, {{fg.lumas[luma_prev].view, fg.nearest}, {fg.lumas[luma_cur].view, fg.nearest},
                                     {fg.flows[0].view, VK_NULL_HANDLE}}, cw, ch);
                 pass(cmd, fg.median, {{fg.flows[0].view, fg.nearest}, {fg.flows[1].view, VK_NULL_HANDLE}}, cw, ch);
             }
-            pass(cmd, synth_pipe, {{fg.frames[prev].view, fg.linear}, {fg.frames[cur].view, fg.linear},
+            pass(cmd, synth_pipe, {{fg.frames[prev_ring].view, fg.linear}, {fg.frames[cur_ring].view, fg.linear},
                                  {fg.flows[1].view, fg.nearest}, {set->frame[k].view, VK_NULL_HANDLE}},
                  uw, uh, &t[k], 4);
         }
@@ -2273,13 +2373,15 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         set->made = n > 0 && !set->game[n - 1] ? n : std::max(0, n - 1);   // (for framegen_made_image: any made)
         note_maker(fsr ? FgMaker::Fsr3 : flow ? FgMaker::BuiltIn : FgMaker::None);   // (Auto: DLSS-G is not asked)
         full_barrier(cmd);
-        fg.have_prev = true;
-        fg.cur = prev;
+        fg.have_prev = !held;
+        fg.prev_ring = cur_ring;
+        fg.cur = luma_prev;
         fg.recorded = set;
         fg.recorded_at = now;
         return true;
     }
     fg_auto.was_auto = false;
+    const bool scene_held = fg_holds();
     // (longshot) NVIDIA DLSS Frame Generation through NGX where it runs and the Frame generation by row asks for it (vk_dlss.cpp):
     // every made frame of the set, from the scene's own depth, motion and camera. A set it does not make goes on below as before
     // (asked every present: turned off, it lets its feature go)
@@ -2288,14 +2390,16 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         VkImageView views[kMaxMult];
         for (int k = 0; k < m - 1; k++) outs[k] = set->frame[k].image, views[k] = set->frame[k].view;
         DlssFgHud dh;   // (#1075: the picture from before the HUD, when hud_source made it: hud_for_dlss_fg)
-        set->made = dlss_fg_frames(cmd, fg.frames[cur].image, fg.frames[cur].view, color_format,
-                                   uw, uh, m - 1, outs, views, blend, sequence, hud_for_dlss_fg(native_pq, dh));
+        set->made = dlss_fg_frames(cmd, fg.frames[cur_ring].image, fg.frames[cur_ring].view, color_format,
+                                   uw, uh, m - 1, outs, views, blend || scene_held, sequence,
+                                   hud_for_dlss_fg(native_pq, dh));
     }
     FgMaker maker = set->made ? FgMaker::Dlss : FgMaker::None;
-    // (longshot) DLSS FG chosen, on a temporal Upscaler, and no picture from it for this set (the game's own menus, movies and
-    // loading screens draw no 3D: dlss_fg_holds): the game's frame alone, neither FSR 3.1's frames nor the built-in one's
-    const bool held = set->made == 0 && blend && m > 1 && dlss_fg_holds();
-    if (held) maker = FgMaker::DlssPaused;
+    // (longshot) Pause every frame generation maker on 2D menus, movies and loading screens (no 3D gameplay scene: fg_holds;
+    // DLSS FG on a temporal Upscaler also notes DlssPaused via dlss_fg_holds): the game's frame alone, no made frames
+    const bool dlss_held = set->made == 0 && m > 1 && dlss_fg_holds();
+    const bool held = dlss_held || (set->made == 0 && m > 1 && scene_held);
+    if (dlss_held) maker = FgMaker::DlssPaused;
     // (longshot) Where DLSS-G did not make them, AMD FSR 3.1's frame interpolation where it is asked (vk_fsr3fi.h): the set's
     // made frames at k/m, 1/2 at 2x, 1/3 and 2/3 at 3x. Given every present it is asked, with none to make too (nothing to
     // blend from), so the next set has its history; any it does not make stays with the interpolation below
@@ -2304,16 +2408,16 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         int made_slot[kMaxMult];
         for (int k = 1; k < m; k++) made_t[k - 1] = (float)k / (float)m, made_slot[k - 1] = k - 1;
         const int fsr_n = blend ? m - 1 : 0;
-        if (fsr3fi_frames(cmd, *set, cur, uw, uh, sequence, native_pq, made_t, made_slot, fsr_n) == fsr_n && fsr_n > 0)
+        if (fsr3fi_frames(cmd, *set, cur_ring, uw, uh, sequence, native_pq, made_t, made_slot, fsr_n) == fsr_n && fsr_n > 0)
             set->made = fsr_n, maker = FgMaker::Fsr3;
     }
     if (!held && set->made == 0 && blend && m > 1) {
-        pass(cmd, fg.flow, {{fg.lumas[prev].view, fg.nearest}, {fg.lumas[cur].view, fg.nearest},
+        pass(cmd, fg.flow, {{fg.lumas[luma_prev].view, fg.nearest}, {fg.lumas[luma_cur].view, fg.nearest},
                             {fg.flows[0].view, VK_NULL_HANDLE}}, cw, ch);
         pass(cmd, fg.median, {{fg.flows[0].view, fg.nearest}, {fg.flows[1].view, VK_NULL_HANDLE}}, cw, ch);
         for (int k = 1; k < m; k++) {
             const float t = (float)k / (float)m;
-            pass(cmd, synth_pipe, {{fg.frames[prev].view, fg.linear}, {fg.frames[cur].view, fg.linear},
+            pass(cmd, synth_pipe, {{fg.frames[prev_ring].view, fg.linear}, {fg.frames[cur_ring].view, fg.linear},
                                  {fg.flows[1].view, fg.nearest}, {set->frame[k - 1].view, VK_NULL_HANDLE}},
                  uw, uh, &t, 4);
         }
@@ -2341,13 +2445,13 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         set->hand_due_ns = fixed_hand_due(set->due[set->made], place.at, now);
         set->by_time = true;
     }
-    const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
-                        {uw, uh, 1}};
-    vkCmdCopyImage(cmd, fg.frames[cur].image, VK_IMAGE_LAYOUT_GENERAL, set->frame[set->made].image,
-                   VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    set->show_image[set->made] = fg.frames[cur_ring].image;
+    set->show_view[set->made] = fg.frames[cur_ring].view;
+    set->game_ring = cur_ring;
     full_barrier(cmd);
-    fg.have_prev = true;
-    fg.cur = prev;
+    fg.have_prev = !held;
+    fg.prev_ring = cur_ring;
+    fg.cur = luma_prev;
     fg.recorded = set;
     fg.recorded_at = now;
     return true;

@@ -371,10 +371,10 @@
     "allowTextShown", "showText", "claimHeldBy", "modStats", "grant", "revoke", "removeFeature", "setState", "enterMap",
     "toTitle", "setSetting", "setting", "answer", "hotReload", "turnOff", "turnOn", "checkPlace", "takeItem", "setHeld",
     "setVersion", "saveGame", "loadSlot", "reload", "copySlot", "deleteSlot", "storedData", "storedFlags", "seedStorage",
-    "storageSnapshot", "addMod", "fakeMod", "mod", "allowPause", "allowHideHud", "setGamePaused", "setGameHudShown",
+    "storageSnapshot", "addMod", "fakeMod", "mod", "allowPause", "allowHideHud", "allowActionPrompt", "setGamePaused", "setGameHudShown",
     "ui", "input", "camera", "memory", "romfs", "stats", "sites", "audio", "net", "gfx", "content", "writes",
     "actorWrites", "lights", "rules", "rulesPublished", "rewards", "texts", "grants", "prompts", "controls", "claims",
-    "saveSlot", "reloads", "turnedOff", "paused", "hudHidden", "granted", "system", "devMode", "manifest", "modDir"]);
+    "saveSlot", "reloads", "turnedOff", "paused", "hudHidden", "actionPrompt", "granted", "system", "devMode", "manifest", "modDir"]);
 
   // ---- the run, in the real game ----
 
@@ -576,9 +576,12 @@
         setPlayer(partial) {
           if (partial === null)
             throw new FakeOnlyError("setPlayer(null)");
-          const { position, velocity, ...rest } = partial;
+          const { position, velocity, airPeakY, ...rest } = partial;
           if (velocity)
             throw new FakeOnlyError("setPlayer({ velocity })");
+          // (the top of a jump is the game's: a test makes one, a jump or a drop, and resets it with player.resetAirPeak)
+          if (airPeakY !== undefined)
+            throw new FakeOnlyError("setPlayer({ airPeakY })");
           if (position) {
             const p = playerState();
             api.player.setPosition({ x: position.x ?? p.position.x, y: position.y ?? p.position.y,

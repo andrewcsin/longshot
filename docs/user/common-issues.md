@@ -80,7 +80,12 @@ A false alarm on unsigned programs: Longshot isn't code-signed yet.
 3. **AMD cards** have known crashes. To try the other drawing path, add the line `RX_VK_MESH_SHADERS=compute` to your
    profile's [`longshot_env.txt`](advanced.md#switches-longshot_envtxt) (usually a little slower; delete the line to
    undo it).
-4. **Read the end of the log.** **Settings → Troubleshooting → Open logs** in the launcher shows the game's last run;
+4. **Frame generation at 3x or more** can be more than a card takes. When the game crashes or is stopped before you
+   are in the world, with Frame generation **Fixed** at 3x or more, Longshot turns it off for the next start by itself
+   and says so; turn it on again in the menu at a lower multiplier. It leaves Auto and 2x alone, and does nothing when
+   you quit or when the PC ran out of memory. To turn it off by hand, open `settings/settings.toml` in your profile's folder, delete the
+   `frame_generation` and `frame_generation_multiplier` lines under `["system/graphics"]` and save it.
+5. **Read the end of the log.** **Settings → Troubleshooting → Open logs** in the launcher shows the game's last run;
    its last lines usually say what failed.
 
 [Search crash reports](https://git.magicbean.dev/MagicBeanDev/Longshot/issues?q=crash) · [Search black-screen reports](https://git.magicbean.dev/MagicBeanDev/Longshot/issues?q=black+screen)
@@ -116,15 +121,18 @@ the FPS on the title screen and in the first scene.
 
 ### Linux: Play closed before the game's log appeared
 
-Wait for the game to exit, then open `longshot_startup.log` in the [game folder](updates-and-saves.md#where-the-files-go)'s `logs` folder: it has up to 64 KiB of the game's
-startup errors and its exit status. Started from a terminal, the game prints there instead.
+Wait for the game to exit, then open **Settings → Troubleshooting → Open logs** in the launcher and read
+**Game launch**: it has what the game printed while it started, its startup errors with it. Started from a terminal,
+the game prints there instead.
 
 [Search startup reports](https://git.magicbean.dev/MagicBeanDev/Longshot/issues?q=startup)
 
 ### Linux: a low-memory warning, or the desktop freezes while loading
 
 1. **Close other programs** and check `free -h`: the `Mem` and `Swap` rows are separate. Below 10 GiB of RAM the game
-   warns even with plenty of swap.
+   warns even with plenty of swap. On an AMD APU that shares its RAM with the graphics (a BC-250, some handhelds), the
+   memory the BIOS keeps for the GPU counts too: the log's `boot: LOW MEMORY` line says what was counted. A card that
+   isn't an AMD APU, or a system that won't say, counts its RAM alone.
 2. **Don't keep retrying** a load that locks up the PC. After restarting, keep the failed run's log, and check
    `journalctl -k -b -1` for an out-of-memory kill or a GPU reset.
 
@@ -263,8 +271,8 @@ button**). To open it with a DualShock 4's or DualSense's touchpad click, set th
 
 ### A and B are swapped, or a button does the wrong thing
 
-1. **Check the layout.** In the menu, open **Controls → Controls** and check **Layout preset**: the default layout has A on the
-   right face button, Xbox / PC and Swap Face put it on the bottom one.
+1. **Check the layout.** In the menu, open **Controls → Controls** and check **Layout preset**. Auto follows the first
+   controller. Nintendo puts A on the right. Xbox / PC and Swap Face put it on the bottom.
 2. **Rebind a button** on that page: choose its row and the Gamepad or Keyboard column, press <kbd>Enter</kbd>, then the
    new button. <kbd>Esc</kbd> cancels, <kbd>Delete</kbd> clears it, and **Reset to defaults** puts them all back.
 3. **Wrong icons?** **Button prompts** on the same page picks the icons the game shows. It doesn't change what a button
@@ -331,9 +339,10 @@ exclude only Longshot's folders.
    log, a picture and your PC's details in a folder, with a link that opens the report form already filled in
    ([what is in it](reporting-and-contributing.md#report-a-bug)).
 3. **Or find the log yourself,** if the game doesn't get that far: **Settings → Troubleshooting → Open logs** in the
-   launcher, or `longshot_log.txt` in the [game folder](updates-and-saves.md#where-the-files-go)'s `logs` folder (the
-   last run; `longshot_log.1.txt` to `.4.txt` the four before it). On Linux, `longshot_startup.log` has the startup
-   errors. The logs are safe to send: your home folder is written `~` and your user name `<user>`.
+   launcher, or `longshot_log.txt` in the [game folder](updates-and-saves.md#where-the-files-go)'s `diagnostics\logs`
+   folder, `logs` in a version from before 4.0 (the last run; `longshot_log.1.txt` to `.4.txt` the four before it).
+   The launcher's **Game launch** log has what the game printed while it started. The logs are safe to send: your home
+   folder is written `~` and your user name `<user>`.
 4. **Run Longshot's own check.** Open the version's folder (**Versions**, select the version, **Open folder**), and in
    a terminal there run `./Longshot doctor` on Linux or `.\Longshot.exe doctor` on Windows. It looks at your graphics
    driver, free space, game file, folders, Windows' long paths and Defender, and says a fix for anything in the way.

@@ -56,6 +56,8 @@ const char *hos_version(void);   /* (host/version.c: the one file builder/crates
 #include <windows.h>   /* (linux: host/posix's) */
 #include <sys/mman.h>
 #ifdef __linux__
+#include <dirent.h>
+#include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/sendfile.h>
 #include <sys/sysinfo.h>
@@ -65,6 +67,7 @@ const char *hos_version(void);   /* (host/version.c: the one file builder/crates
 #include <sys/syscall.h>
 #include <sys/stat.h>
 #endif
+#include "steam_shader_env.h"
 #include "hos_atomic_file.h"   /* (the files the saves' move copies, saves-moved.txt and the stand-ins' clean-up: whole or not at all) */
 /* (linux) the separator of the paths the executable's folder is joined with */
 #ifdef _WIN32
@@ -328,6 +331,61 @@ int hos_camera_trace_enabled(void) {
    Warn below the existing 10 GiB floor in physical RAM there too; this is not a promise that 10 GiB is enough.
    The game starts anyway, and headless runs only log the warning. Windows keeps its commit-limit check. */
 #define HOS_MEMORY_NEEDED_MB 10240ull
+/* unified GPU memory: begin */
+#if defined(__linux__) && !defined(_WIN32)
+/* An AMD APU (a BC-250, a handheld) shares its RAM with the GPU: the BIOS keeps a part of it for the GPU (its "UMA frame
+   buffer"), and Linux reports only the rest as RAM. That part is memory the board has, so it counts toward the floor; a
+   discrete card's own memory is not system memory and never counts. The kernel says which card is an APU through the
+   amdgpu render node's device-info query (Mesa's `is_apu`), and how much it keeps through sysfs. Anything that can't be
+   read counts for nothing: the warning stays. The query is written out here (checked against libdrm's header in
+   tests/test_low_memory_notice.py) so the build needs no libdrm. */
+#ifndef HOS_DRM_SYSFS
+#define HOS_DRM_SYSFS "/sys/class/drm"
+#define HOS_DRM_DEV "/dev/dri"
+#define HOS_DRM_IOCTL ioctl
+#endif
+struct hos_amdgpu_info { uint64_t return_pointer; uint32_t return_size, query; uint32_t unused[4]; };   /* (drm_amdgpu_info) */
+#define HOS_AMDGPU_INFO_REQUEST _IOW('d', 0x40 + 0x05, struct hos_amdgpu_info)   /* (DRM_IOCTL_AMDGPU_INFO) */
+#define HOS_AMDGPU_DEV_INFO_QUERY 0x16   /* (AMDGPU_INFO_DEV_INFO) */
+#define HOS_AMDGPU_FLAGS_AT 136          /* (where drm_amdgpu_info_device's ids_flags is) */
+#define HOS_AMDGPU_FUSION 1ull           /* (AMDGPU_IDS_FLAGS_FUSION: an APU) */
+static int amd_apu_node(const char *node) {
+    char path[320];
+    snprintf(path, sizeof path, HOS_DRM_DEV "/%s", node);
+    const int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) return 0;
+    unsigned char info[HOS_AMDGPU_FLAGS_AT + 8] = {0};   /* (the kernel copies what fits) */
+    struct hos_amdgpu_info request = {.return_pointer = (uintptr_t)info, .return_size = sizeof info, .query = HOS_AMDGPU_DEV_INFO_QUERY};
+    const int ok = HOS_DRM_IOCTL(fd, HOS_AMDGPU_INFO_REQUEST, &request) == 0;
+    close(fd);
+    uint64_t flags;
+    memcpy(&flags, info + HOS_AMDGPU_FLAGS_AT, sizeof flags);
+    return ok && (flags & HOS_AMDGPU_FUSION);
+}
+static unsigned long long drm_file_number(const char *node, const char *file, int base) {
+    char path[400], text[64] = "";
+    snprintf(path, sizeof path, HOS_DRM_SYSFS "/%s/device/%s", node, file);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    if (!fgets(text, sizeof text, f)) text[0] = 0;
+    fclose(f);
+    return strtoull(text, NULL, base);
+}
+/* (MB: the largest the APUs keep, 0 when there is none) */
+static unsigned long long shared_gpu_mb(void) {
+    DIR *dir = opendir(HOS_DRM_SYSFS);
+    if (!dir) return 0;
+    unsigned long long best = 0;
+    for (const struct dirent *e; (e = readdir(dir));) {
+        if (strncmp(e->d_name, "renderD", 7) || drm_file_number(e->d_name, "vendor", 16) != 0x1002) continue;
+        const unsigned long long mb = drm_file_number(e->d_name, "mem_info_vram_total", 10) >> 20;
+        if (mb > best && amd_apu_node(e->d_name)) best = mb;
+    }
+    closedir(dir);
+    return best;
+}
+#endif
+/* unified GPU memory: end */
 static int memory_notice_text(unsigned long long ram_mb, unsigned long long swap_mb, char *out, size_t cap) {
 #if defined(__linux__) && !defined(_WIN32)
     if (ram_mb < HOS_MEMORY_NEEDED_MB) {
@@ -350,7 +408,7 @@ static int memory_notice_text(unsigned long long ram_mb, unsigned long long swap
 }
 #ifndef A64_MEM_ZERO
 static void memory_notice(void) {
-    unsigned long long ram = 0, swap = 0;   /* (MB) */
+    unsigned long long ram = 0, swap = 0, gpu = 0;   /* (MB; gpu: what an APU keeps for itself, counted with the RAM) */
 #ifdef _WIN32
     MEMORYSTATUSEX m = {.dwLength = sizeof m};
     if (!GlobalMemoryStatusEx(&m)) return;
@@ -360,17 +418,24 @@ static void memory_notice(void) {
     struct sysinfo si;
     if (sysinfo(&si)) return;
     ram = ((unsigned long long)si.totalram * si.mem_unit) >> 20, swap = ((unsigned long long)si.totalswap * si.mem_unit) >> 20;
+    gpu = shared_gpu_mb();
 #else
     return;
 #endif
-    char text[512];
-    if (!memory_notice_text(ram, swap, text, sizeof text)) {
-        hos_log("boot: %llu MB of memory, %llu MB of swap", ram, swap);
+    char text[768], counted[96] = "";
+    if (gpu) snprintf(counted, sizeof counted, ", %llu MB the GPU keeps for itself (counted)", gpu);
+    if (!memory_notice_text(ram + gpu, swap, text, sizeof text)) {
+        hos_log("boot: %llu MB of memory, %llu MB of swap%s", ram, swap, counted);
         return;
     }
 #if defined(__linux__) && !defined(_WIN32)
-    hos_log("boot: LOW MEMORY: %llu MB of memory, %llu MB of swap; below %llu MB of physical RAM: heavy swapping can make "
-            "the game and desktop unresponsive (16 GB RAM or more recommended)", ram, swap, HOS_MEMORY_NEEDED_MB);
+    if (gpu) {
+        const size_t used = strlen(text);
+        snprintf(text + used, sizeof text - used, "\n\nThat counts the %.1f GiB the integrated GPU keeps for itself (the BIOS's video "
+                 "memory setting) with the %.1f GiB of RAM Linux reports.", gpu / 1024.0, ram / 1024.0);
+    }
+    hos_log("boot: LOW MEMORY: %llu MB of memory, %llu MB of swap%s; below %llu MB of physical RAM: heavy swapping can make "
+            "the game and desktop unresponsive (16 GB RAM or more recommended)", ram, swap, counted, HOS_MEMORY_NEEDED_MB);
 #else
     hos_log("boot: LOW MEMORY: %llu MB of memory, %llu MB of swap, below the ~%llu MB the game needs", ram, swap, HOS_MEMORY_NEEDED_MB);
 #endif
@@ -501,6 +566,55 @@ static int game_module_first(int argc, char **argv) {
 }
 
 #ifdef _WIN32
+static void win_unset_env(const char *name) {
+    SetEnvironmentVariableA(name, NULL);
+    char buf[128];
+    if (snprintf(buf, sizeof buf, "%s=", name) < (int)sizeof buf) _putenv(buf);
+}
+/* Disable Fossilize before Vulkan loads. Prefer the prepared cache over an empty Steam
+   cache, but keep a populated Steam cache when it may be the only warm copy. */
+static void win_steam_driver_env_choose(void) {
+    const SteamShaderEnvPlan plan = steam_shader_env_classify(
+        getenv("SteamAppId"),
+        getenv("SteamGameId"),
+        getenv("ENABLE_VK_LAYER_VALVE_steam_fossilize_1"),
+        getenv("__GL_SHADER_DISK_CACHE_PATH"),
+        getenv("__GL_SHADER_DISK_CACHE_APP_NAME"),
+        getenv("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME"),
+        getenv("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME_2"));
+    const int keep_nv = steam_shader_env_has_nv_drops(&plan) && steam_shader_env_keep_nv(&plan);
+    const int dropped_nv = steam_shader_env_has_nv_drops(&plan) && !keep_nv;
+    if (!plan.drop_fossilize && !dropped_nv && !keep_nv) return;
+    if (plan.drop_fossilize) {
+        SetEnvironmentVariableA("DISABLE_VK_LAYER_VALVE_steam_fossilize_1", "1");
+        _putenv("DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1");
+        win_unset_env("ENABLE_VK_LAYER_VALVE_steam_fossilize_1");
+    }
+    if (dropped_nv && plan.drop_nv_path) win_unset_env("__GL_SHADER_DISK_CACHE_PATH");
+    if (dropped_nv && plan.drop_nv_app_name) win_unset_env("__GL_SHADER_DISK_CACHE_APP_NAME");
+    if (dropped_nv && plan.drop_nv_ro_app_name) win_unset_env("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME");
+    if (dropped_nv && plan.drop_nv_ro_app_name_2) win_unset_env("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME_2");
+    if (plan.drop_fossilize && dropped_nv) {
+        snprintf(driver_env_said, sizeof driver_env_said,
+                 "vk: Steam Fossilize layer disabled and Steam NVIDIA shader cache overrides dropped so NVIDIA reuses the prepared GLCache");
+    } else if (plan.drop_fossilize && keep_nv) {
+        snprintf(driver_env_said, sizeof driver_env_said,
+                 "vk: Steam Fossilize layer disabled; NVIDIA cache overrides kept to preserve the Steam cache");
+    } else if (plan.drop_fossilize) {
+        snprintf(driver_env_said, sizeof driver_env_said,
+                 "vk: Steam Fossilize layer disabled (DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1)");
+    } else if (dropped_nv) {
+        snprintf(driver_env_said, sizeof driver_env_said,
+                 "vk: Steam NVIDIA shader cache overrides dropped so NVIDIA reuses the prepared GLCache");
+    } else {
+        snprintf(driver_env_said, sizeof driver_env_said,
+                 "vk: Steam NVIDIA cache overrides kept to preserve the Steam cache");
+    }
+    fprintf(stderr, "%s\n", driver_env_said);
+}
+#endif
+
+#ifdef _WIN32
 int main(int argc, char **argv) {
 #else
 static int game_main(int argc, char **argv) {
@@ -522,6 +636,7 @@ static int game_main(int argc, char **argv) {
     hos_start_mark("channel");
     hos_game_layout();   /* (the game folder's cache/ and logs/, before anything writes there: longshot-game's layout.rs) */
     hos_profiling_env();   /* (HOS_PROFILE=1, host/profiling.c: the environment the builder gave, its file's lines in it) */
+    win_steam_driver_env_choose();
     /* (longshot) the game's test mode's switches (--mod-tests <folder>, or HOS_MOD_TESTS) and --mod-dev, before the
        options file, the sandbox and the mods are looked at (game/game.h game_start_args): -1 goes on, else the run did not
        start and this is its exit code. Inside the sandbox's container it runs after hos_sandbox_start below: the test mode

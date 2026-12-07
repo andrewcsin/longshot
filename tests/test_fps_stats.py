@@ -75,8 +75,9 @@ def main():
     target = body(menu, "double fps_target_ms()")
     cap = body(menu, "int fps_cap_now()")   # (the cap in effect: the target's, and the performance summary's label)
     need("fps_stats::cap_rate(settings_now().frame_rate_cap" in cap and "HOS_FPS_MAX" in cap and "fps_cap_now()" in target
-         and "vsync_row() == 1" in target,
-         "the target is not the Game frame rate cap row's (HOS_FPS_MAX over it), or the display's with V-Sync On")
+         and "row == 1 || (row == 0 && dev.policy.vsync_auto_fifo)" in target,
+         "the target is not the Game frame rate cap row's (HOS_FPS_MAX over it), or the display's with V-Sync On (or Auto "
+         "where the device's policy makes it FIFO)")
     need("draw_fps" not in menu, "the renderer still draws a counter of its own")
 
     replay = (vk / "vk_replay.cpp").read_text(encoding="utf-8")
@@ -94,7 +95,7 @@ def main():
     need("(::vkx::vkWaitForFences)(dev.device, 1, &copy, VK_TRUE, 0)" in out and out.count("vkWaitForFences") == 1,
          "present_out waits for the copy to time it (only a wait of no time, its state): the Breakdown would change the present")
     need("presenter.copy_done_at" in body(replay, "bool presenter_wait_idle(") and "presenter_wait_idle(lk)" in body(
-        replay, "void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial) {"), "the wait for the presenter thread is not split at the end of its wait for the copy")
+        replay, "void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial, uint64_t gate) {"), "the wait for the presenter thread is not split at the end of its wait for the copy")
     fps = (vk / "vk_fps.cpp").read_text(encoding="utf-8")
     # (off and FPS: nothing measured; the Breakdown's timers only while it shows)
     pres = body(fps, "void fps_presented()")

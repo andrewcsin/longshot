@@ -29,22 +29,23 @@ one child process each:
     the program too: its draw uses the old code, and the code goes once the replay passed the copy's submission.
   - race: the replay reads the program's code for its first draw (no release yet, nothing kept), and the game's thread releases
     the program and writes its memory during that read: the draw uses the bytes read at the release.
-  - queue: a recording binds the program (no draw); the replay passes it and the queue's state has the program bound; the game
-    releases the program, writes its memory and lets the recording go. A draw on the queue's state with no new bind after a
-    present uses the old code: the kept code stays while a queue's state binds the program.
+  - queue: a recording binds the program (no draw); the replay passes it, the queue's state has the program bound, and the
+    recording is let go; then the game releases the program and writes its memory. A draw on the queue's state with no new bind
+    after a present uses the old code: a program a recording bound once is kept at its release, and the kept code stays while a
+    queue's state binds the program.
   - inline: a recording calls another that binds the program (CallCommands: inline_recording), and the called one is let go
-    before the release: the caller binds the program, its draw uses the old code.
-  - unbound (negative control): a program no live recording binds (none bound it, or its recording was let go and the replay
-    passed it) keeps nothing at its release, with the switch on or off.
+    before the release, a present after it: the caller binds the program, its draw uses the old code.
+  - unbound (negative control): a program no recording ever bound keeps nothing at its release, with the switch on or off.
   - abandoned (negative control): a recording binds the program and its command buffer begins again before the recording's end:
-    nothing binds the program at its release, nothing kept.
+    nothing binds the program at its release, nothing kept past the next present.
 
 Broken builds, one per change, each must fail its case on the program's own code or memory, as the build says: the bind's serial
 not counted, EndRecording's copy not taking the recording's serials, a recording begun again not letting its serials go, an
 inlined recording's serials not the caller's, a let-go copy's serials not let go, a submit's copy without the recording's
 serials, the code kept whether a recording binds the program or not, program_released not keeping the code the draws made, the
-kept code never let go, let go while a queue's state binds it, the renderer's release not keeping the code, the present not
-letting it go, the kept code never taken, a live read raced by the release taken.
+kept code never let go, let go while a queue's state binds it, kept while a recording that bound it once is let go, the
+program a recording bound once not noted, the renderer's release not keeping the code, the present not letting it go, the kept
+code never taken, a live read raced by the release taken.
 
 python -I -B tests/test_nvn_program_keep.py [--cc clang] [--cxx clang++]   (links with --cxx)
 """
@@ -489,6 +490,7 @@ int main(int argc, char **argv) {
         fx_free_dead();   // (nothing submitted: the called recording is gone at once)
         fx_set_shaders(B_CODE, B_CTL);
         fx_stage(A_CODE, A_CTL, JUNK, JUNK_CTL);
+        present();   // (the called recording, let go, bound it once: the caller's own count keeps it)
         fx_submit(r);
         replay_until(1);
         draws(A_TAG, A_CTL_TAG, "the caller's draw");
@@ -516,13 +518,13 @@ int main(int argc, char **argv) {
         const uint64_t r = fx_record(0);   // (a bind, no draw)
         fx_submit(r);
         replay_until(1);   // (the queue's state binds the program)
-        fx_set_shaders(B_CODE, B_CTL);   // (released while the recording lives: kept)
-        fx_stage(A_CODE, A_CTL, JUNK, JUNK_CTL);
         fx_kill(r);
-        replay_until(2);   // (the release, in order)
         fx_free_dead();   // (the recording goes: the replay passed its submission)
+        fx_set_shaders(B_CODE, B_CTL);   // (released: no live recording binds it, the queue's state does: kept)
+        fx_stage(A_CODE, A_CTL, JUNK, JUNK_CTL);
+        replay_until(2);   // (the release, in order)
         present();
-        draws(A_TAG, A_CTL_TAG, "a draw on the queue's state after the only recording that bound the program was let go");
+        draws(A_TAG, A_CTL_TAG, "a draw on the queue's state, the only recording that bound the program let go before its release");
         fx_submit(fx_record(0));   // (the queue's state binds the new program)
         replay_until(2);
         present();
@@ -532,25 +534,18 @@ int main(int argc, char **argv) {
         return fails ? 1 : 0;
     }
     if (!std::strcmp(k, "unbound")) {
-        const uint64_t b = fx_set_shaders(B_CODE, B_CTL);   // (a released: no recording bound it)
+        fx_set_shaders(B_CODE, B_CTL);   // (a released: no recording bound it)
         CHECK(kept_n() == 0, "FAIL: own memory: program %#llx's code kept at its release, no recording bound it", (unsigned long long)a);
-        const uint64_t r = fx_record(0);   // (binds b)
-        fx_submit(r);
-        replay_until(1);
-        fx_kill(r);
-        fx_free_dead();
-        fx_set_shaders(A_CODE, A_CTL);   // (b released: its recording was let go, the replay passed it)
-        CHECK(kept_n() == 0, "FAIL: own memory: program %#llx's code kept at its release, the only recording that bound it was let go",
-              (unsigned long long)b);
-        if (!fails) std::printf("PASS: %s: nothing kept for a program no live recording binds\n", k);
+        if (!fails) std::printf("PASS: %s: nothing kept for a program no recording bound\n", k);
         return fails ? 1 : 0;
     }
     if (!std::strcmp(k, "abandoned")) {
         fx_begin_bind();
         fx_record_none();   // (begun again: the bind's recording never ended)
         fx_set_shaders(B_CODE, B_CTL);
-        CHECK(kept_n() == 0, "FAIL: own memory: program %#llx's code kept at its release, only a recording never ended bound it",
-              (unsigned long long)a);
+        present();   // (a recording bound it once: kept at the release, if at all, until here)
+        CHECK(kept_n() == 0, "FAIL: own memory: program %#llx's code kept at a present after its release, only a recording never ended "
+              "bound it", (unsigned long long)a);
         if (!fails) std::printf("PASS: %s: a recording begun again lets its binds go\n", k);
         return fails ? 1 : 0;
     }
@@ -581,13 +576,15 @@ BROKEN = [
     ("    rec_progs_let_go(r);   /* (a recording begun again", "    (void)r;   /* (a recording begun again", "abandoned", "memory"),
     ("for (uint32_t i = 0; i < pre->nprogs; i++) rec_prog(r, copy_progs(pre)[i]);", "(void)0;", "inline", "code"),
     ("progs_count(copy_progs(dead[i].p), dead[i].p->nprogs, -1);", "(void)0;", "reuse", "memory"),
-    ("    progs_count(copy_progs(cp), cp->nprogs, 1);", "    (void)cp;", "copy", "code"),
+    ("    progs_count(copy_progs(pre), pre->nprogs, 1);", "    (void)0;", "copy", "code"),
     ("if (!p || !host->nvn_program_bound(p->serial)) return;", "if (!p) return;", "unbound", "memory"),
     ("k != kept.end() && k->second.lowered.empty()) k->second.lowered = it->second;",
      "k != kept.end() && k->second.lowered.empty()) (void)0;", "drawn", "code"),
-    ("it = host->nvn_program_bound(it->first) || bound(it->first) ? std::next(it) : kept.erase(it);", "it = std::next(it);",
+    ("it = host->nvn_program_bound(it->first) == 2 || bound(it->first) ? std::next(it) : kept.erase(it);", "it = std::next(it);",
      "reuse", "memory"),
-    ("host->nvn_program_bound(it->first) || bound(it->first) ?", "host->nvn_program_bound(it->first) ?", "queue", "code"),
+    ("host->nvn_program_bound(it->first) == 2 || bound(it->first) ?", "host->nvn_program_bound(it->first) == 2 ?", "queue", "code"),
+    ("host->nvn_program_bound(it->first) == 2 ||", "host->nvn_program_bound(it->first) ||", "queue", "memory"),
+    ("__atomic_store_n(&prog_seen[serial % PROG_SLOTS], serial, __ATOMIC_RELEASE);", "(void)0;", "queue", "code"),
     ("    program_keep(p);   // (its code", "    (void)0;   // (its code", "reuse", "code"),
     ("    program_kept_drop(bound_now);   // (and the released", "    (void)0;   // (and the released", "reuse", "memory"),
     ("bool kept_codes(uint64_t serial, std::vector<SharedCode>& v) {   // (shader_mu held)",

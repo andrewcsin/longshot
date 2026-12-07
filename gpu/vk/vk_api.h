@@ -446,9 +446,9 @@ typedef struct MkwVkHost {
        1 written since the marks were last taken (a collection, a capture's scan), 0 not, -1 not known (no watch in this
        build). Any thread */
     int (*page_written)(uint64_t page);
-    /* (version 99, longshot) 1 while a live recording (one being made, or a copy the replay may still replay) binds the program
-       of that serial, else 0 (HOS_NVN_PROG_KEEP=0: always 0): the renderer keeps a released program's code then (program_keep).
-       Any thread */
+    /* (version 99, longshot) 2 while a live recording (one being made, or a copy the replay may still replay) binds the program
+       of that serial, 1 when a recording bound it once (they are let go: a queue's state may still bind it), else 0
+       (HOS_NVN_PROG_KEEP=0: always 0): the renderer keeps a released program's code then (program_keep). Any thread */
     int (*nvn_program_bound)(uint64_t serial);
 } MkwVkHost;
 

@@ -236,9 +236,9 @@ double shader_translate_ms();
 /// the jobs' behind the game included)
 double shader_translate_wait_ms();
 void program_released(const nvn_prog* p);
-/// (longshot) HOS_NVN_PROG_KEEP: at a program's release, on the game's thread, its stages' bytes while a live recording binds it
-/// (MkwVkHost::nvn_program_bound), for that recording's draws after the release (codes_of); program_kept_drop, at a present,
-/// lets them go once none does
+/// (longshot) HOS_NVN_PROG_KEEP: at a program's release, on the game's thread, its stages' bytes if a recording bound it
+/// (MkwVkHost::nvn_program_bound), for the draws after the release (codes_of); program_kept_drop, at a present, lets them go
+/// once no live recording and no queue's state binds it
 void program_keep(const nvn_prog* p);
 void program_kept_drop(bool (*bound)(uint64_t serial));   // (bound: a queue's state has the program bound)
 /// (longshot) A guest program as the game makes it (nvnProgramSetShaders), before any draw (vk_programs.cpp): its stages' code keys

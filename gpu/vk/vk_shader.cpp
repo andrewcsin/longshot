@@ -1217,11 +1217,11 @@ std::mutex shader_mu;
 std::unordered_map<uint64_t, std::vector<std::unique_ptr<Program>>> programs;   // by the stages' code keys
 namespace {
 std::unordered_map<uint64_t, std::vector<SharedCode>> codes;                          // by program serial
-/// (longshot) A released program's code while a live recording binds it (HOS_NVN_PROG_KEEP, host/nvn_native.c): the stages'
-/// bytes read at the release on the game's thread (program_keep), and their code lowered, or the code the draws before the
-/// release made (program_released). codes_of takes it, not the program's memory, which the game may have written since: a
-/// recording made before the release and replayed after it draws with the program as it was. Let go at a present once no live
-/// recording binds the program and no queue's state has it bound (program_kept_drop)
+/// (longshot) A released program's code while a recording or a queue's state may bind it (HOS_NVN_PROG_KEEP, host/nvn_native.c):
+/// the stages' bytes read at the release on the game's thread (program_keep: a recording bound the program), and their code
+/// lowered, or the code the draws before the release made (program_released). codes_of takes it, not the program's memory,
+/// which the game may have written since: a recording made before the release and replayed after it draws with the program as
+/// it was. Let go at a present once no live recording binds the program and no queue's state has it bound (program_kept_drop)
 struct Kept {
     std::vector<StageBytes> bytes;
     std::vector<SharedCode> lowered;
@@ -3051,7 +3051,7 @@ void program_keep(const nvn_prog* p) {
 void program_kept_drop(bool (*bound)(uint64_t serial)) {
     std::lock_guard lk(kept_mu);
     for (auto it = kept.begin(); it != kept.end();)
-        it = host->nvn_program_bound(it->first) || bound(it->first) ? std::next(it) : kept.erase(it);
+        it = host->nvn_program_bound(it->first) == 2 || bound(it->first) ? std::next(it) : kept.erase(it);
 }
 
 // ---- (longshot) A guest program as the game makes it (nvnProgramSetShaders), before any draw: vk_programs.cpp. Its stages are

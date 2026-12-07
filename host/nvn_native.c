@@ -1627,11 +1627,18 @@ static size_t ndead, cap_dead;
    has written in that memory since. A recording's serials: its command buffer's while it records (counted at the bind), then
    its copy's, after its records (flatten), let go with the copy once the replay passed it (free_dead_copies). Counted by slot, serial %
    PROG_SLOTS: serials are made in order, so two share a slot only 65536 serials apart, and then keep each other's code until
-   both are let go (ponytail: no map of serials; one if a run shows slots shared). HOS_NVN_PROG_KEEP=0 (or
-   HOS_NVN_PROG_COPY=0): none counted, no code kept, as before */
+   both are let go (ponytail: no map of serials; one if a run shows slots shared). Each slot also holds the serial a recording
+   bound last (prog_seen): a program a recording bound once, all of them let go since, may still be bound in a queue's state,
+   which the renderer knows (nvn_program_bound 1). HOS_NVN_PROG_KEEP=0 (or HOS_NVN_PROG_COPY=0): none counted, no code kept, as
+   before */
 #define PROG_SLOTS 65536u
 static int32_t prog_refs[PROG_SLOTS];
-int nvn_program_bound(uint64_t serial) { return serial && __atomic_load_n(&prog_refs[serial % PROG_SLOTS], __ATOMIC_ACQUIRE) > 0; }
+static uint64_t prog_seen[PROG_SLOTS];
+int nvn_program_bound(uint64_t serial) {   /* (MkwVkHost's: 2 a live recording binds it, 1 a recording bound it once, 0 none) */
+    if (!serial) return 0;
+    if (__atomic_load_n(&prog_refs[serial % PROG_SLOTS], __ATOMIC_ACQUIRE) > 0) return 2;
+    return __atomic_load_n(&prog_seen[serial % PROG_SLOTS], __ATOMIC_ACQUIRE) == serial;
+}
 static void progs_count(const uint64_t *s, size_t n, int32_t d) {
     for (size_t i = 0; i < n; i++) __atomic_add_fetch(&prog_refs[s[i] % PROG_SLOTS], d, __ATOMIC_ACQ_REL);
 }
@@ -1643,6 +1650,7 @@ static void rec_prog(cmd_rec *r, uint64_t serial) {   /* (a bind recorded: its s
         r->progs = (uint64_t *)hos_xrealloc(r->progs, r->cap_progs * sizeof *r->progs, "native NVN: recordings' programs");
     }
     r->progs[r->nprogs++] = serial;
+    __atomic_store_n(&prog_seen[serial % PROG_SLOTS], serial, __ATOMIC_RELEASE);
     progs_count(&serial, 1, 1);
 }
 static void rec_progs_let_go(cmd_rec *r) {   /* (a recording begun again before its end, or the command buffer's slot back) */
@@ -2843,11 +2851,10 @@ static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, uint64_t don
         *made = 2;
         return h;
     }
+    /* (the copy binds them too, and may outlive its recording: counted before the copy, from the recording's list while flatten
+       reads the recording, so the count is never down at none between the recording's let-go and the copy's) */
+    progs_count(copy_progs(pre), pre->nprogs, 1);
     uint8_t *copy = flatten(p, (size_t)pre->bytes - sizeof *pre, copy_progs(pre), pre->nprogs);
-    /* (the copy binds them too, and may outlive its recording: counted from its own list, as free_dead_copies lets them go; the
-       recording may be let go once copied) */
-    const copy_prefix *cp = (const copy_prefix *)copy - 1;
-    progs_count(copy_progs(cp), cp->nprogs, 1);
     resolve_deferred(copy, 1);
     *made = 1;
     return (uint64_t)(uintptr_t)copy;

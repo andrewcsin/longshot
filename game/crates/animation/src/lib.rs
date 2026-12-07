@@ -24,6 +24,11 @@
 //! callbacks are engine callbacks ([`callbacks`], installed at start by `game_core::engine`); `animation.paletteEnd`, at
 //! the loops' way out, gets its own only in check mode.
 //!
+//! A wired piece answers only where its code is the game's own: no ExeFS patch of the build writes a byte of its
+//! routine or of the routines its kernel computes in place of calling them (`native_hook::Stock`, asked on the piece's
+//! first call; the spans are [`layout`]'s). Patched, or a build that says nothing of its patches: every call runs
+//! lifted, counted with the reason.
+//!
 //! - `HOS_NATIVE_ANIMATION=0`: no callback is installed: every call runs lifted, as without this.
 //! - unset or `1`: a call on the host when its kernel can give the game's bits, else lifted. `HOS_AB` may flip it to
 //!   lifted within a run ([`ab_off`]).
@@ -282,6 +287,11 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     let g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     host_sys::fake::reset();
     host_sys::fake::set_build("test", layout::BUILD);
+    // (a build whose patches write nothing: every piece's code the game's own, asked again)
+    host_sys::info::set_exefs_writes(Some(Vec::new()));
+    for code in layout::CODE {
+        code.forget();
+    }
     MODE.store(m as u8, Relaxed);
     stats::reset();
     palette::PENDING.set(None);

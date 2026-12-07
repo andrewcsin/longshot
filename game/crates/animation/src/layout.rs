@@ -20,6 +20,49 @@ pub(crate) const CURVES_FN: u64 = 0x814f_0620;
 pub(crate) const WORLD_FN: u64 = 0x8150_1180;
 /// The bone matrices: `animation.bones`'.
 pub(crate) const BONES_FN: u64 = 0x814f_9460;
+/// The routine the palette's loops are in (`animation.palette` at its +0x30, the loops' way out at +0x330).
+pub(crate) const PALETTE_FN: u64 = 0x8150_0200;
+
+// ---- the code each wired piece stands in for (`native_hook::Stock`: a patched byte runs the piece lifted) ----
+//
+// Each span runs from a routine's entry to the next function's entry in the lift's function table of this build
+// (`functions.txt` of the lift's `gen/`, a line a function: entry, instructions, unit), so it holds every instruction
+// the table gives the routine (the count in each comment, times 4 bytes) and the padding after them. The routines
+// are the piece's own and the ones its kernel computes itself instead of calling (the curves' key searches and
+// evaluators); the code before and after the palette's loops is in its span too, as the hook's answer rests on what
+// that code leaves and reads (the loops are 0x81500230 to 0x81500530 of it).
+
+/// `f_814f5430` (195 instructions).
+pub(crate) static ROT_ROWS_CODE: native_hook::Stock = native_hook::Stock::new(&[(ROT_ROWS_FN, 0x310)]);
+/// `f_814f0620` (51 instructions), then the twelve functions of [`CURVE_LIB`] it calls through the library's tables,
+/// which the kernel evaluates itself: the key searches (91, 95, 95 instructions), the cubic (44, 56, 56), linear (26,
+/// 33, 33) and step (11, 14, 14) evaluators.
+pub(crate) static CURVES_CODE: native_hook::Stock = native_hook::Stock::new(&[
+    (CURVES_FN, 0xe0),
+    (0x814e_f080, 0x180),
+    (0x814e_f200, 0x180),
+    (0x814e_f380, 0x180),
+    (0x814e_f870, 0xb0),
+    (0x814e_f920, 0xe0),
+    (0x814e_fa00, 0xe0),
+    (0x814e_fae0, 0x70),
+    (0x814e_fb50, 0x90),
+    (0x814e_fbe0, 0x90),
+    (0x814e_fc70, 0x30),
+    (0x814e_fca0, 0x40),
+    (0x814e_fce0, 0x40),
+]);
+/// `f_81500200` (215 instructions), the palette's loops and the code around them.
+pub(crate) static PALETTE_CODE: native_hook::Stock = native_hook::Stock::new(&[(PALETTE_FN, 0x360)]);
+/// `f_81501180` (156 instructions; a leaf).
+pub(crate) static WORLD_CODE: native_hook::Stock = native_hook::Stock::new(&[(WORLD_FN, 0x280)]);
+/// `f_814f9460` (267 instructions).
+pub(crate) static BONES_CODE: native_hook::Stock = native_hook::Stock::new(&[(BONES_FN, 0x430)]);
+
+/// Every wired piece's code (the tests forget each answer between cases).
+#[cfg(test)]
+pub(crate) static CODE: [&native_hook::Stock; 5] =
+    [&ROT_ROWS_CODE, &CURVES_CODE, &PALETTE_CODE, &WORLD_CODE, &BONES_CODE];
 
 // ---- the library's data cells (each holds the guest address of a table the game owns) ----
 

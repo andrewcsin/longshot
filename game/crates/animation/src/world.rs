@@ -62,6 +62,9 @@ impl Whole for World {
     const RET: Ret = Ret::Kept;
     /// (a leaf with no frame)
     const FRAME: u64 = 0;
+    fn code() -> Option<&'static native_hook::Stock> {
+        Some(&crate::layout::WORLD_CODE)
+    }
     type Staged = Box<WorldOut>;
     fn staged() -> &'static LocalKey<RefCell<Box<WorldOut>>> {
         &STAGED

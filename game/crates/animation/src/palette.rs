@@ -27,8 +27,8 @@ use native_hook::mem::mark;
 
 use crate::ffi;
 use crate::layout::{
-    INDEX_X, LIVE_THROUGH_X, OBJ_RESOURCE, OBJ_X, PALETTE_MATRIX, PALETTE_MAX, PALETTE_OUT_X, RES_RIGID, RES_SMOOTH,
-    WAY_OUT_X,
+    INDEX_X, LIVE_THROUGH_X, OBJ_RESOURCE, OBJ_X, PALETTE_CODE, PALETTE_MATRIX, PALETTE_MAX, PALETTE_OUT_X, RES_RIGID,
+    RES_SMOOTH, WAY_OUT_X,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::whole::peek;
@@ -107,8 +107,12 @@ fn region(x: &[u64; 32]) -> Option<(u64, usize)> {
     Some((x[PALETTE_OUT_X], PALETTE_MATRIX * (usize::from(smooth) + usize::from(rigid))))
 }
 
-/// The kernel on the registers of `c`, its matrices in `scratch`: their bytes, or why the loops run lifted.
+/// The kernel on the registers of `c`, its matrices in `scratch`: their bytes, or why the loops run lifted (first: the
+/// routine's code not the game's own).
 fn answer(c: &Ctx, scratch: &mut [u8]) -> Result<(*mut u8, usize), Reason> {
+    if !PALETTE_CODE.is_stock() {
+        return Err(Reason::Patched);
+    }
     if !gate_open(c.fpcr) {
         return Err(Reason::Gate);
     }

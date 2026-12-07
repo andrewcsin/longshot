@@ -156,6 +156,10 @@ impl Whole for Blend {
     const FN: u64 = BLEND_FN;
     const RET: Ret = Ret::Kept;
     const FRAME: u64 = BLEND_FRAME;
+    /// (unwired: installed on no site)
+    fn code() -> Option<&'static native_hook::Stock> {
+        None
+    }
     type Staged = BlendStaged;
     fn staged() -> &'static LocalKey<RefCell<BlendStaged>> {
         &BLEND
@@ -182,6 +186,10 @@ impl Whole for BlendQuat {
     const FN: u64 = BLEND_QUAT_FN;
     const RET: Ret = Ret::Kept;
     const FRAME: u64 = BLEND_FRAME;
+    /// (unwired: installed on no site)
+    fn code() -> Option<&'static native_hook::Stock> {
+        None
+    }
     type Staged = BlendStaged;
     fn staged() -> &'static LocalKey<RefCell<BlendStaged>> {
         &BLEND
@@ -218,6 +226,9 @@ impl Whole for RotRows {
     const RET: Ret = Ret::Value(ROWS_RETURNS);
     /// (a leaf that touches no stack)
     const FRAME: u64 = 0;
+    fn code() -> Option<&'static native_hook::Stock> {
+        Some(&crate::layout::ROT_ROWS_CODE)
+    }
     type Staged = RowsStaged;
     fn staged() -> &'static LocalKey<RefCell<RowsStaged>> {
         &ROWS

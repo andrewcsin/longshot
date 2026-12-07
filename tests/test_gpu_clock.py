@@ -79,7 +79,8 @@ def check_source():
              "f.env = setting_word(settings_start().gpu_clock,", "if (!gpu_clock::looked_at(f)) return;",
              "vkGetPhysicalDeviceProperties2(", "power_dpm_force_performance_level", "f.level = read_line(path, level, sizeof level)",
              "f.render_thread = replay_render_thread_on();", "const gpu_clock::Choice c = gpu_clock::choose(f);",
-             "a.in.op = kOpAllocCtx;", "a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = c.pstate;")
+             "a.in.op = kOpAllocCtx;", "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {",
+             "a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = c.pstate;", "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {")
     after = held[held.index("a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = c.pstate;"):]
     after = after[after.index("return; }") + len("return; }"):]
     if "close(fd)" in after:
@@ -99,7 +100,7 @@ def check_source():
              "} catch (const std::exception& e) {", "gpu_clock_adapting.store(false, std::memory_order_relaxed);",
              "switch (gpu_clock::no_worker(io, start)) {")
     io = code_only(body(clock, "struct DrmIo {"))
-    need("DrmIo", io, ["return gpu_clock_wait_ns.load(std::memory_order_relaxed);", "return read_line(path.data(), out, n);",
+    need("DrmIo", io, ["return gpu_clock_waits.total.load(std::memory_order_relaxed);", "return read_line(path.data(), out, n);",
                        "q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;",
                        "if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0) return true; err = errno; return false;"])
 

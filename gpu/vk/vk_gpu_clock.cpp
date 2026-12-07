@@ -37,7 +37,6 @@
 namespace mkwvk {
 
 std::atomic<bool> gpu_clock_adapting{false};
-std::atomic<int64_t> gpu_clock_wait_ns{0};
 
 #ifdef __linux__
 namespace {
@@ -88,7 +87,7 @@ struct DrmIo {
     std::array<char, 96> path;   // (the level's path, by value: the thread outlives the start's buffer)
     int err = 0;                 // (the refused ioctl's errno, for the log)
     static int64_t now() { return gpu_clock_now(); }
-    static int64_t waited() { return gpu_clock_wait_ns.load(std::memory_order_relaxed); }
+    static int64_t waited() { return gpu_clock_waits.total.load(std::memory_order_relaxed); }
     bool level(char* out, size_t n) const { return read_line(path.data(), out, n); }
     bool set(unsigned state) {
         Ctx q{};

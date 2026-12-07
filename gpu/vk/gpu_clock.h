@@ -14,6 +14,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 
@@ -187,25 +188,36 @@ struct Adapt {
 /// The time the game waits for the GPU, as Adapt reads it: the time at least one of its threads waits, overlapping waits
 /// counted once. nvnSyncWait may be called from any of the game's threads, and the frame limiter waits at its own site: two
 /// threads that wait over the same 30 ms are 30 ms of the game's time, not 60 (summed, a scene that waits for the CPU could
-/// look like one that waits for the GPU). begin and end at each wait's start and end, as they happen (vk_gpu_clock.h: under
-/// one lock, the time read there); total: the time counted so far, up to the last begin or end, so that a wait alone counts
-/// whole in the tick it ends in, as Adapt says. A time before the last one (another thread's clock read late) counts nothing
+/// look like one that waits for the GPU). begin and end at each wait's start and end, as they happen (vk_gpu_clock.h
+/// gpu_clock_timed, the time read there); total: the time counted so far, up to the last begin or end, so that a wait alone
+/// counts whole in the tick it ends in, as Adapt says. A time before the last one (another thread's clock read late) counts
+/// nothing, and a begin's from the last end then: the clock is read before the word is changed, so a thread may come to it
+/// with a time from before another's whole wait, which must not count twice. Without a lock: one word holds the waits under way (its top 8 bits) and the last begin or end (its low 56 bits,
+/// 2.28 years of the clock), changed by compare-and-swap, and the time each change counts is the word's own, so no two count
+/// the same time. A game thread whose fence is done then never waits for another's bookkeeping (under a lock, one taken by
+/// a thread the scheduler stopped would hold it up, and count that time as the GPU's). 255 waits under way at most: a begin
+/// beyond that is not counted (the game has far fewer threads)
 struct WaitSpan {
-    int n = 0;            // (waits under way)
-    int64_t since = 0;    // (the last begin or end, while one is under way)
-    int64_t total = 0;
-    void add(int64_t t) {
-        if (t > since) total += t - since, since = t;
-    }
-    void begin(int64_t t) {
-        if (n > 0) add(t);
-        else since = t;
-        n++;
-    }
-    void end(int64_t t) {
-        if (n <= 0) return;   // (an end with no begin: nothing under way)
-        add(t);
-        n--;
+    static constexpr int kTimeBits = 56;
+    static constexpr uint64_t kTimeMask = (uint64_t{1} << kTimeBits) - 1, kMaxUnderWay = 255;
+    std::atomic<uint64_t> word{0};   // (waits under way << kTimeBits | the last begin or end while one is under way)
+    std::atomic<int64_t> total{0};
+    void begin(int64_t t) { change(t, true); }
+    void end(int64_t t) { change(t, false); }
+    int under_way() const { return int(word.load(std::memory_order_relaxed) >> kTimeBits); }
+
+private:
+    void change(int64_t t, bool begin) {
+        const uint64_t at = uint64_t(t) & kTimeMask;
+        uint64_t old = word.load(std::memory_order_relaxed), next;
+        int64_t counted;
+        do {
+            const uint64_t n = old >> kTimeBits, since = old & kTimeMask;
+            if (begin ? n == kMaxUnderWay : n == 0) return;   // (an end with no begin: nothing under way)
+            counted = n > 0 && at > since ? int64_t(at - since) : 0;
+            next = (begin ? n + 1 : n - 1) << kTimeBits | (at > since ? at : since);
+        } while (!word.compare_exchange_weak(old, next, std::memory_order_relaxed, std::memory_order_relaxed));
+        if (counted) total.fetch_add(counted, std::memory_order_relaxed);
     }
 };
 

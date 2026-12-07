@@ -1,6 +1,6 @@
 // gpu_clock (gpu/vk/gpu_clock.h): when the renderer holds amdgpu's stable power state. tests/test_gpu_clock.py
 #include "../gpu/vk/gpu_clock.h"
-#include "../gpu/vk/vk_gpu_clock.h"   // (gpu_clock_waited: the waits' running total the rule's thread reads)
+#include "../gpu/vk/vk_gpu_clock.h"   // (gpu_clock_timed and gpu_clock_waits: the waits as the renderer's entries time them)
 
 #include <algorithm>
 #include <cstddef>
@@ -14,7 +14,6 @@
 
 namespace mkwvk {
 std::atomic<bool> gpu_clock_adapting{false};
-std::atomic<int64_t> gpu_clock_wait_ns{0};
 }
 
 // (Adapt's numbers, as measured and tuned on the Deck OLED (gpu_clock.h's comment): a change to one is a new tuning, with
@@ -212,19 +211,25 @@ int main() {
     expect(!strcmp(name(PEAK), "peak") && !strcmp(name(STANDARD), "standard"), "the names for the log");
 
     {   // (the game's waits as one span: overlapping waits once)
+        struct Seen {
+            int64_t total;
+            int n;
+        };
         const auto span = [](std::initializer_list<std::pair<int, int64_t>> events) {   // (+1 begin, -1 end, at a time)
             WaitSpan w;
             for (auto& [e, at] : events) e > 0 ? w.begin(at) : w.end(at);
-            return w;
+            return Seen{w.total.load(), w.under_way()};
         };
         expect(span({{1, 0}, {-1, 30}}).total == 30, "waits: one wait, its time");
         expect(span({{1, 0}, {1, 0}, {-1, 30}, {-1, 30}}).total == 30, "waits: two threads over the same 30 ms: 30, not 60");
         expect(span({{1, 0}, {1, 20}, {-1, 30}, {-1, 50}}).total == 50, "waits: two that overlap: the time either waits");
         expect(span({{1, 0}, {1, 10}, {-1, 20}, {-1, 100}}).total == 100, "waits: one within another: the outer one's time");
         expect(span({{1, 0}, {-1, 10}, {1, 20}, {-1, 30}}).total == 20, "waits: two apart: both, not the time between");
-        const WaitSpan odd = span({{-1, 5}, {1, 10}, {1, 8}, {-1, 20}, {-1, 25}});
+        expect(span({{1, 0}, {-1, 30}, {1, 20}, {-1, 40}}).total == 40,
+               "waits: a begin whose time was read before the last end (another thread's, read late): from that end, not twice");
+        const Seen odd = span({{-1, 5}, {1, 10}, {1, 8}, {-1, 20}, {-1, 25}});
         expect(odd.total == 15 && odd.n == 0, "waits: an end with no begin, or a time read late, counts nothing more");
-        const WaitSpan open = span({{1, 0}, {1, 10}, {-1, 40}});
+        const Seen open = span({{1, 0}, {1, 10}, {-1, 40}});
         expect(open.total == 40 && open.n == 1, "waits: counted up to the last begin or end while one is still under way");
     }
     {   // (the review's case: two threads each wait over the same 30 ms of every half-second tick, 6 % of the time: summed,
@@ -244,36 +249,41 @@ int main() {
     }
     {   // (gpu_clock_timed, as the renderer's entries time the game's waits: while adapting, whatever the wait answers)
         mkwvk::gpu_clock_adapting = true;
-        const int64_t before = mkwvk::gpu_clock_wait_ns.load();
+        const int64_t before = mkwvk::gpu_clock_waits.total.load();
         const int r = mkwvk::gpu_clock_timed(1'000'000'000, [] {   // (the frame limiter's: 30 ms waited, then no part: -1)
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             return -1;
         });
-        const int64_t after_skip = mkwvk::gpu_clock_wait_ns.load();
+        const int64_t after_skip = mkwvk::gpu_clock_waits.total.load();
+        const int64_t d0 = mkwvk::gpu_clock_now();
         const int done = mkwvk::gpu_clock_timed(1'000'000'000, [] { return 1; });   // (the host's wait then: its fence done)
-        const int64_t after_done = mkwvk::gpu_clock_wait_ns.load();
-        expect(r == -1 && done == 1 && after_skip - before >= 30'000'000 && after_done - after_skip < 30'000'000,
+        const int64_t d1 = mkwvk::gpu_clock_now(), after_done = mkwvk::gpu_clock_waits.total.load();
+        // (the done fence's count is within its own call, however late the scheduler ran it: nothing of the wait before)
+        expect(r == -1 && done == 1 && after_skip - before >= 30'000'000 && after_done - after_skip <= d1 - d0,
                "waits: the frame limiter's wait that hands back -1 after 30 ms counts its 30 ms; the done fence after it, its own");
-        const int64_t at = mkwvk::gpu_clock_wait_ns.load();
+        const int64_t at = mkwvk::gpu_clock_waits.total.load();
         mkwvk::gpu_clock_timed(0, [] {   // (a poll: no timeout)
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             return 0;
         });
-        expect(mkwvk::gpu_clock_wait_ns.load() == at, "waits: a poll is not a wait");
+        expect(mkwvk::gpu_clock_waits.total.load() == at, "waits: a poll is not a wait");
         mkwvk::gpu_clock_adapting = false;
         mkwvk::gpu_clock_timed(1'000'000'000, [] {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             return 1;
         });
-        expect(mkwvk::gpu_clock_wait_ns.load() == at, "waits: not timed while the clock does not follow them");
+        expect(mkwvk::gpu_clock_waits.total.load() == at, "waits: not timed while the clock does not follow them");
     }
     {   // (two threads' waits through gpu_clock_timed, one within the other: the outer one's time, not both. The outer wait
-        // begins first and ends only after the inner one has, however late either thread runs; each is timed as it ran)
+        // begins first and ends only after the inner one has, however late either thread runs; each is timed as it ran. The
+        // count lies within the outer call, from just before it to just after it: summed, it would be over that by the inner
+        // wait's 40 ms)
         mkwvk::gpu_clock_adapting = true;
-        const int64_t before = mkwvk::gpu_clock_wait_ns.load();
+        const int64_t before = mkwvk::gpu_clock_waits.total.load();
         std::atomic<bool> outer_in{false}, inner_done{false};
-        int64_t outer_ns = 0, inner_ns = 0;
+        int64_t outer_ns = 0, outer_call_ns = 0, inner_ns = 0;
         std::thread outer([&] {
+            const int64_t c0 = mkwvk::gpu_clock_now();
             mkwvk::gpu_clock_timed(1'000'000'000, [&] {
                 const int64_t t0 = mkwvk::gpu_clock_now();
                 outer_in = true;
@@ -282,32 +292,33 @@ int main() {
                 outer_ns = mkwvk::gpu_clock_now() - t0;
                 return 1;
             });
+            outer_call_ns = mkwvk::gpu_clock_now() - c0;
         });
         while (!outer_in) std::this_thread::yield();
         mkwvk::gpu_clock_timed(1'000'000'000, [&] {
             const int64_t t0 = mkwvk::gpu_clock_now();
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
             inner_ns = mkwvk::gpu_clock_now() - t0;
             return 1;
         });
         inner_done = true;
         outer.join();
-        const int64_t spent = mkwvk::gpu_clock_wait_ns.load() - before;
-        expect(inner_ns >= 20'000'000 && spent >= outer_ns && spent < outer_ns + inner_ns / 2,
+        const int64_t spent = mkwvk::gpu_clock_waits.total.load() - before;
+        expect(inner_ns >= 40'000'000 && spent >= outer_ns && spent <= outer_call_ns,
                "waits: a wait within another's, on two threads: counted once (the outer one's time, not both)");
         mkwvk::gpu_clock_adapting = false;
     }
     {   // (the span from threads at once: 4 threads of 100,000 waits; after them none under way, and never more than the time)
         mkwvk::gpu_clock_adapting = true;
-        const int64_t t0 = mkwvk::gpu_clock_now(), before = mkwvk::gpu_clock_wait_ns.load();
+        const int64_t t0 = mkwvk::gpu_clock_now(), before = mkwvk::gpu_clock_waits.total.load();
         std::vector<std::thread> threads;
         for (int k = 0; k < 4; k++)
             threads.emplace_back([] {
                 for (int i = 0; i < 100'000; i++) mkwvk::gpu_clock_timed(1, [] { return 1; });
             });
         for (auto& th : threads) th.join();
-        const int64_t spent = mkwvk::gpu_clock_wait_ns.load() - before, wall = mkwvk::gpu_clock_now() - t0;
-        expect(mkwvk::gpu_clock_waits.n == 0 && spent > 0 && spent <= wall,
+        const int64_t spent = mkwvk::gpu_clock_waits.total.load() - before, wall = mkwvk::gpu_clock_now() - t0;
+        expect(mkwvk::gpu_clock_waits.under_way() == 0 && spent > 0 && spent <= wall,
                "waits: from threads at once, every begin ended and the span no longer than the time it took");
         mkwvk::gpu_clock_adapting = false;
     }
@@ -581,6 +592,26 @@ int main() {
         wk.tick();
         expect(in_hold == 1 && io.asked.size() == 2 && io.asked[1].second == STANDARD,
                "worker: the peak's hold from the change made, not from when it was asked");
+    }
+    {   // (the standard's try timed from the change made too: a request of 200 ms. The try asked at 34.7 s is made at 34.9 s;
+        // the game waits on, and the peak comes back at the look that ends 5.94 s after the try was made, 6.14 s after it
+        // was asked: within kTryNs of the change made, so the hold doubles to 60 s, and the next try is 60 s on)
+        FakeIo io;
+        io.set_ns = 200'000'000;
+        Worker<FakeIo> wk(io, STANDARD);
+        while (io.asked.size() < 2 && io.t < 40 * s) tick(wk, 0.12);   // (the peak at 4.5 s, the try at 34.7 s, made at 34.9 s)
+        const bool tried = io.asked.size() == 2 && io.asked[1] == std::make_pair(int64_t(34'700'000'000), unsigned(STANDARD));
+        const auto at = [&](int64_t t) {   // (a tick at t, the game waiting 12 % of the time since the last)
+            io.w += (t - io.t) * 12 / 100;
+            io.t = t;
+            wk.tick();
+        };
+        at(35'400'000'000);   // (settled: the looks begin)
+        for (int k = 1; k <= 8; k++) at(35'400'000'000 + k * int64_t(680'000'000));   // (two looks of four ticks: the last at 40.84 s)
+        const bool back = io.asked.size() == 3 && io.asked[2].first == 40'840'000'000 && io.asked[2].second == PEAK;
+        while (io.asked.size() == 3 && io.t < 110 * s) tick(wk, 0.12);
+        expect(tried && back && io.asked.size() == 4 && io.asked[3].second == STANDARD && io.asked[3].first >= 101 * s,
+               "worker: the standard's try timed from the change made: back at the peak 5.94 s after it, the hold doubled (60 s)");
     }
     {   // (a scene that waits for the CPU: nothing read, nothing asked)
         FakeIo io;

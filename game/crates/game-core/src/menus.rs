@@ -2352,9 +2352,9 @@ mod tests {
         let panel = screen(0x8000_0200, layout::PANEL_FRAME_VTABLE);
         let mut s = Screens { seen: [Seen::EMPTY; 24], front_was: 0, none_since: 0 };
         s.update(panel, 10_000_000_000, false);
-        assert!(!MAP_PAGE.load(Ordering::Relaxed), "the panel's frame alone: no Map page looked for with no pointing");
+        assert!(!MAP_PAGE.load(Ordering::Relaxed), "the panel's frame alone: no Map page told with no pointing");
         s.update(panel, 10_000_000_000, true);
-        assert!(MAP_PAGE.load(Ordering::Relaxed), "... and looked for where the menus point (Windows)");
+        assert!(MAP_PAGE.load(Ordering::Relaxed), "... and told where the menus point (Windows)");
         MAP_PAGE.store(false, Ordering::Relaxed);
         // (the carousel by the vtable the tracker read as it came, not read again from the screen)
         let choice = screen(0x8000_0000, layout::ITEM_CHOICE_VTABLE);
@@ -2362,6 +2362,34 @@ mod tests {
         assert!(s.update(choice, 10_000_000_000, false).0);
         host_sys::fake::write_u64(choice, 0x8400_0000);
         assert!(s.front_is_item_choice(), "the carousel in front, by the tracker's own record of its type");
+    }
+
+    #[test]
+    fn the_map_page_alone_is_the_screen_in_front_where_the_menus_do_not_point() {
+        // (Linux: the panel's frame running alone, with no focused button and no `MAP_PAGE`, keeps the mouse let go as
+        // long as it runs, and its close is the menus' close; #3501)
+        let _alone = lock(&MENU_STATE);
+        host_sys::fake::reset();
+        host_sys::fake::map(0x8000_0000, 0x1000);
+        MAP_PAGE.store(false, Ordering::Relaxed);
+        let panel = screen(0x8000_0200, layout::PANEL_FRAME_VTABLE);
+        let mut s = Screens { seen: [Seen::EMPTY; 24], front_was: 0, none_since: 0 };
+        let mut now = 10_000_000_000;
+        for _ in 0..60 {
+            let (mine, gone, _) = s.update(panel, now, false);
+            assert!(mine && !gone, "the Map page in front, frame after frame, at {now}");
+            now += 16_666_667;
+        }
+        assert!(!MAP_PAGE.load(Ordering::Relaxed), "the pointing's Map page untold");
+        // (with a page of its own running beside it, the frame is no screen in front by itself)
+        let keys = screen(0x8000_0400, layout::KEY_ITEMS_VTABLE);
+        s.update(keys, now, false);
+        assert!(!s.update(panel, now, false).0, "Key Items over the frame: the page in front");
+        // (closed: no screen runs; past 50 ms of others' updates the menus are gone)
+        let hud = screen(0x8000_0600, 0x8400_0000);
+        now += 300_000_000;
+        s.update(hud, now, false);
+        assert!(s.update(hud, now + 60_000_000, false).1, "the menus gone once the frame stops");
     }
 
     #[test]

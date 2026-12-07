@@ -31,6 +31,8 @@ def strip_comments(text):
             i = m.end()
         elif text.startswith("//", i):
             end = text.find("\n", i)
+            while end > 0 and text[end - 1 - (text[end - 1] == "\r")] == "\\":   # (a line splice: the comment goes on)
+                end = text.find("\n", end + 1)
             out.append(" ")
             i = len(text) if end < 0 else end
         elif text.startswith("/*", i):
@@ -66,8 +68,12 @@ def need(where, text, needles):
 
 
 def body(text, marker):
-    """The definition that marker begins in text (comments out: source), to its brace's match, braces in literals skipped"""
-    start = text.index(marker)
+    """The definition that marker begins in text (comments out: source), to its brace's match, braces in literals skipped;
+    the marker found whatever the spaces between its characters (a brace on the next line)"""
+    found = re.search(r"\s*".join(re.escape(c) for c in squash(marker)), text)
+    if not found:
+        raise SystemExit("not found: " + marker)
+    start = found.start()
     end = text.index("{", start) + 1
     depth = 1
     while depth:
@@ -143,7 +149,7 @@ def check_source():
              "vkGetPhysicalDeviceProperties2(dev.physical, &p2);", "if (!node.hasRender) {",
              'snprintf(path, sizeof path, "/sys/dev/char/%lld:%lld/device/power_dpm_force_performance_level",'
              " (long long)node.renderMajor, (long long)node.renderMinor);",
-             "f.level = read_line(path, level, sizeof level)",
+             "f.level = read_line(path, level, sizeof level) ? level : nullptr;",
              "f.render_thread = replay_render_thread_on();", "const gpu_clock::Choice c = gpu_clock::choose(f);",
              'snprintf(node_path, sizeof node_path, "/dev/dri/renderD%lld", (long long)node.renderMinor);',
              "const int fd = open(node_path, O_RDWR | O_CLOEXEC);",
@@ -197,7 +203,7 @@ def check_source():
         raise SystemExit("renderer-settings: gpu_clock's keys are not the reviewed ones: " + repr(rest))
     if any(type(parsed[k]) is not bool for k in ("restart", "presetExempt", "hidden")):   # (1 == True in Python; not to the game)
         raise SystemExit("renderer-settings: gpu_clock's restart, presetExempt and hidden are booleans")
-    rows = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
+    rows = source("gpu/vk/switches.def")
     need("gpu/vk/switches.def", rows, ['SETTING(RX_VK_GPU_CLOCK, "system/renderer-settings:gpu_clock")'])
 
     # (the game's waits timed at the renderer's entries the host calls them through, each set once with no #if, on every

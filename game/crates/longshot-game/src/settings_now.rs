@@ -701,14 +701,30 @@ impl DocOptions {
     }
 
     /// The default keys laid out for the Keyboard layout setting's keyboard at the start: Auto's, the system's keyboard
-    /// now (Windows': a letter key is its letter there), or one the launcher chose while the game was closed.
+    /// now (Windows': a letter key is its letter there), or one the launcher chose while the game was closed. Written:
+    /// `key_layout`, and only the lines the next start would read otherwise (one the file has, a default left empty):
+    /// the default keys stay unwritten, so a default Longshot changes later still reaches them.
     fn keyboard_layout(&self) {
         let keyboard = self.keyboard();
         if self.with_binds(binds::Table::keyboard) != usize::try_from(keyboard).unwrap_or(0) {
             host_sys::log::info(&format!("game: the default keys laid out for keyboard {keyboard} (Keyboard layout)"));
             let sprint = self.sprint_on();
-            // (the keys alone: an Auto Layout preset stays Auto)
-            if self.edit_binds(|t| t.set_keyboard(keyboard, sprint), true).1 {
+            let mut held = lock(&self.binds);
+            held.set_keyboard(keyboard, sprint);
+            // (what the next start reads from the file with this key_layout and no line more, as load_binds reads it)
+            let layout = held.keyboard().to_string();
+            let (mut next, _) =
+                binds::Table::from_lines(|k| if k == "key_layout" { Some(layout.clone()) } else { self.file_line(k) });
+            if self.layout_is_auto() {
+                next.apply_preset(controller_preset());
+            }
+            let mut changed = false;
+            for ((k, v), (_, read)) in held.lines().into_iter().zip(next.lines()) {
+                if (k == "key_layout" || v != read) && (!v.is_empty() || self.file_line(&k).is_some()) {
+                    changed |= self.put(&k, &v);
+                }
+            }
+            if changed {
                 self.dirty.store(true, Ordering::Release);
             }
         }
@@ -1619,6 +1635,10 @@ mod tests {
         let d = doc("sprint=1\nkey_x=71,0\n", &[]);
         assert_eq!(move_up(&d), i32::from(b'Z'), "Auto: the system's AZERTY, Z Q S D");
         assert_eq!(d.with_binds(|t| t.binding(Set::Key, control::X, 0)), 71, "the player's G stays");
+        // (only what differs written: the defaults stay unwritten, so a default Longshot changes later reaches them)
+        let text = d.text();
+        assert!(text.contains("key_layout=1") && text.contains("key_x=71,0"), "{text}");
+        assert!(!text.contains("key_move_up") && !text.contains("key_move_down") && !text.contains("pad_a"), "{text}");
         assert_eq!(move_up(&next_start(&d)), i32::from(b'Z'), "over a restart");
         d.set_line("keyboard_layout", "1");
         let qwerty = next_start(&d);
@@ -1630,6 +1650,25 @@ mod tests {
         host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(0, Relaxed);
         launcher.set_line("keyboard_layout", "0");
         assert_eq!(move_up(&next_start(&launcher)), i32::from(b'W'));
+    }
+
+    #[test]
+    fn the_first_start_writes_a_default_key_the_file_holds_and_one_left_empty() {
+        use binds::Set;
+        use std::sync::atomic::Ordering::Relaxed;
+        let _one = lock(&FAKE_LINK);
+        let key = |d: &DocOptions, control| d.with_binds(|t| t.binding(Set::Key, control, 0));
+        let (move_up, move_left) = (16, 18);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(1, Relaxed);
+        // (Move left's US A in the file, as a rebind on an older build wrote every key; the player's Z on X)
+        let d = doc("key_move_left=65,0\nkey_x=90,0\n", &[]);
+        assert_eq!(key(&d, move_left), i32::from(b'Q'), "AZERTY's Q");
+        assert_eq!(key(&d, move_up), 0, "Z is the player's: Move up left empty");
+        assert!(!d.text().contains("key_move_down"), "{}", d.text());
+        let next = next_start(&d);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(0, Relaxed);
+        assert_eq!(key(&next, move_left), i32::from(b'Q'), "the file's A not read back as the player's");
+        assert_eq!(key(&next, move_up), 0, "Move up still empty, not back on Z");
     }
 
     #[test]

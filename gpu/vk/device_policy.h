@@ -874,7 +874,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.room_in_blocks_rule = !integrated;
     p.squeeze_damped = squeeze_damped(allowed);
     p.linux_hold_caps_budget = !f.windows && integrated;
-    p.dlss_cnn = heap && heap < 7 * kGB;
+    p.dlss_cnn = heap && heap < 9 * kGB;   // (upscaler_rows.h cnn_for_vram's line)
     {
         ::auto_settings::Hardware hw;
         hw.integrated = integrated, hw.handheld = f.handheld(), hw.mesh_native = f.mesh_shader;

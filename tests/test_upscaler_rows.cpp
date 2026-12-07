@@ -170,8 +170,8 @@ int main() {
         CHECK("8 GB: the K row draws E", ur::dlss_preset(ur::MODEL_K, nullptr, gb8) == 5 && ur::cnn_for_vram(ur::MODEL_K, gb8) &&
                                              ur::cnn_for_vram(ur::MODEL_K, gb9 - 1));
         CHECK("9 GB and more (12 GB), or not known: K", ur::dlss_preset(ur::MODEL_K, nullptr, gb12) == 11 &&
-                                                    ur::dlss_preset(ur::MODEL_K, nullptr, gb9) == 11 &&
-                                                    ur::dlss_preset(ur::MODEL_K, nullptr, 0) == 11 && !ur::cnn_for_vram(ur::MODEL_K, 0));
+                                                        ur::dlss_preset(ur::MODEL_K, nullptr, gb9) == 11 &&
+                                                        ur::dlss_preset(ur::MODEL_K, nullptr, 0) == 11 && !ur::cnn_for_vram(ur::MODEL_K, 0));
         CHECK("6 GB: M, L and NVIDIA's default as chosen", ur::dlss_preset(ur::MODEL_M, nullptr, gb6) == 13 &&
                                                                ur::dlss_preset(ur::MODEL_L, nullptr, gb6) == 12 &&
                                                                ur::dlss_preset(ur::MODEL_DEFAULT, nullptr, gb6) == 0 &&

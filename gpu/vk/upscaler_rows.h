@@ -224,17 +224,18 @@ inline bool fsr4_model_fixed(int upscaler) { return !is_fsr4(upscaler); }
 
 /// The DLSS model row (opts.dlss_model, saved as dlss_model): which of NVIDIA's networks DLSS and DLAA draw with, by its
 /// preset (NVSDK_NGX_DLSS_Hint_Render_Preset_*). 0 the transformer, preset K (the default here, the one tested), or on a
-/// card with less than 9 GB of video memory (8 GB and below) the CNN, preset E (cnn_for_vram); 1 the second generation transformer, preset M
-/// (NVIDIA's own pick for Performance); 2 the same generation as tuned for Ultra Performance, preset L; 3 NVIDIA's default,
-/// preset 0 (the runtime picks per mode, and a runtime update can change it)
+/// card with less than 9 GB of video memory the CNN, preset E (cnn_for_vram); 1 the second generation transformer, preset
+/// M (NVIDIA's own pick for Performance); 2 the same generation as tuned for Ultra Performance, preset L; 3 NVIDIA's
+/// default, preset 0 (the runtime picks per mode, and a runtime update can change it)
 enum { MODEL_K = 0, MODEL_M = 1, MODEL_L = 2, MODEL_DEFAULT = 3, MODEL_E = 4, MODEL_F = 5, kModels = 6 };
 /// Preset E, NVIDIA's last CNN model (vk_dlss.cpp checks the number against the SDK's)
 constexpr unsigned kPresetE = 5;
-/// The K row draws with preset E on a card with less than 9 GB of video memory, so the 6 and 8 GB cards (vram: device_vram_bytes(),
-/// 0 when not known: K), the same rule for DLSS (vk_dlss.cpp wanted_preset) and the row's text: less video memory and GPU time
-/// than K (an RTX 3050 6 GB at Performance, 1080p: 1.55 ms less GPU time and 27 MB less of NGX's memory, the same picture; an
-/// RTX 5080, 1.5 to 0.80 ms at 4K and 0.61 to 0.35 ms at 1080p; 8 GB is where Longshot #1096's 7 GB stopped, a taste call on
-/// sharpness and ghosting). The line is 9, not 8: an 8 GB card's heap reads 8 GB or a little less, and 10 GB and more stay on K
+/// The K row draws with preset E on a card with less than 9 GB of video memory, so the 6 and 8 GB cards (vram:
+/// device_vram_bytes(), 0 when not known: K), the same rule for DLSS (vk_dlss.cpp wanted_preset), the row's text and the
+/// device policy's dlss_cnn: less video memory and GPU time than K (an RTX 3050 6 GB at Performance, 1080p: 1.55 ms less
+/// GPU time and 27 MB less of NGX's memory, the same picture; an RTX 5080, 1.5 to 0.80 ms at 4K and 0.61 to 0.35 ms at
+/// 1080p; 8 GB is where Longshot #1096's 7 GB stopped, a taste call on sharpness and ghosting). The line is 9, not 8: an
+/// 8 GB card's heap reads 8 GB or a little less, and 10 GB and more stay on K
 inline bool cnn_for_vram(int model, uint64_t vram) { return model == MODEL_K && vram && vram < (9ull << 30); }
 inline unsigned model_preset(int model, uint64_t vram = 0) {
     if (cnn_for_vram(model, vram)) return kPresetE;

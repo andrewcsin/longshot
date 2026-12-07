@@ -87,7 +87,9 @@ which Link's update (`player.update`, the Debug tab's tools: `Tools::player_spee
 Movement speed (`speed_percent`, an input movie's while one plays): `combined_speed_rate`, kept from 0.25 to 4. While
 that is not 1 his update notes his character controller, and the four speed sites (`player.speedMove`,
 `player.speedMoveOther` in metres a frame, `player.speedSet`, `player.speedSetComponent` in metres a second) scale the
-speed the game sets on that controller (`cct_speed`), only while the player steers him (`hos_move_stick_held`) and
+speed the game sets on that controller (`cct_speed`), only while the player steers him (`hos_move_stick_held`, set in
+`host/nn_hid.c` from the stick before the mods' pad filters, `hos_pad_hook`: a stick a mod's filter alone pushes is
+not counted) and
 only a speed of 15 m/s or less (a ledge climb's frame sets some 55). Movement speed alone is as it was: 100 to 400%,
 never below 1, never capped. The API keeps which mod holds the rate (`api::services::actors`, `speed_hold`), one at a
 time, its release a live effect undone when the mod stops.

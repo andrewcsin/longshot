@@ -51,6 +51,13 @@ int main() {
     expect(k.wanted(1, a, 75) && !k.wanted(1, a, 76), "RX_VK_BC_KEEP_QUARTER: none over a quarter of the cap");
     k.set_quarter(false);
     expect(!k.wanted(1, a, 0), "nothing to keep");
+    {   // (one block of the copies' memory at most: a bigger copy has no buffer to go in, and would empty the cache first)
+        bc_keep::Kept<int> big;
+        big.set_cap(1024 * MB);
+        big.set_largest(64 * MB);
+        expect(big.wanted(1, a, 64 * MB), "a copy of one whole block: kept");
+        expect(!big.wanted(1, a, 64 * MB + 16), "a copy over one block: not kept, however big the cap");
+    }
     k.put(1, a, 100, 10, dropped);
     expect(!k.wanted(1, a, 100), "the same blocks and shape kept already");
     expect(k.wanted(1, b, 100), "the same blocks, another shape: another copy");

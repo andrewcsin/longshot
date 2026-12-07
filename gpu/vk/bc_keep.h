@@ -105,9 +105,13 @@ public:
     /// others out. Off: measured at 128 MB it took back a third less on an RTX 3060 Laptop, no fewer slow frames; kept for
     /// testers with very little memory to spare
     void set_quarter(bool on) { quarter = on; }
+    /// No copy over `bytes`: one block of the copies' memory, as no buffer spans two (one over it would drop others to make
+    /// room, then find none)
+    void set_largest(uint64_t bytes) { largest = bytes; }
     /// Whether a copy of `bytes` would be kept: not one already kept, nor one over the whole cap (a quarter of it: set_quarter)
+    /// or over set_largest
     bool wanted(uint64_t hash, const astc_reuse::Shape& shape, uint64_t bytes) const {
-        return bytes && bytes <= (quarter ? cap / 4 : cap) && !has(hash, shape);
+        return bytes && bytes <= (quarter ? cap / 4 : cap) && bytes <= largest && !has(hash, shape);
     }
     /// Keeps a copy (wanted() said so): the least recently used ones go into `dropped` until it fits
     void put(uint64_t hash, const astc_reuse::Shape& shape, uint64_t bytes, T value, std::vector<T>& dropped) {
@@ -152,7 +156,7 @@ private:
     }
     std::list<Entry> lru;   // (front: the most recent)
     std::unordered_multimap<uint64_t, It> by_hash;
-    uint64_t cap = 0, held = 0;
+    uint64_t cap = 0, held = 0, largest = ~0ull;
     bool quarter = false;
 };
 

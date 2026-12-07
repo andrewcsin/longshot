@@ -49,6 +49,9 @@ def check_source():
     evict = src[src.index("keep_store(*tex, keep_cmd);"):]
     if evict.index("keep_store(*tex, keep_cmd);") > evict.index("destroy_later(*tex, completed);"):
         raise SystemExit("an evicted texture's BC image is no longer kept before its end")
+    store = block(src, "uint64_t keep_store(Texture& t, VkCommandBuffer& cmd, bool ahead = false) {")
+    if "kept_bc.set_largest(kKeepBlock);" not in store:
+        raise SystemExit("keep_store keeps copies over one block of the copies' memory")
 
 
 def main():

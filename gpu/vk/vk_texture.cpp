@@ -3765,6 +3765,7 @@ uint64_t keep_store(Texture& t, VkCommandBuffer& cmd, bool ahead = false) {
         std::lock_guard lk(keep_mu);
         if (!kept_bc.cap_bytes()) {
             kept_bc.set_cap(keep_cap());
+            kept_bc.set_largest(kKeepBlock);   // (no buffer spans two blocks)
             const uint64_t per_present = bc_keep::present_bytes(getenv("RX_VK_BC_KEEP_PRESENT_MB"));
             keep_budget.set(per_present);
             if (per_present) logf("vk: BC images kept: %llu MB copied a present at most (RX_VK_BC_KEEP_PRESENT_MB)", (unsigned long long)(per_present >> 20));

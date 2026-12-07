@@ -449,7 +449,7 @@
  "No controller": "컨트롤러 없음",
  "No controller is connected.": "연결된 컨트롤러가 없습니다.",
  "No picture from a temporal Upscaler to make them from: NVIDIA DLSS or DLAA, or AMD FSR, on the Upscaler row. The game's own menus have none.": "만들 재료가 될 시간적 Upscaler 화면이 없습니다. Upscaler 항목을 NVIDIA DLSS나 DLAA, 또는 AMD FSR로 하세요. 게임 자체 메뉴에는 없습니다.",
- "No tearing and no wait where the driver allows it (mailbox); otherwise as On, or on Windows as Off.": "드라이버가 허용하면 화면 찢김도 대기도 없습니다(mailbox). 그렇지 않으면 켬과 같고, Windows에서는 끔과 같습니다.",
+ "No tearing and no wait where the driver allows it (mailbox); otherwise as On, or on Windows as Off. On Linux with NVIDIA's driver, as On.": "드라이버가 허용하면 화면 찢김도 대기도 없습니다(mailbox). 그렇지 않으면 켬과 같고, Windows에서는 끔과 같습니다. NVIDIA 드라이버를 쓰는 Linux에서는 켬과 같습니다.",
  "No upscaler, not even the game's network: the 3D is stretched to the output with a plain linear filter. The fastest choice and the roughest picture, softer below 100%: edges are smoothed only as the Anti-aliasing row says.": "업스케일러를 쓰지 않으며 게임의 네트워크도 쓰지 않습니다. 3D를 단순 선형 필터로 출력 크기에 늘립니다. 가장 빠르고 가장 거친 화면이며 100% 미만에서는 흐려집니다. 가장자리는 '안티앨리어싱' 항목의 설정대로만 완화됩니다.",
  "No-clip flight": "벽 통과 비행",
  "None": "없음",
@@ -1040,5 +1040,6 @@
  "Ultra": "울트라",
  "Ray tracing settings": "레이 트레이싱 설정",
  "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[실험적] 레이 트레이싱 설정 페이지를 엽니다: 앰비언트 오클루전, 태양과 램프 그림자, 전역 조명, 랜턴 조명, 반사를 각각 따로 설정합니다.",
- "Plays the chosen game sounds on a DualSense's speaker. Turn off to play all of them on the TV without losing your per-sound choices.": "선택한 게임 소리를 DualSense 스피커로 재생합니다. 끄면 소리별 선택을 잃지 않고 모두 TV로 재생합니다."
+ "Plays the chosen game sounds on a DualSense's speaker. Turn off to play all of them on the TV without losing your per-sound choices.": "선택한 게임 소리를 DualSense 스피커로 재생합니다. 끄면 소리별 선택을 잃지 않고 모두 TV로 재생합니다.",
+ "Frame generation keeps Reflex on: Off is On here.": "프레임 생성은 Reflex를 켠 상태로 유지합니다: 여기서는 끔이 켬입니다."
 }

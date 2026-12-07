@@ -18,7 +18,9 @@ mod mem;
 
 pub mod binds;
 pub mod capture;
+pub mod compute;
 pub mod engine;
+pub mod objects;
 pub mod parts;
 pub mod trace;
 
@@ -35,6 +37,10 @@ use crate::parts::Parts;
 pub trait Locations: Sync {
     /// The location `name` as a function of the game's: its address, `None` when this build has none there.
     fn func(&self, name: &str) -> Option<u64>;
+    /// The location `name` as a datum of the game's: its address, `None` when this build has none there.
+    fn data(&self, _name: &str) -> Option<u64> {
+        None
+    }
 }
 
 /// The named locations [`callbacks`] was given.

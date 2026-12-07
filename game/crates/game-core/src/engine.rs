@@ -644,12 +644,26 @@ mod coverage {
     const SYSTEM_MODS: &[&str] =
         &["shadow.cascadeSize", "shadow.fitSplits", "shadow.fitBasis", "shadow.fitBox", "sprint.link", "sprint.stance"];
 
+    /// Engine-port outcome sites (`game-gfx`, `RX_VK_ENGINE`): left uninstalled when `RX_VK_ENGINE` is off
+    /// (and kept out of `game_gfx::SITES` until their group lands).
+    fn is_engine_port_site(name: &str) -> bool {
+        game_gfx::compute::SITES.iter().any(|&(s, _)| s == name)
+    }
+
     #[test]
     fn every_outcome_site_has_its_engine_callback() {
         let installed: Vec<&str> = callbacks().iter().map(|c| c.site).collect();
         for site in SiteId::all().filter(|s| s.is_outcome()) {
             if MOD_OUTCOME_SITES.contains(&site.name()) {
                 assert!(!installed.contains(&site.name()), "{}: a built-in mod's engine callback", site.name());
+                continue;
+            }
+            if is_engine_port_site(site.name()) {
+                assert!(
+                    !installed.contains(&site.name()),
+                    "engine-port site {} must not install with RX_VK_ENGINE unset",
+                    site.name()
+                );
                 continue;
             }
             assert!(installed.contains(&site.name()), "the outcome site {} has no engine callback", site.name());

@@ -285,6 +285,16 @@ locations! {
     render_uniformBlockBind = "render.uniformBlockBind",
     /// The storage block's bind (BindStorageBuffer), which agl's block bind inlines.
     render_storageBlockBind = "render.storageBlockBind",
+    /// The renderer singleton holding the compute display-list manager at +0xf8 (`0x84e9fca8`).
+    compute_renderer = "compute.renderer",
+    /// The framework/queue singleton used by `0x8007de00` to find the immediate queue (`0x84e9f6c8`).
+    compute_framework = "compute.framework",
+    /// The static table of 6 queue name pointers (`0x84c1b000`).
+    compute_queueNames = "compute.queueNames",
+    /// GOT.PLT slot holding the host `nn::os::LockMutex` entry (`0x84cdf3f8`).
+    compute_lockMutexSlot = "compute.lockMutexSlot",
+    /// GOT.PLT slot holding the host `nn::os::UnlockMutex` entry (`0x84cdf400`).
+    compute_unlockMutexSlot = "compute.unlockMutexSlot",
 
     // ---- the simulated turf (the grass system mod, game/mods/grass) ----
     /// The slot of the scene manager, whose native scene's turf holder has the area's turf resource.
@@ -406,6 +416,11 @@ pub static BY_NAME: ByName = ByName;
 impl game_gfx::Locations for ByName {
     fn func(&self, name: &str) -> Option<u64> {
         Location::by_name(name)?.func().map(|f| f.0)
+    }
+
+    fn data(&self, name: &str) -> Option<u64> {
+        let a = Location::by_name(name)?.addr();
+        (a != 0).then_some(a)
     }
 }
 

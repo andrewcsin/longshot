@@ -3,3 +3,4 @@
 //! own values for these). One block a ported group, in the order the groups were ported.
 
 pub mod binds;
+pub mod compute;

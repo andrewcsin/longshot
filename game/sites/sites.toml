@@ -1138,6 +1138,80 @@ signature_offset = 0xcf0
 signature = "f9400388 52800282 52800023 aa1503e0 aa1603e4 d63f0100"
 builds.e0f3ccfa = { fn = "f_80101ec0", offset = 0xd04, to = 0xd08 }
 
+[[site]]
+name = "compute.f169.s0"
+engine = "game_compute_f169_s0"
+doc = "List-gated pass 0 DispatchCompute jump site in F169 (0x8067d890)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+signature_offset = 0x18c
+signature = "b977be68 b977c269 f9406e80 52800022 52800023 11000508"
+builds.e0f3ccfa = { fn = "f_8067d890", offset = 0x1c8, to = 0x1cc }
+
+[[site]]
+name = "compute.f169.s1"
+engine = "game_compute_f169_s1"
+doc = "List-gated pass 0 Barrier jump site in F169 (0x8067d890)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_8067d890", within = "compute.f169.s0", offset = 0x1e0, to = 0x1e4 }
+
+[[site]]
+name = "compute.f169.s2"
+engine = "game_compute_f169_s2"
+doc = "List-gated pass 1 DispatchCompute jump site in F169 (0x8067d890)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_8067d890", within = "compute.f169.s0", offset = 0x570, to = 0x574 }
+
+[[site]]
+name = "compute.f169.s3"
+engine = "game_compute_f169_s3"
+doc = "List-gated pass 2 DispatchCompute jump site in F169 (0x8067d890)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_8067d890", within = "compute.f169.s0", offset = 0x62c, to = 0x630 }
+
+[[site]]
+name = "compute.f117.s0"
+engine = "game_compute_f117_s0"
+doc = "List-gated pass 0 DispatchCompute jump site in F117 (0x8067e030)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+signature_offset = 0xdc
+signature = "b977c661 b977ca62 f9406e80 52800023"
+builds.e0f3ccfa = { fn = "f_8067e030", offset = 0xf4, to = 0xf8 }
+
+[[site]]
+name = "compute.f117.s1"
+engine = "game_compute_f117_s1"
+doc = "List-gated pass 0 Barrier jump site in F117 (0x8067e030)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_8067e030", within = "compute.f117.s0", offset = 0x130, to = 0x134 }
+
+[[site]]
+name = "compute.f117.s2"
+engine = "game_compute_f117_s2"
+doc = "List-gated pass 1 DispatchCompute jump site in F117 (0x8067e030)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_8067e030", within = "compute.f117.s0", offset = 0x1d8, to = 0x1dc }
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"

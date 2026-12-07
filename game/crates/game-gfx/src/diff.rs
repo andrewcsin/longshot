@@ -13,9 +13,10 @@ use host_sys::gfx_engine::MkwVkEngListDesc;
 use crate::Locations;
 use crate::binds::{self, Outcome};
 use crate::compute::{helpers, helpers2};
-use crate::engine::Backend;
+use crate::compute::{f117, f169, helpers};
+use crate::engine::{Backend, ListId};
 use crate::trace::Trace;
-use crate::{binds19, events, program};
+use crate::{binds19, events, mem, objects, program};
 
 /// Build `e0f3ccfa`'s named locations for the ported functions in `binds`, `program`, `binds19`, `events`, and
 /// `compute::helpers`.
@@ -188,6 +189,25 @@ struct Stats {
     lifted: usize,
 }
 
+fn run_jump_site(
+    g: &mut GuestCtx<'_>,
+    trace: &Trace,
+    list: ListId,
+    handler: fn(&mut GuestCtx<'_>, &dyn Backend) -> i32,
+) -> Outcome {
+    let cmd = g.x(0);
+    let saved = (0..16).map(|i| mem::read::<u8>(cmd, i)).collect::<Option<Vec<u8>>>();
+    objects::mark_list(g, cmd, list);
+    let ret = handler(g, trace);
+    objects::clear_list(g, cmd);
+    if let Some(bytes) = saved {
+        for (i, b) in bytes.into_iter().enumerate() {
+            let _ = mem::write(cmd, i as u64, b);
+        }
+    }
+    if ret == 1 { Outcome::Done { x0: None } } else { Outcome::Lifted }
+}
+
 fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usize, usize, usize, String) {
     let _guard = crate::objects::test_lock();
     let cases = parse_cases(cases_reader);
@@ -206,6 +226,7 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
         st.cases += 1;
 
         fake::reset();
+        objects::reset_for_test();
         let regions = merge_regions(&case.mem);
         for (addr, data) in &regions {
             fake::map(*addr, data.len());
@@ -257,6 +278,13 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
                 0x8010_0210 => helpers2::bind_ssbo_100210(&mut g, &trace, list, &locs),
                 0x8010_1060 => helpers2::bind_ubo_101060(&mut g, &trace, list, &locs),
                 0x8010_60f0 => helpers2::bind_ssbo_1060f0(&mut g, &trace, list, &locs),
+                0x8067_da58 => run_jump_site(&mut g, &trace, list, f169::s0),
+                0x8067_da70 => run_jump_site(&mut g, &trace, list, f169::s1),
+                0x8067_de00 => run_jump_site(&mut g, &trace, list, f169::s2),
+                0x8067_debc => run_jump_site(&mut g, &trace, list, f169::s3),
+                0x8067_e124 => run_jump_site(&mut g, &trace, list, f117::s0),
+                0x8067_e160 => run_jump_site(&mut g, &trace, list, f117::s1),
+                0x8067_e208 => run_jump_site(&mut g, &trace, list, f117::s2),
                 other => panic!("unexpected function {other:#x} in case {idx}"),
             }
         };
@@ -411,4 +439,28 @@ fn diff_compares_d_and_q_lines() {
     assert!(got.contains("D 0 p=20004000 a=0,0,0,72000000"));
     assert!(got.contains("Q end\n"));
     assert!(got.contains("Q submit 2000b000\n"));
+}
+
+#[test]
+fn diff_runs_compute_jump_sites() {
+    let cmd = "00".repeat(64);
+    let cases = format!(
+        "C 8067da58\nR 0 20000000\nR 1 4\nR 2 1\nR 3 1\nM 20000000 {cmd}\nX 0\nE\n\
+         C 8067da70\nR 0 20000000\nR 1 21\nM 20000000 {cmd}\nX 0\nE\n\
+         C 8067de00\nR 0 20000000\nR 1 2\nR 2 1\nR 3 1\nM 20000000 {cmd}\nX 0\nE\n\
+         C 8067debc\nR 0 20000000\nR 1 1\nR 2 1\nR 3 1\nM 20000000 {cmd}\nX 0\nE\n\
+         C 8067e124\nR 0 20000000\nR 1 8\nR 2 3\nR 3 1\nM 20000000 {cmd}\nX 0\nE\n\
+         C 8067e160\nR 0 20000000\nR 1 111\nM 20000000 {cmd}\nX 0\nE\n\
+         C 8067e208\nR 0 20000000\nR 1 1\nR 2 1\nR 3 1\nM 20000000 {cmd}\nX 0\nE\n"
+    );
+    let want = "\
+        C 8067da58\nD 0 p=0 a=4,1,1,0 b=ef46db3751d8e999 pc=ef46db3751d8e999 ff=0 rt=0 vb=0 c=1\nX 0\nE\n\
+        C 8067da70\nQ barrier 21\nX 0\nE\n\
+        C 8067de00\nD 0 p=0 a=2,1,1,0 b=ef46db3751d8e999 pc=ef46db3751d8e999 ff=0 rt=0 vb=0 c=1\nX 0\nE\n\
+        C 8067debc\nD 0 p=0 a=1,1,1,0 b=ef46db3751d8e999 pc=ef46db3751d8e999 ff=0 rt=0 vb=0 c=1\nX 0\nE\n\
+        C 8067e124\nD 0 p=0 a=8,3,1,0 b=ef46db3751d8e999 pc=ef46db3751d8e999 ff=0 rt=0 vb=0 c=1\nX 0\nE\n\
+        C 8067e160\nQ barrier 111\nX 0\nE\n\
+        C 8067e208\nD 0 p=0 a=1,1,1,0 b=ef46db3751d8e999 pc=ef46db3751d8e999 ff=0 rt=0 vb=0 c=1\nX 0\nE\n";
+    let (total, mismatches, lifted, msg) = run_diff(cases.as_bytes(), want.as_bytes());
+    assert_eq!((total, mismatches, lifted), (7, 0, 0), "{msg}");
 }

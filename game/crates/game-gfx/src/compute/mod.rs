@@ -1,6 +1,8 @@
 //! Ported compute recording lifecycle (`life`: `begin`, `end`, `endDeferred`, `submitDeferred`) and list-gated
 //! compute helpers (`helpers`, `helpers2`).
 
+pub mod f117;
+pub mod f169;
 pub mod helpers;
 pub mod helpers2;
 pub mod life;
@@ -41,4 +43,11 @@ pub const SITES: &[(&str, SiteFn)] = &[
     ("compute.bindTexDefStage0", helpers::call::bind_textures_deferred),
     ("compute.bindTexDefStage1", helpers::call::bind_textures_deferred),
     ("compute.bindTexDefStages", helpers::call::bind_textures_deferred),
+    ("compute.f169.s0", f169::on_s0),
+    ("compute.f169.s1", f169::on_s1),
+    ("compute.f169.s2", f169::on_s2),
+    ("compute.f169.s3", f169::on_s3),
+    ("compute.f117.s0", f117::on_s0),
+    ("compute.f117.s1", f117::on_s1),
+    ("compute.f117.s2", f117::on_s2),
 ];

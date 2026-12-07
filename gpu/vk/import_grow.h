@@ -29,6 +29,9 @@ struct Import {
     // path's binding reads the pool in queue order, after it. Noted by note_direct_write and a storage texel buffer's
     // gpu_buffer. RX_VK_FOLLOW_STORES' stores through the page table are noted nowhere: growth is off under it, async_grow_on)
     bool writing = false;
+    // (the GPU writes it in place in this part (Pool::direct_write_epoch is mirror_epoch): no mirror is made of it, nor of a pool
+    // that takes it in, until the next part (mirror_make's guard): one made now copies guest memory before that write lands)
+    bool written_this_part = false;
 };
 
 enum class Why { kGrown, kOff, kGpuOnly, kGpuWritten, kTooLarge, kWriting, kHeld };
@@ -80,17 +83,23 @@ enum class Take { kIn, kDrop, kLater };
 /// an import made since covers in part, or one grown over an import that a synchronous one has grown further meanwhile), or one
 /// changed since the range was sent as grow would refuse it: the GPU wrote it past its copy or through its mirror. kLater, kept
 /// for a later drain, the imports left as they are: one has a mirror made and this drain cannot make the new pool's
-/// (may_mirror false: not at a binding, in a recording). With RX_VK_ASYNC_GROW=0 (on false) only an import at its own start is
-/// taken in, as before growth (a chunk imported ahead over a smaller one there), and not one the GPU wrote either (before growth
-/// it was taken in all the same)
-inline Take takes_in(uint64_t lo, uint64_t hi, const std::vector<Import>& overlapping, bool on, bool may_mirror) {
-    bool mirrored = false;
+/// (may_mirror false: not at a binding, in a recording), or one was written in place in this part (mirror_make's guard: the
+/// new pool's mirror waits for the next part). Over a mirror whose new one would not fit (mirror_fits false: the budget, the
+/// hot pools' share): kDrop, the pools and their mirrors left as they are. Taken in, the old mirrors would be retired and the
+/// page table pointed at guest memory, which the game's threads write for their next frames, until a mirror was made. With
+/// RX_VK_ASYNC_GROW=0 (on false) only an import at its own start is taken in, as before growth (a chunk imported ahead over a
+/// smaller one there), and not one the GPU wrote either (before growth it was taken in all the same)
+inline Take takes_in(uint64_t lo, uint64_t hi, const std::vector<Import>& overlapping, bool on, bool may_mirror,
+                     bool mirror_fits = true) {
+    bool mirrored = false, written_this_part = false;
     for (const Import& o : overlapping) {
         if (!on && o.lo != lo) return Take::kDrop;
         if (o.lo < lo || o.hi > hi || o.gpu_only || o.gpu_written) return Take::kDrop;
-        mirrored |= o.mirrored;
+        mirrored |= o.mirrored, written_this_part |= o.written_this_part;
     }
-    return mirrored && !may_mirror ? Take::kLater : Take::kIn;
+    if (!mirrored) return Take::kIn;
+    if (!may_mirror || written_this_part) return Take::kLater;
+    return mirror_fits ? Take::kIn : Take::kDrop;
 }
 
 /// Whether an import under way, [x, end), is one a lookup of [lo, hi) (chunks [want_lo, want_hi)) waits for rather than import

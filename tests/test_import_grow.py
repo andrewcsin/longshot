@@ -112,11 +112,15 @@ def source_checks(src):
     in_order("vk_memory.cpp: bg_drain()", drain, [
         "if (imp != imported.end() && imp->second.hi >= p.hi) {",
         "over.push_back(o), spans.push_back({q.lo, q.hi, q.gpu_only, q.gpu_written,",
-        MIRRORED + "});",
-        "const import_grow::Take take = import_grow::takes_in(p.lo, p.hi, spans, async_grow_on(), may_mirror);",
+        MIRRORED + ",",
+        "q.direct_write_value > mem_completed, q.direct_write_epoch == mirror_epoch});",
+        # (BeanBot's L1 on #3412: whether the new mirror fits is asked before anything is retired, and takes_in decides by it)
+        "const bool fits = !mirrored || !may_mirror || mirror_fits(p, p.hi - p.lo);",
+        "const import_grow::Take take = import_grow::takes_in(p.lo, p.hi, spans, async_grow_on(), may_mirror, fits);",
         "if (take == import_grow::Take::kLater) {",
         "later.emplace_back(lo, std::move(p));",
         "if (take == import_grow::Take::kDrop) {",
+        "if (mirrored && !fits) st_bg_mirror_refused++;",
         "const bool at_start = imp != imported.end();",
         "for (auto o : over)",
         "p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written, p.trims = std::max(p.trims, o->second.trims),",
@@ -127,11 +131,25 @@ def source_checks(src):
         "Pool& n = imported_add(p)->second;",
         "guest_pages_set(n.lo, n.hi, n.address);",
         "if (mirrored && n.direct_write_epoch != mirror_epoch && mirror_make(n)) made = true, st_bg_mirrored++;",
+        "else if (mirrored) st_bg_mirror_failed++;",
         "if ((mirrored || wanted) && n.mstate == Pool::MIRROR_NONE) {",
         "mirror_wanted.push_back(&n);",
         "if (made) publish_cap_ranges();",
         "for (auto& r : later) bg_ready.push_back(std::move(r));",
     ])
+    # (mirror_make refuses by mirror_fits alone before it allocates: what the drain asked is what it is refused by)
+    make = block(memory, "bool mirror_make(Pool& pool) {")
+    if "if (!mirror_fits(*p, take)) {" not in make or "mirror_budget()" in make.split("if (!mirror_fits(*p, take)) {")[0]:
+        raise SystemExit("FAIL: mirror_make does not refuse by mirror_fits before it allocates")
+    fits = block(memory, "bool mirror_fits(const Pool& p, uint64_t take) {")
+    for rule in ("mirror_bytes + take > mirror_budget()", "p.hi - p.lo > (1ull << 30)", "tight", "small_full"):
+        if rule not in fits:
+            raise SystemExit("FAIL: mirror_fits does not ask " + rule)
+    # (BeanBot's L2 on #3412: a store through a storage texel buffer notes its part, mirror_make's guard, as note_direct_write)
+    texel_pool = block(memory, "BufferRef gpu_buffer(uint64_t gpu, uint64_t size, bool written) {")
+    if ("if (written) p->direct_write_value = std::max(p->direct_write_value, mem_rec_value), p->direct_write_epoch = mirror_epoch;"
+            not in texel_pool):
+        raise SystemExit("FAIL: gpu_buffer does not note a storage texel buffer's write in place in this part")
     # (the drain may make a mirror only at a binding's lookups, in a recording: elsewhere the upload command buffer is not this
     # thread's open one, or there is none)
     if "const bool may_mirror = drain_may_mirror && mirror_on() && mirror_upload;" not in drain:

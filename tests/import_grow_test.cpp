@@ -124,8 +124,9 @@ int main() {
     // was sent (the synchronous path takes it in, at a binding, and its mirror with it), drops it. One with a mirror made: taken
     // in where the drain can make the new pool's mirror at once (may_mirror: at a binding), else kept for a later drain
     // (on and may_mirror as a binding's drain in a recording has them, where a case does not say)
-    const auto takes_in = [](uint64_t lo, uint64_t hi, const std::vector<Import>& o, bool on = true, bool may_mirror = true) {
-        return import_grow::takes_in(lo, hi, o, on, may_mirror);
+    const auto takes_in = [](uint64_t lo, uint64_t hi, const std::vector<Import>& o, bool on = true, bool may_mirror = true,
+                             bool fits = true) {
+        return import_grow::takes_in(lo, hi, o, on, may_mirror, fits);
     };
     CHECK(takes_in(A, A + 2 * C, {}) == Take::kIn);
     CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false}}) == Take::kIn);
@@ -142,6 +143,18 @@ int main() {
     CHECK(takes_in(A, A + 4 * C, mirrored, true, false) == Take::kLater);
     CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false, true}}, true, false) == Take::kLater);   // (at its own start too)
     CHECK(takes_in(A, A + 4 * C, {{A, A + C, false, false}}, true, false) == Take::kIn);   // (none mirrored: in, anywhere)
+    // (BeanBot's L1 on #3412: over a mirror, taken in only where the new mirror is made. Its mirror would not fit: dropped, the
+    // old mirrors and the page table's entries for them left as they are, not retired for a pool with none)
+    CHECK(takes_in(A, A + 4 * C, mirrored, true, true, false) == Take::kDrop);
+    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false, true}}, true, true, false) == Take::kDrop);   // (at its own start too)
+    CHECK(takes_in(A, A + 4 * C, {{A, A + C, false, false}}, true, true, false) == Take::kIn);   // (none mirrored: no mirror to make)
+    CHECK(takes_in(A, A + 4 * C, mirrored, true, false, false) == Take::kLater);   // (not at a binding: later, as before)
+    // (and BeanBot's L2: one written in place in this part, by a store or a storage texel buffer, keeps the new mirror from being
+    // made in this part (mirror_make's guard): later, whichever of them was written)
+    const std::vector<Import> written_now{{A, A + C, false, false, false, false, true}, {A + 2 * C, A + 4 * C, false, false, true}};
+    CHECK(takes_in(A, A + 4 * C, written_now) == Take::kLater);
+    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false, true, true, true}}) == Take::kLater);
+    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false, false, false, true}}) == Take::kIn);   // (no mirror there: in)
     // (one it would drop all the same, with a mirrored one beside it: dropped, not kept)
     CHECK(takes_in(A, A + 4 * C, {{A, A + C, false, false, true}, {A + 2 * C, A + 4 * C, false, true}}, true, false) == Take::kDrop);
     CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false, true}, {A + C, A + 3 * C, false, false}}, true, false) == Take::kDrop);

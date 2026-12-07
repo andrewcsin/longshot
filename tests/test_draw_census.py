@@ -4,6 +4,7 @@ HOS_NVN_SITES), game-free.
 - The census: tests/draw_census_test.cpp, compiled with gpu/vk/census.cpp, draw_tuple.cpp (the merged encoder: the census
   writes tuple::op_hash, never a hash of its own) and vk_direct_ctx.cpp, one case a process:
   - paths_nest_and_pop: site ops at depth 0, 1, 2 and past 4 with their returns: each note on its path;
+  - queues_keep_their_paths: two states' sites and notes interleaved on one thread: each on its own path;
   - windows_every_300: 601 presents write 2 windows, counts per window, a context whose thread ended included;
   - off_costs_no_note (RX_VK_CENSUS unset, and "off"): nothing allocated, no context, no file.
 - The sites (Review Focus 1, site_op_absent_when_off): nvnCommandBufferBeginRecording, EndRecording's head (to its copy)
@@ -35,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
 WINDOWS = os.name == "nt"
 CREATION = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if WINDOWS else 0
-CENSUS_CASES = ("paths_nest_and_pop", "windows_every_300", "off_costs_no_note")
+CENSUS_CASES = ("paths_nest_and_pop", "queues_keep_their_paths", "windows_every_300", "off_costs_no_note")
 
 # (main 7a014436's text of what the fixture cuts: the recording before the census)
 MAIN_BEGIN = r'''NV(nvnCommandBufferBeginRecording) {

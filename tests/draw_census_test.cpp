@@ -2,6 +2,8 @@
 // case a process, RX_VK_CENSUS set by the check):
 // - paths_nest_and_pop: site ops at depth 0, 1, 2 (and past 4) with their returns: each note lands on the path of the
 //   sites entered and not left, outermost first, at most 4 kept; a return at depth 0 leaves it at 0;
+// - queues_keep_their_paths: two states' site ops and notes interleaved on one thread (the replay's queues: one stops at a
+//   wait, another runs, the first goes on): each state's notes on its own path;
 // - windows_every_300: 601 presents write 2 windows, each its own counts, a context that ended (its thread) in the window
 //   it counted in, and the 601st present's note in none;
 // - off_costs_no_note: RX_VK_CENSUS unset or "off": the draw path's guarded note, the site ops and 601 presents allocate
@@ -99,7 +101,7 @@ bool same(const std::multiset<std::string>& got, const std::multiset<std::string
 void paths_nest_and_pop(const char* file) {
     check(mkwvk::census_on(), "RX_VK_CENSUS set: the census is on");
     NvnState s;
-    using mkwvk::census_site;
+    auto census_site = [&](uint64_t site) { mkwvk::census_site(s, site); };
     note(s, 1);                       // (no site yet)
     census_site(0xa0);
     note(s, 2), note(s, 2);           // a0
@@ -135,6 +137,34 @@ void paths_nest_and_pop(const char* file) {
     check(same(lines_of(file), want), "each note on the path of its sites, outermost first, 4 at most");
 }
 
+void queues_keep_their_paths(const char* file) {
+    // (the replay runs several queues' submissions on one thread, each with its own state, and a queue's stops at a wait
+    // not met: another queue's run before the rest of it. Each state's path is its own)
+    NvnState a, b;
+    mkwvk::census_site(a, 0xa0);
+    note(a, 1);                       // a0
+    mkwvk::census_site(b, 0xb0);      // (queue b, while a's recording waits)
+    note(b, 2);                       // b0, not a0<b0
+    mkwvk::census_site(b, 0xb1);
+    note(b, 3);                       // b0<b1
+    note(a, 4);                       // (a goes on with a draw, no site op first) a0
+    mkwvk::census_site(a, 0xa1);
+    note(a, 5);                       // a0<a1
+    mkwvk::census_site(b, 0);
+    note(b, 6);                       // b0
+    mkwvk::census_site(a, 0), mkwvk::census_site(a, 0);
+    note(a, 7);                       // none
+    mkwvk::census_site(b, 0);
+    note(b, 8);                       // none
+    presents(300);
+    const std::multiset<std::string> want = {
+        row(1, "a0", hash_hex(a, 1), 1),     row(1, "b0", hash_hex(b, 2), 1), row(1, "b0<b1", hash_hex(b, 3), 1),
+        row(1, "a0", hash_hex(a, 4), 1),     row(1, "a0<a1", hash_hex(a, 5), 1), row(1, "b0", hash_hex(b, 6), 1),
+        row(1, "-", hash_hex(a, 7), 1),      row(1, "-", hash_hex(b, 8), 1),
+    };
+    check(same(lines_of(file), want), "each state's notes on its own path");
+}
+
 void windows_every_300(const char* file) {
     NvnState s;
     for (int i = 0; i < 3; i++) note(s, 1);
@@ -144,7 +174,7 @@ void windows_every_300(const char* file) {
     for (int i = 0; i < 5; i++) note(s, 1);
     std::thread([] {   // (another context: its count stays in the window after its thread ended)
         NvnState t;
-        mkwvk::census_site(0x77);
+        mkwvk::census_site(t, 0x77);
         note(t, 2);
     }).join();
     presents(300);
@@ -161,8 +191,8 @@ void off_costs_no_note(const char* file) {
     NvnState s;
     const long before = allocations.load();
     for (uint32_t n = 1; n <= 10; n++) note(s, n);
-    mkwvk::census_site(0xa0);
-    mkwvk::census_site(0);
+    mkwvk::census_site(s, 0xa0);
+    mkwvk::census_site(s, 0);
     presents(601);
     check(allocations.load() == before, "nothing allocated");
     check(mkwvk::ccx_made() == nullptr, "no census context made");
@@ -175,6 +205,7 @@ int main(int argc, char** argv) {
     if (argc < 3) return 2;
     const std::string c = argv[1];
     if (c == "paths_nest_and_pop") paths_nest_and_pop(argv[2]);
+    else if (c == "queues_keep_their_paths") queues_keep_their_paths(argv[2]);
     else if (c == "windows_every_300") windows_every_300(argv[2]);
     else if (c == "off_costs_no_note") off_costs_no_note(argv[2]);
     else return std::fprintf(stderr, "unknown case %s\n", argv[1]), 2;

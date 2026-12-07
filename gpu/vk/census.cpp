@@ -104,8 +104,31 @@ TLS_OBJECT(ccx_tls, CensusCtx)
 CensusCtx& ccx() { return ccx_tls(); }
 CensusCtx* ccx_made() { return ccx_tls_made(); }
 
+/// s's path into the context's (the one there put aside): with make, an empty one for a state never seen; without, only
+/// when s has one aside
+static void take_path(CensusCtx& c, const void* s, bool make) {
+    if (c.owner == s) return;
+    size_t i = 0;
+    while (i < c.aside.size() && c.aside[i].owner != s) i++;
+    if (i == c.aside.size() && !make) return;
+    CensusCtx::Aside mine{c.owner, {}, c.depth};
+    std::copy(c.path, c.path + 4, mine.path);
+    if (i < c.aside.size()) {
+        std::copy(c.aside[i].path, c.aside[i].path + 4, c.path);
+        c.depth = c.aside[i].depth;
+        c.aside[i] = c.aside.back();
+        c.aside.pop_back();
+    } else {
+        std::fill(c.path, c.path + 4, 0);
+        c.depth = 0;
+    }
+    if (mine.owner) c.aside.push_back(mine);   // (a path set directly is not kept)
+    c.owner = s;
+}
+
 void census_note(const NvnState& s, const tuple::Args& a, uint64_t prog) {
     CensusCtx& c = ccx();
+    take_path(c, &s, false);
     CensusKey k{};
     k.depth = std::min<uint8_t>(c.depth, 4);
     std::copy(c.path, c.path + k.depth, k.path);
@@ -114,9 +137,10 @@ void census_note(const NvnState& s, const tuple::Args& a, uint64_t prog) {
     c.window[k]++;
 }
 
-void census_site(uint64_t site) {
+void census_site(const NvnState& s, uint64_t site) {
     if (!census_on()) return;
     CensusCtx& c = ccx();
+    take_path(c, &s, true);
     if (site) {
         if (c.depth < 4) c.path[c.depth] = site;
         if (c.depth < UINT8_MAX) c.depth++;

@@ -22,34 +22,49 @@ import sys
 WINDOW = 300
 
 
+_loaded = {}
+
+
 def load(run):
-    """{scene: {path: {hash: draws per window}}}"""
+    """{scene: {path: {hash: draws per window}}} (a run read once however often it is named)"""
     path = os.path.join(run, "census.txt") if os.path.isdir(run) else run
-    windows = {}
+    key = os.path.abspath(path)
+    if key in _loaded:
+        return _loaded[key]
+    spans = None
+    marks = os.path.join(os.path.dirname(path), "marks.json")
+    if os.path.isfile(marks):
+        with open(marks, encoding="utf-8") as f:
+            spans = json.load(f) or None
+
+    def scene_of(w):
+        if spans is None:
+            return "run"
+        for name, s in spans.items():
+            if (w - 1) * WINDOW >= s["from"] and w * WINDOW <= s["to"]:
+                return name
+        return None
+    sums, windows = {}, {}
     with open(path, encoding="utf-8") as f:
         for line in f:
             parts = line.split()
             if len(parts) != 4:
                 continue
-            w, site_path, h, n = int(parts[0]), parts[1], parts[2], int(parts[3])
-            windows.setdefault(w, {}).setdefault(site_path, {})[h] = n
-    scenes = {"run": sorted(windows)}
-    marks = os.path.join(os.path.dirname(path), "marks.json")
-    if os.path.isfile(marks):
-        with open(marks, encoding="utf-8") as f:
-            spans = json.load(f)
-        if spans:
-            scenes = {name: [w for w in sorted(windows) if (w - 1) * WINDOW >= s["from"] and w * WINDOW <= s["to"]]
-                      for name, s in spans.items()}
+            w = int(parts[0])
+            scene = scene_of(w)
+            if scene is None:
+                continue
+            windows.setdefault(scene, set()).add(w)
+            into = sums.setdefault(scene, {}).setdefault(parts[1], {})
+            h = int(parts[2], 16)
+            into[h] = into.get(h, 0) + int(parts[3])
     out = {}
-    for name, ws in scenes.items():
-        paths = {}
-        for w in ws:
-            for p, hashes in windows[w].items():
-                into = paths.setdefault(p, {})
-                for h, n in hashes.items():
-                    into[h] = into.get(h, 0) + n
-        out[name] = {p: {h: n / len(ws) for h, n in hashes.items()} for p, hashes in paths.items()} if ws else {}
+    for scene, paths in sums.items():
+        k = len(windows[scene])
+        out[scene] = {p: {h: n / k for h, n in hashes.items()} for p, hashes in paths.items()}
+    for name in spans or ():
+        out.setdefault(name, {})
+    _loaded[key] = out
     return out
 
 

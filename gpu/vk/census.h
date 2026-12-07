@@ -6,8 +6,13 @@
 // A site is a recording's BeginRecording return address: host/nvn_native.c records NOP_CENSUS_SITE{site} first in every
 // recording and NOP_CENSUS_SITE{0} last, with HOS_NVN_SITES=1 only. A called recording is copied into its caller whole
 // (inline_recording), so its two site ops nest inside the caller's: the replay's case calls census_site, which pushes a
-// site and pops at 0. The path holds the outermost 4 sites; deeper ones are counted (depth) but not kept. An engine list
-// (E1, E2) sets ccx().path from its MkwVkEngListDesc::census_site directly.
+// site and pops at 0. The path holds the outermost 4 sites; deeper ones are counted (depth) but not kept.
+//
+// A path is a state's: the replay runs every queue's submissions on its thread, each queue with its NvnState, and stops a
+// queue's recording at a wait not met to run another queue's before the rest of it. So a context keeps the path of the
+// state it last saw a site op of (owner) in path, and the others' aside: a site op, or a note of a state that has one aside,
+// swaps it in. An engine list (E1, E2) sets ccx().path and depth from its MkwVkEngListDesc::census_site directly, with owner
+// null: its notes use that path as it is (its state never has a site op).
 //
 // Nothing shared is written per draw: the counts are the calling context's (TLS_OBJECT ccx), each behind its own lock
 // (uncontended but at census_present), and census_present merges every context's under the census mutex.
@@ -20,6 +25,7 @@
 #include <cstdint>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "draw_tuple.h"
 
@@ -40,6 +46,13 @@ struct CensusKeyHash {
 struct CensusCtx {
     uint64_t path[4] = {};   // (outermost first)
     uint8_t depth = 0;       // (sites entered; past 4 they are not in path)
+    const void* owner = nullptr;   // (the state whose path this is: the replay's; null: set directly)
+    struct Aside {
+        const void* owner;
+        uint64_t path[4];
+        uint8_t depth;
+    };
+    std::vector<Aside> aside;   // (the other states' paths)
     std::mutex mu;           // (the counts': census_note's and census_present's)
     std::unordered_map<CensusKey, uint64_t, CensusKeyHash> window;
     CensusCtx();    // (registers it with census_present)
@@ -57,11 +70,12 @@ CensusCtx* ccx_made();
 extern const bool census_enabled;
 inline bool census_on() { return census_enabled; }
 
-/// One draw or dispatch as the game asked for it: its tuple's hash counted under the context's path. prog: the program key
-/// (0: none)
+/// One draw or dispatch as the game asked for it: its tuple's hash counted under the path of s (the context's path when s
+/// has none aside). prog: the program key (0: none)
 void census_note(const NvnState& s, const tuple::Args& a, uint64_t prog);
-/// NOP_CENSUS_SITE: a recording's site entered (site != 0), or the innermost left (0). Nothing with the census off
-void census_site(uint64_t site);
+/// NOP_CENSUS_SITE in s's stream: a recording's site entered (site != 0), or the innermost left (0). Nothing with the
+/// census off
+void census_site(const NvnState& s, uint64_t site);
 /// A present: every 300th, the window's counts from every context appended to the file. Nothing with the census off
 void census_present();
 

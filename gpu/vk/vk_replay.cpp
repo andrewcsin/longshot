@@ -2236,7 +2236,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         switch (h.op) {
         case NOP_END: return;
         case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: break;
-        case NOP_CENSUS_SITE: census_site(payload<nvn_p_census_site>(a, avail).site); break;   // (RX_VK_CENSUS: census.h)
+        case NOP_CENSUS_SITE: census_site(s, payload<nvn_p_census_site>(a, avail).site); break;   // (RX_VK_CENSUS: census.h)
         // ---- memory the stream writes: on the GPU timeline ----
         case NOP_SIGNAL_EVENT: {
             const auto e = payload<nvn_p_signal>(a, avail);

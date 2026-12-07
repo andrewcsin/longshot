@@ -1,7 +1,6 @@
 use super::*;
 use crate::layout::WINDOW;
 use crate::tests::{TEST, setup};
-use game_sites::{Handler, SiteId};
 use host_sys::{ctx::Ctx, fake};
 
 unsafe extern "C" {
@@ -13,8 +12,7 @@ fn has_fma_kernel() -> bool {
 }
 
 fn fire(name: &str, ctx: &mut Ctx) -> i32 {
-    let (_, callback) = crate::callbacks().into_iter().find(|(site, _)| *site == name).unwrap();
-    Handler::Fn(callback).run_for_test(SiteId::by_name(name).unwrap(), ctx)
+    crate::tests::fire_at(name, ctx)
 }
 
 fn sample(base: u64, mode: &str, zero_angle: bool) -> Ctx {

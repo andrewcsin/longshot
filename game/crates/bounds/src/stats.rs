@@ -1,7 +1,7 @@
 //! Each worker writes its own counts. The registry keeps a live worker's readable through shutdown, including its last
 //! call; a worker that exits folds its counts into the totals of exited workers and leaves the registry, so the registry
 //! holds only the threads alive now.
-use super::{ERRORS, Error, PIECES, ROTATION_COUNTER};
+use super::{ERRORS, Error, PIECES, ROTATION_COUNTER, placed};
 use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use native_hook::{
     declines::{Class, Key, Table, Why},
@@ -105,7 +105,8 @@ pub fn log(final_counts: bool) {
     let workers = registry();
     let mut line = Lines::new("bounds".to_owned());
     let rotation = cfg!(feature = "rotation").then_some(ROTATION_COUNTER);
-    for (id, site) in PIECES.iter().map(|p| (p.slot, p.site)).chain(rotation) {
+    // Only the wired pieces: an unwired piece is never called.
+    for (id, site) in PIECES.iter().map(|p| (p.slot, p.site)).chain(rotation).filter(|&(_, site)| placed(site)) {
         let sum = |s| workers.sum(id, s);
         let mut table = Table::default();
         for error in ERRORS {

@@ -20,10 +20,15 @@ pub(super) fn setup(mode: &str, base: u64) {
     fake::set_switch("HOS_NATIVE_BOUNDS", mode);
     MODE.store(0, Relaxed);
 }
+/// A piece's callback as `callbacks` selects it, an unwired piece's too.
+pub(super) fn fire_at(site: &str, c: &mut Ctx) -> i32 {
+    let callback = every_callback().into_iter().find(|(name, _)| *name == site).unwrap().1;
+    // The callbacks use the guest context only. An unwired site has no ID in the table: model box's stands in.
+    let id = SiteId::by_name(site).unwrap_or_else(|| SiteId::by_name(MODEL_BOX.site).unwrap());
+    Handler::Fn(callback).run_for_test(id, c)
+}
 fn fire(id: usize, c: &mut Ctx) -> i32 {
-    let piece = &PIECES[id];
-    let callback = callbacks().into_iter().find(|(name, _)| *name == piece.site).unwrap().1;
-    Handler::Fn(callback).run_for_test(SiteId::by_name(piece.site).unwrap(), c)
+    fire_at(PIECES[id].site, c)
 }
 fn arguments(id: usize, base: u64) -> Ctx {
     let mut c = Ctx::zeroed();
@@ -68,7 +73,7 @@ fn modes_and_residual_worker_counts() {
     setup("0", 1 << 36);
     assert!(callbacks().is_empty());
     setup("1", 1 << 36);
-    assert_eq!(callbacks().len(), PIECES.len() + usize::from(cfg!(feature = "rotation")) * 2);
+    assert_eq!(callbacks().len(), 1);
     fake::set_switch("HOS_AB", "HOS_NATIVE_BOUNDS=0,3,60");
     let (_, installed) = callbacks().into_iter().find(|(name, _)| *name == MODEL_BOX.site).unwrap();
     let site = SiteId::by_name(MODEL_BOX.site).unwrap();
@@ -93,6 +98,35 @@ fn modes_and_residual_worker_counts() {
     let (a, g) = stats::test_counts(0);
     assert_eq!((a - before.0, g - before.1), (1, 1));
     assert!(fake::log_lines().iter().any(|(_, s)| s.contains("bounds declines modelBox") && s.contains("FPCR")));
+}
+
+/// The unwired pieces' sites, slower than main's lift: none is in the site table or installed, in any mode.
+const UNWIRED: [&str; 5] = [
+    "bounds.boundingSphere",
+    "bounds.rotation",
+    "bounds.rotationZero",
+    "bounds.rotationAcosEnd",
+    "bounds.rotationZeroEnd",
+];
+#[test]
+fn only_the_model_box_is_installed() {
+    let _lock = TEST.lock().unwrap();
+    for (mode, ab) in [("1", None), ("1", Some("HOS_NATIVE_BOUNDS=0,3,60")), ("check", None)] {
+        setup(mode, 1 << 36);
+        if let Some(ab) = ab {
+            fake::set_switch("HOS_AB", ab);
+        }
+        let installed: Vec<_> = callbacks().into_iter().map(|(site, _)| site).collect();
+        assert_eq!(installed, [MODEL_BOX.site], "{mode}");
+        for site in UNWIRED {
+            assert!(SiteId::by_name(site).is_none(), "{site}");
+        }
+    }
+    // Their counts are not logged either.
+    end();
+    let lines = fake::log_lines();
+    assert!(lines.iter().any(|(_, s)| s.contains("modelBox: calls")));
+    assert!(!lines.iter().any(|(_, s)| s.contains("boundingSphere") || s.contains("rotation")));
 }
 
 #[test]

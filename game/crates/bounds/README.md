@@ -1,6 +1,6 @@
 # Native model bounds
 
-The engine registers whole-function entries for model box and bounding sphere, and jump sites for transform-history rotation. The C kernels in `kernels/` were written from the [behavioural kits](../../../docs/dev/reference/native-bounds/README.md). `HOS_NATIVE_BOUNDS` selects native execution, translation (`0`), or comparison (`check`).
+The engine registers a whole-function entry for model box. Bounding sphere and transform-history rotation are unwired ([below](#unwired-since-2235)): their kernels, callbacks and tests stay, but their sites are not in the site table, so the game runs their translated code. The C kernels in `kernels/` were written from the [behavioural kits](../../../docs/dev/reference/native-bounds/README.md). `HOS_NATIVE_BOUNDS` selects native execution, translation (`0`), or comparison (`check`).
 
 An ExeFS patch that touches a signature, guard or site point can prevent placement. At game initialization the build's patch manifest identifies affected routines. Each hook leaves its work to translation if the manifest is unavailable or a patch intersects its code. The model-box check also covers the shape-of-mesh class function, the mesh-box class function and the matrix transform. Other bounds hooks can continue to answer.
 
@@ -19,15 +19,27 @@ Median nanoseconds per ordinary call on one core, with total CPU below 10% in ev
 | Piece | Main | Off | Native | Decision |
 |---|---:|---:|---:|---|
 | Model box | 2,737.48 | 2,824.74 | 896.41 | Enabled |
-| Bounding sphere | 825.40 | 820.48 | 486.13 | Enabled |
-| Rotation through return | 404.16 | 418.17 | 398.90 | Enabled |
+| Bounding sphere | 825.40 | 820.48 | 486.13 | Enabled then; unwired since #2235 |
+| Rotation through return | 404.16 | 418.17 | 398.90 | Enabled then; unwired since #2235 |
 | Sphere merge | 19.61 | 19.85 | 67.92 | slower (67.92 against 19.61), left unwired |
 
-All three enabled hooks beat main in every run. The table gives medians only. The runs' spreads are not recorded here. Rotation's margin is 5.26 ns (1.3%). The earlier direct-read timings were 403.62 ns for model box, 346.31 ns for bounding sphere, 395.64 ns for rotation and 48.52 ns for sphere merge. Guarded reads still cost time on each piece.
+All three enabled hooks beat main in every run. Main here is the pinned main before #2235. The table gives medians only. The runs' spreads are not recorded here. Rotation's margin is 5.26 ns (1.3%). The earlier direct-read timings were 403.62 ns for model box, 346.31 ns for bounding sphere, 395.64 ns for rotation and 48.52 ns for sphere merge. Guarded reads still cost time on each piece.
 
-The Off column is the branch with the callback disabled, as `HOS_NATIVE_BOUNDS=0` leaves it. Its sites still cost time: 87.26 ns per model box (2,824.74 against 2,737.48) and 14.01 ns per rotation (418.17 against 404.16). Bounding sphere's Off time was within 5 ns of main.
+The Off column is the branch with the callback disabled, as `HOS_NATIVE_BOUNDS=0` leaves it. Its sites still cost time: 87.26 ns per model box (2,824.74 against 2,737.48) and 14.01 ns per rotation (418.17 against 404.16). Bounding sphere's Off time was within 5 ns of main. The unwired pieces' sites have since left the table and cost nothing.
 
-In the game (2026-12-06), every native area merged and every switch at `check` ran 0 mismatches in child Market and child Kakariko, a few minutes each. The CPU A/B at a 60 fps cap, with process CPU split by side, measured bounds at +0.17%. That is within the A/A noise of about ±1%: the game shows no measurable gain or loss from bounds.
+In the game (2026-12-06), with all three pieces wired, every native area merged and every switch at `check` ran 0 mismatches in child Market and child Kakariko, a few minutes each. The CPU A/B at a 60 fps cap, with process CPU split by side, measured bounds at +0.17%. That is within the A/A noise of about ±1%: the game shows no measurable gain or loss from bounds.
+
+## Unwired since #2235
+
+`main` @ `fe0f4577d` (#2235, `LONGSHOT_FP_NATIVE`) made main's lifted float code much faster. The production-hook timing (2026-12-07: main's object against the release callback with the float-control guard, every side at the game thread's MXCSR for the case's FZ, three interleaved trials of 28 rounds on one core, the same sign in every trial; medians) found two of the three pieces slower than main:
+
+| Piece | Decision |
+|---|---|
+| Model box | Wired |
+| Bounding sphere (`bounds.boundingSphere`) | slower (435.57 against 427.22 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
+| Rotation (`bounds.rotation`) | slower (308.43 against 232.30 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
+
+The five unwired sites (`bounds.boundingSphere`, and `bounds.rotation` with its zero-angle resume and two check-mode exits) are out of `game/sites/sites.toml`, so the lift places nothing there and pays no site cost. `callbacks` installs only the pieces whose sites the table has, and the counts log only those. The unwired pieces' callbacks and kernels still run in the crate's tests, on model box's site ID.
 
 ## The float control
 

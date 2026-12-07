@@ -234,8 +234,10 @@ All are also the module's functions (`setLife(actor, life)` and so on), and all 
 taken. **A write is never made at the call**: the game updates each actor on its own threads, so the write waits for the
 actor's next update and is made there, on the game's thread for that actor, before that update's hits (a hit in the same
 frame lowers the new health). `info()` and `list()` show it from the frame after. A later write to the same field of an
-actor in a frame wins (writes of other fields are made together); a write its actor does not take within three frames
-(frozen out of range, or gone) is dropped. A mod writes to at most 64 actors a frame (LimitError). The
+actor wins (writes of other fields are made together), in the frame or while an earlier write still waits for the
+actor: it joins that write. A write its actor does not take within three frames (frozen out of range, or gone) is
+dropped; a later write that joins it starts the three frames again for the whole write, so its earlier fields wait
+longer too. A mod writes to at most 64 actors a frame (LimitError). The
 [pack-heal](examples/pack-heal) example heals an enemy's kin when one is defeated; the
 [spin-lift](examples/spin-lift) one turns Octoroks and makes throws fly higher.
 

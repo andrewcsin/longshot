@@ -154,6 +154,75 @@ void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {
     }
 }
 
+
+// The device at its creation, as the system has it (gpu_clock.h start, which says what each is for): the render node
+// VK_EXT_physical_device_drm names, its power level's file in sysfs, the node's own file, checked to be that node, and
+// amdgpu's context on it, made and asked for the state
+struct DrmStart {
+    bool drm;   // (VK_EXT_physical_device_drm enabled on the device)
+    VkPhysicalDeviceDrmPropertiesEXT props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
+    char path[96] = "", node_path[48] = "";
+    bool node() {
+        if (drm) {
+            VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            p2.pNext = &props;
+            vkGetPhysicalDeviceProperties2(dev.physical, &p2);
+        }
+        if (!props.hasRender) {
+            logf("vk: GPU clock: the driver's own (the device's render node is not known: no VK_EXT_physical_device_drm)");
+            return false;
+        }
+        snprintf(path, sizeof path, "/sys/dev/char/%lld:%lld/device/power_dpm_force_performance_level", (long long)props.renderMajor,
+                 (long long)props.renderMinor);
+        snprintf(node_path, sizeof node_path, "/dev/dri/renderD%lld", (long long)props.renderMinor);
+        return true;
+    }
+    bool level(char* out, size_t n) const { return read_line(path, out, n); }
+    static bool render_thread() { return replay_render_thread_on(); }   // (vk_internal.h; decided once, from the settings)
+    static void own(const gpu_clock::Choice& c, const char* level) {
+        logf("vk: GPU clock: the driver's own: %s (the power level: %s)", c.why, level ? level : "not read");
+    }
+    int open() const {
+        const int fd = ::open(node_path, O_RDWR | O_CLOEXEC);
+        struct stat st{};
+        if (fd < 0 || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode) ||
+            st.st_rdev != makedev((unsigned)props.renderMajor, (unsigned)props.renderMinor)) {
+            logf("vk: GPU clock: the driver's own: %s is not the device's render node (%s)", node_path, fd < 0 ? strerror(errno) : "");
+            if (fd >= 0) ::close(fd);
+            return -1;
+        }
+        return fd;
+    }
+    bool context(int fd, uint32_t& id) const {
+        Ctx a{};
+        a.in.op = kOpAllocCtx;
+        if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {
+            logf("vk: GPU clock: the driver's own: no amdgpu context on %s (%s)", node_path, strerror(errno));
+            return false;
+        }
+        id = a.out.alloc.ctx_id;
+        return true;
+    }
+    static bool state(int fd, uint32_t id, unsigned pstate) {
+        Ctx a{};
+        a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = pstate;
+        if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {
+            logf("vk: GPU clock: the driver's own: amdgpu refused the %s power state (%s)", gpu_clock::name(pstate), strerror(errno));
+            return false;
+        }
+        return true;
+    }
+    static void close(int fd) { ::close(fd); }
+    void held(const gpu_clock::Choice& c, const char* level) const {
+        char now[48] = "";
+        read_line(path, now, sizeof now);
+        logf("vk: GPU clock: amdgpu's %s power state held while the game runs%s (%s; the power level %s -> %s). RX_VK_GPU_CLOCK=0 "
+             "leaves the clocks to the driver", gpu_clock::name(c.pstate), c.adapt ? ", then the peak where the game waits for the GPU" : "",
+             c.why, level ? level : "not read", now[0] ? now : "not read");
+    }
+    void adapt(int fd, uint32_t id, unsigned pstate) const { adapt_start(fd, id, path, pstate); }
+};
+
 } // namespace
 
 void gpu_clock_device_created(bool drm) {
@@ -165,59 +234,8 @@ void gpu_clock_device_created(bool drm) {
     // (the gpu_clock setting, RX_VK_GPU_CLOCK, as the switch's text: Auto none, Off "0", Peak "peak", Standard "standard",
     // Adaptive "adaptive")
     f.env = setting_word(settings_start().gpu_clock, {nullptr, "0", "peak", "standard", "adaptive"});
-    if (!gpu_clock::looked_at(f)) return;   // (no line: not the Deck and not asked, =0, or another vendor, with no such state)
-    VkPhysicalDeviceDrmPropertiesEXT node{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
-    if (drm) {
-        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-        p2.pNext = &node;
-        vkGetPhysicalDeviceProperties2(dev.physical, &p2);
-    }
-    if (!node.hasRender) {
-        logf("vk: GPU clock: the driver's own (the device's render node is not known: no VK_EXT_physical_device_drm)");
-        return;
-    }
-    char path[96], level[48] = "";
-    snprintf(path, sizeof path, "/sys/dev/char/%lld:%lld/device/power_dpm_force_performance_level", (long long)node.renderMajor,
-             (long long)node.renderMinor);
-    f.level = read_line(path, level, sizeof level) ? level : nullptr;
-    f.render_thread = replay_render_thread_on();   // (vk_internal.h; decided once, from the settings)
-    const gpu_clock::Choice c = gpu_clock::choose(f);
-    if (c.pstate == gpu_clock::NONE) {
-        logf("vk: GPU clock: the driver's own: %s (the power level: %s)", c.why, f.level ? level : "not read");
-        return;
-    }
-    char node_path[48];
-    snprintf(node_path, sizeof node_path, "/dev/dri/renderD%lld", (long long)node.renderMinor);
-    const int fd = open(node_path, O_RDWR | O_CLOEXEC);
-    struct stat st{};
-    if (fd < 0 || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode) ||
-        st.st_rdev != makedev((unsigned)node.renderMajor, (unsigned)node.renderMinor)) {
-        logf("vk: GPU clock: the driver's own: %s is not the device's render node (%s)", node_path, fd < 0 ? strerror(errno) : "");
-        if (fd >= 0) close(fd);
-        return;
-    }
-    Ctx a{};
-    a.in.op = kOpAllocCtx;
-    if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {
-        logf("vk: GPU clock: the driver's own: no amdgpu context on %s (%s)", node_path, strerror(errno));
-        close(fd);
-        return;
-    }
-    const uint32_t id = a.out.alloc.ctx_id;
-    a = Ctx{};
-    a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = c.pstate;
-    if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {
-        logf("vk: GPU clock: the driver's own: amdgpu refused the %s power state (%s)", gpu_clock::name(c.pstate), strerror(errno));
-        close(fd);   // (the context with it)
-        return;
-    }
-    // (fd stays open, and the context on it, until the process ends: the driver then puts the level back)
-    char now[48] = "";
-    read_line(path, now, sizeof now);
-    logf("vk: GPU clock: amdgpu's %s power state held while the game runs%s (%s; the power level %s -> %s). RX_VK_GPU_CLOCK=0 "
-         "leaves the clocks to the driver", gpu_clock::name(c.pstate), c.adapt ? ", then the peak where the game waits for the GPU" : "",
-         c.why, f.level ? level : "not read", now[0] ? now : "not read");
-    if (c.adapt) adapt_start(fd, id, path, c.pstate);
+    DrmStart io{drm};
+    gpu_clock::start(io, f);
 }
 
 #else

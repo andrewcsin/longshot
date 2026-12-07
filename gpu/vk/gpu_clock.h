@@ -305,4 +305,41 @@ NoWorker no_worker(Io& io, unsigned start) {
     return io.set(PEAK) ? NoWorker::peak : NoWorker::refused;
 }
 
+/// The start, at the device's creation (vk_gpu_clock.cpp gpu_clock_device_created with the device, DrmStart;
+/// tests/test_gpu_clock.cpp with a made-up one), from the device's facts f: nothing at all where it is not looked at; the
+/// render node (Io node(): false where it is not known); the level read from it (level(out, n), as Worker's) and the render
+/// thread (render_thread()) known before the choice; a state chosen asked on a context of the node's own file (open(): -1
+/// where it is not the device's render node; context(fd, id): amdgpu's context made on it; state(fd, id, pstate): asked on
+/// it; close(fd): the file, the context with it, where either is refused) and the file kept open once it is held (the
+/// driver puts the level back at the process's end); the rule's thread started last (adapt(fd, id, pstate)). Logged:
+/// own(choice, level) for the driver's own clocks chosen, held(choice, level) once the state is held, and each refusal by
+/// the Io's call that met it. Returns the state held: NONE, none
+template <class Io>
+unsigned start(Io& io, Facts f) {
+    if (!looked_at(f)) return NONE;   // (no line: not the Deck and not asked, =0, or another vendor, with no such state)
+    if (!io.node()) return NONE;
+    char level[48] = "";
+    f.level = io.level(level, sizeof level) ? level : nullptr;
+    f.render_thread = io.render_thread();
+    const Choice c = choose(f);
+    if (c.pstate == NONE) {
+        io.own(c, f.level);
+        return NONE;
+    }
+    const int fd = io.open();
+    if (fd < 0) return NONE;
+    uint32_t id = 0;
+    if (!io.context(fd, id)) {
+        io.close(fd);
+        return NONE;
+    }
+    if (!io.state(fd, id, c.pstate)) {
+        io.close(fd);   // (the context with it)
+        return NONE;
+    }
+    io.held(c, f.level);   // (the file stays open, and the context on it, until the process ends)
+    if (c.adapt) io.adapt(fd, id, c.pstate);
+    return c.pstate;
+}
+
 } // namespace gpu_clock

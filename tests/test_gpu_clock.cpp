@@ -9,6 +9,7 @@
 #include <cstring>
 #include <chrono>
 #include <initializer_list>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -108,6 +109,45 @@ struct FakeIo {
     void refused(unsigned, unsigned) { refused_n++; }
     void changed(unsigned to, const gpu_clock::Adapt&, int) { changed_to.push_back(to); }
 };
+// (gpu_clock::start with a made-up device: each call in order, a letter each (n node, l level, r render thread, o own,
+// f open, c context, s state, x close, h held, a adapt), and what it was given)
+struct FakeStart {
+    bool known = true;          // (the render node known)
+    const char* lvl = "auto";   // (the level read; null: not read)
+    bool rt = false;            // (the render thread)
+    int fd = 7;                 // (open's answer: -1, not the device's render node)
+    bool ctx_ok = true, state_ok = true;
+    std::string calls;
+    unsigned asked = gpu_clock::NONE, adapted = gpu_clock::NONE;
+    int closed = -1, state_fd = -1, adapt_fd = -1;
+    uint32_t state_id = 0, adapt_id = 0;
+    std::string own_level = "-", held_level = "-";
+    bool node() { calls += 'n'; return known; }
+    bool level(char* out, size_t n) {
+        calls += 'l';
+        if (!lvl) return false;
+        std::snprintf(out, n, "%s", lvl);
+        return true;
+    }
+    bool render_thread() { calls += 'r'; return rt; }
+    void own(const gpu_clock::Choice&, const char* l) { calls += 'o'; own_level = l ? l : "(null)"; }
+    int open() { calls += 'f'; return fd; }
+    bool context(int f, uint32_t& id) {
+        calls += 'c';
+        if (f != fd || !ctx_ok) return false;
+        id = 42;
+        return true;
+    }
+    bool state(int f, uint32_t id, unsigned p) {
+        calls += 's';
+        asked = p, state_fd = f, state_id = id;
+        return state_ok;
+    }
+    void close(int f) { calls += 'x'; closed = f; }
+    void held(const gpu_clock::Choice&, const char* l) { calls += 'h'; held_level = l ? l : "(null)"; }
+    void adapt(int f, uint32_t id, unsigned p) { calls += 'a'; adapt_fd = f, adapt_id = id, adapted = p; }
+};
+
 // (a tick every half second as adapt_start makes them, the game waiting for the GPU share of each)
 static bool tick(gpu_clock::Worker<FakeIo>& wk, double share) {
     wk.io.t += 500'000'000;
@@ -737,6 +777,54 @@ int main() {
         at_peak.lvl = "profile_peak";
         expect(no_worker(at_peak, PEAK) == NoWorker::peak && at_peak.asked.empty() && !at_peak.reads,
                "no thread at the peak already: nothing to do");
+    }
+
+    // (the start: what is asked of the device, in what order, for each answer it gives)
+    {
+        Facts deck;
+        deck.amd = deck.deck = deck.auto_adapt = true;
+        FakeStart io;
+        expect(start(io, deck) == STANDARD && io.calls == "nlrfcsha" && io.asked == STANDARD && io.state_fd == 7 &&
+                   io.state_id == 42 && io.adapted == STANDARD && io.adapt_fd == 7 && io.adapt_id == 42 && io.closed == -1 &&
+                   io.held_level == "auto",
+               "start, the Deck's Auto, its level auto: the node, the level and the render thread, then the standard asked on "
+               "the context made on the node's file, held, kept open, and the rule's thread last");
+        FakeStart rt;
+        rt.rt = true;
+        expect(start(rt, deck) == PEAK && rt.calls == "nlrfcsh" && rt.asked == PEAK && rt.adapted == NONE,
+               "start with the render thread: the peak held, no rule's thread");
+        FakeStart chosen;
+        chosen.lvl = "manual";
+        expect(start(chosen, deck) == NONE && chosen.calls == "nlro" && chosen.own_level == "manual",
+               "start, a level someone chose: the driver's own, said with the level, nothing opened");
+        FakeStart unread;
+        unread.lvl = nullptr;
+        expect(start(unread, deck) == NONE && unread.calls == "nlro" && unread.own_level == "(null)",
+               "start, the level unread: the driver's own, said as not read, nothing opened");
+        FakeStart no_node;
+        no_node.known = false;
+        expect(start(no_node, deck) == NONE && no_node.calls == "n", "start, no render node known: nothing read or opened");
+        Facts other = deck;
+        other.amd = false;
+        FakeStart not_looked;
+        expect(start(not_looked, other) == NONE && not_looked.calls.empty(), "start, not looked at: nothing asked of the device");
+        FakeStart not_node;
+        not_node.fd = -1;
+        expect(start(not_node, deck) == NONE && not_node.calls == "nlrf", "start, the file not the device's render node: no context");
+        FakeStart no_ctx;
+        no_ctx.ctx_ok = false;
+        expect(start(no_ctx, deck) == NONE && no_ctx.calls == "nlrfcx" && no_ctx.closed == 7,
+               "start, no context: the file closed, nothing asked");
+        FakeStart refused;
+        refused.state_ok = false;
+        expect(start(refused, deck) == NONE && refused.calls == "nlrfcsx" && refused.closed == 7 && refused.adapted == NONE,
+               "start, the state refused: the file closed with its context, no rule's thread");
+        Facts peak = deck;
+        peak.env = "peak";
+        FakeStart asked;
+        asked.lvl = "manual";
+        expect(start(asked, peak) == PEAK && asked.calls == "nlrfcsh" && asked.asked == PEAK && asked.held_level == "manual",
+               "start, RX_VK_GPU_CLOCK=peak: the peak whatever the level, held");
     }
 
     if (failures) return EXIT_FAILURE;

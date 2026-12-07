@@ -8,7 +8,7 @@ The engine installs the declared particle sites from `callbacks()`. The `PIECES`
 | Creation | `createIndex`, `createEntries` | Placement and entry tables after allocation and before release or completion |
 | Velocity | `velocity` | Particle random state, velocity attribute and optional stream bounds |
 
-The site names have the `vfx.` prefix. Both creation stretches run on plain x86-64 and x86-64-v3. Gravity and velocity install on v3. Velocity requires AVX2 and FMA. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece. Each thread keeps its own counts and adds them to the totals every 256 calls, so the closing line leaves out each worker's calls since its last 256.
+The site names have the `vfx.` prefix. The kernels are built with clang at the game's CPU level (`native-build`). Both creation stretches run on plain x86-64 and x86-64-v3. Gravity and velocity install where the kernels were built for v3 (velocity requires AVX2 and FMA); at the target's baseline, as a crate's own tests build them, they stay translated. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece. Each thread keeps its own counts and adds them to the totals every 256 calls, so the closing line leaves out each worker's calls since its last 256.
 
 ## Callback cost
 

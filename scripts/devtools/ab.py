@@ -28,7 +28,8 @@ What it does:
     or not) in anything but the compared thing (a compared switch's own menu row, as
     gpu/vk/switches.def names its options-file key, counts as the compared thing; --allow KEY names another);
   - a switch whose reader takes HOS_AB (host/hos_ab.c: a hos_ab_value("NAME", ...) call in host/ or gpu/) and whose
-    values are whole numbers is flipped within each run instead (scripts/perf.py ab's reader), unless --separate;
+    values are whole numbers is flipped within each run instead (scripts/perf.py ab's reader), unless --separate, two
+    runtimes (--a-runtime), a route, or a renderer switch set other than to 0 against unset (in_run);
   - --threads is temporarily unavailable until CPU samples can be matched safely to the measured frames;
   - writes plan.json, results.json and measurements.md (Verdict, Setup, the table, the Spread line, the log lines) to
     the development folder's runs/ab/<time>-<what>/, and prints where the job's time went (each run's phases are in
@@ -88,6 +89,12 @@ NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 # tests/test_hos_ab.py counts them), host_sys's ab_value(c"NAME", ...) in the game side's Rust)
 WIRED = re.compile(r'(?:\bhos_ab_value\(|->ab_value\(|\bab_value\(c)"([A-Z0-9_]+)"')
 INT = re.compile(r"-?\d+")
+AB_MAX = 1000000000   # (host/hos_ab.c ab_parse: a value of at most 23 characters, from -1e9 to 1e9)
+# (the renderer's readers, host->ab_value("NAME", ...): each passes the value it parsed from its own environment as the
+# normal one and takes HOS_AB's number as it is on the flipped side, so a number means what its environment's text means
+# only where the two agree. 0 does for every one (off); RX_VK_PIPE_FAST=3 is mode 1 from the environment and mode 2 from
+# HOS_AB)
+RENDERER = re.compile(r'->ab_value\("([A-Z0-9_]+)"')
 AB_LINE = re.compile(r"\bab: ")   # (host/hos_ab.c's lines)
 SLOW_MS = 50.0   # (a frame this long or longer is a hitch a player sees)
 SWITCHES_LINE = re.compile(r"vk: switches set(?: \(\d+\))?: (.*)$")
@@ -159,16 +166,40 @@ def wired_switches(root=common.ROOT):
     return names
 
 
-def in_run(a, b, wired):
-    """(True, name) when HOS_AB can measure the two sides within one run, else (False, why)"""
+def renderer_switches(root=common.ROOT):
+    """The switches the renderer reads through the host's table, host->ab_value("NAME", ...) (gpu/)"""
+    names = set()
+    for d, _, files in os.walk(os.path.join(root, "gpu")):
+        for f in files:
+            if f.endswith((".c", ".cpp", ".h")):
+                with open(os.path.join(d, f), encoding="utf-8", errors="replace") as fh:
+                    names.update(RENDERER.findall(fh.read()))
+    return names
+
+
+def whole(v):
+    """Whether HOS_AB takes v as its value (host/hos_ab.c ab_parse)"""
+    return bool(INT.fullmatch(v)) and len(v) < 24 and abs(int(v)) <= AB_MAX
+
+
+def in_run(a, b, wired, renderer=frozenset(), two_runtimes=False, route=False):
+    """(True, name) when HOS_AB can measure the two sides within one run, else (False, why). renderer: the wired switches
+    the renderer reads (renderer_switches); two_runtimes: each side its own runtime (--a-runtime); route: a route plays"""
+    if two_runtimes:
+        return False, "each side its own runtime (--a-runtime): separate runs"
+    if route:
+        return False, "a route plays: each side the whole replay, separate runs"
     names = differing(a, b)
     if len(names) != 1:
         return False, "%d switches differ (HOS_AB flips one)" % len(names)
     n = names[0]
     if n not in wired:
         return False, "%s is read once, not through hos_ab_value: separate runs" % n
-    if n not in b or not INT.fullmatch(b[n]) or (n in a and not INT.fullmatch(a[n])):
-        return False, "HOS_AB takes whole numbers: separate runs"
+    if n not in b or not whole(b[n]) or (n in a and not whole(a[n])):
+        return False, "HOS_AB takes whole numbers from -%d to %d: separate runs" % (AB_MAX, AB_MAX)
+    if n in renderer and (n in a or b[n] != "0"):
+        return False, ("%s is the renderer's: HOS_AB gives it the bare number, which means what its environment's text "
+                       "does only for 0 against unset: separate runs" % n)
     return True, n
 
 
@@ -824,6 +855,11 @@ def summarise(plan, runs):
         periods = [p for r in ok for p in r["periods"]]
         res["pooled"] = abtrace.summary("all runs", periods, sum(r["dropped"] for r in ok),
                                         [sum(r["left_out"][i] for r in ok) for i in (0, 1)], 2000, 1)
+        empty = [s for s in ("0", "1") if not res["pooled"]["sides"][s]["frames"]]
+        if empty:   # (HOS_AB refused its value, or never flipped: nothing of a side was measured)
+            res["problems"].append("in-run: no measured frames of side %s (did the game log refuse HOS_AB?)" % " and ".join(empty))
+            res["verdict"] = None
+            return res
         res["verdict"] = verdict_in_run(res["pooled"])
     else:
         res["verdict"] = verdict([r["stats"]["fps"] for r in ok if r["side"] == "A"],
@@ -874,7 +910,8 @@ def cmd_ab(a):
         common_env["HOS_HEADLESS"] = "1"
     how, why = "separate", ""
     if not change:
-        ok, why = in_run(a_env, b_env, wired_switches())
+        ok, why = in_run(a_env, b_env, wired_switches(), renderer_switches(), two_runtimes=bool(a.a_runtime),
+                         route=bool(scene.get("route")))
         how = "in-run" if ok and not a.separate else "separate"
         why = "" if ok and not a.separate else why if not ok else "--separate"
     if a.threads:

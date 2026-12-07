@@ -718,6 +718,12 @@ Only switches whose reader calls `hos_ab_value` at each use take part (the rende
 [`tests/test_hos_ab.py`](../../tests/test_hos_ab.py) lists them. Wire another only if it can change between two calls
 without breaking what the other value built.
 
+`dev.py ab` still runs the sides apart when one run can't stand for both: each side its own runtime (`--a-runtime`), a
+route (each side the whole replay), a value `HOS_AB` refuses (a whole number from -10⁹ to 10⁹), and a renderer switch set
+other than to 0 against unset: the renderer takes `HOS_AB`'s bare number, which means what its environment's text does
+only there (`RX_VK_PIPE_FAST=3` is mode 1 from the environment, mode 2 from `HOS_AB`). An in-run comparison with no
+frames of a side (`HOS_AB` refused) is refused, not reported.
+
 ### Measure the build time
 
 A change to the lifter, the compile flags, the shader preparation or `tools.lock` measures the players' build time

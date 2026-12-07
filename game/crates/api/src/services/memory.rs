@@ -208,7 +208,7 @@ impl Services {
         let queue = std::mem::take(&mut self.memory.get_mut().queue);
         let Some(mem) = self.hosts().memory else { return };
         for w in queue {
-            if !self.runs(&w.owner) {
+            if !self.writes_from(&w.owner) {
                 continue;
             }
             let p = mem.part(w.addr, w.data.len() as u64);

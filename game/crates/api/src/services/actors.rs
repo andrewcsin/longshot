@@ -605,14 +605,14 @@ impl Services {
         self.player_kill_step(main);
         let lights = std::mem::take(&mut self.actors.get_mut().lights);
         for (id, h) in lights {
-            if self.runs(&id) && self.holds_p(&id, Permission::ActorsWrite) {
+            if self.writes_from(&id) && self.holds_p(&id, Permission::ActorsWrite) {
                 game_core::actors::light(main, game_handle(h));
             }
         }
         game_core::actors::lights_frame(main);
         let queued = std::mem::take(&mut self.actors.get_mut().queued);
         let w: Vec<ActorWrite> =
-            queued.into_iter().filter(|q| self.runs(&q.owner) && self.holds(&q.owner, q.perm)).map(|q| q.w).collect();
+            queued.into_iter().filter(|q| self.writes_from(&q.owner) && self.holds(&q.owner, q.perm)).map(|q| q.w).collect();
         let s = self.actors.get_mut();
         if !w.is_empty() && !s.told_writes {
             s.told_writes = true;
@@ -660,7 +660,7 @@ impl Services {
         let (play, title) = (mode == GameMode::Play, mode == GameMode::Title);
         let mut kept = Vec::with_capacity(kills.len());
         for mut k in kills {
-            if !self.runs(&k.owner) {
+            if !self.writes_from(&k.owner) {
                 continue;
             }
             match player_kill_next(link, life, play, title, &mut k) {
@@ -787,7 +787,7 @@ impl Services {
         let keep: Vec<Hook> = hooks
             .into_iter()
             .filter(|h| {
-                self.runs(&h.owner)
+                self.writes_from(&h.owner)
                     && self.holds_p(&h.owner, Permission::ActorsWrite)
                     && scripts.callback_live(&h.owner, h.cb)
             })
@@ -841,7 +841,7 @@ impl Services {
                             "mod runtime: {owner}: {at}: its answer is true or false, or null or undefined for the game's own: nothing answered"
                         )),
                     }
-                    if !self.runs(&owner) {
+                    if !self.writes_from(&owner) {
                         break;
                     }
                 }

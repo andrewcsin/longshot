@@ -438,7 +438,7 @@ impl Services {
         let magic_hash = flag_hash(MAGIC_FLAG);
         for mut p in queue {
             let id = p.attempt.mod_id.clone();
-            if !self.runs(&id) {
+            if !self.writes_from(&id) {
                 p.attempt.status = WriteStatus::Refused(ErrorClass::WriteRefused);
                 self.writes.get_mut().record(&p.attempt, "its mod stopped before the write was made");
                 continue;

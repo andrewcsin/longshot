@@ -344,6 +344,13 @@ impl Services {
         self.running.borrow().contains_key(id)
     }
 
+    /// Whether a write queued by `id` is made: it runs, or it is a running mod's tests (`tests:<id>`, the game's test
+    /// runner, which holds its mod's grants): their writes to the game are made as the mod's own are.
+    #[must_use]
+    pub fn writes_from(&self, id: &ModId) -> bool {
+        self.runs(id) || id.as_str().strip_prefix("tests:").is_some_and(|of| self.runs_id(of))
+    }
+
     /// The ids of the mods that run now, in id order.
     #[must_use]
     pub fn running_ids(&self) -> Vec<ModId> {

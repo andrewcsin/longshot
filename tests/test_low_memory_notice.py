@@ -46,6 +46,7 @@ FIXTURE = r"""
 #include <stdint.h>
 #if defined(__linux__) && !defined(_WIN32)
 #include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -108,6 +109,39 @@ __attribute__((unused)) static int fake_ioctl(int fd, unsigned long request, voi
     if (fake_apu && strstr(target, "renderD128") && req->query == 0x16 && req->size >= 144)
         *(uint64_t *)((char *)(uintptr_t)req->pointer + 136) = 1;
     return 0;
+}
+/* The fake cards, made and removed with file calls, never a shell: the temporary folder's name is not trusted. */
+static const char *const fake_nodes[] = {"renderD128", "renderD129"};
+static int fake_path(char *out, size_t cap, const char *root, const char *node, const char *sub) {
+    const int n = sub ? snprintf(out, cap, "%s/%s/%s", root, node, sub) : snprintf(out, cap, "%s/%s", root, node);
+    return n > 0 && (size_t)n < cap;
+}
+static int put_file(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    if (!f) return 0;
+    const int ok = fputs(text, f) >= 0;
+    return fclose(f) == 0 && ok;
+}
+static int make_dir(const char *path) { return !mkdir(path, 0700) || errno == EEXIST; }
+static void remove_cards(void) {
+    char path[4096];
+    for (size_t i = 0; i < sizeof fake_nodes / sizeof *fake_nodes; ++i) {
+        if (fake_path(path, sizeof path, HOS_DRM_SYSFS, fake_nodes[i], "device/vendor")) unlink(path);
+        if (fake_path(path, sizeof path, HOS_DRM_SYSFS, fake_nodes[i], "device/mem_info_vram_total")) unlink(path);
+        if (fake_path(path, sizeof path, HOS_DRM_SYSFS, fake_nodes[i], "device")) rmdir(path);
+        if (fake_path(path, sizeof path, HOS_DRM_SYSFS, fake_nodes[i], NULL)) rmdir(path);
+        if (fake_path(path, sizeof path, HOS_DRM_DEV, fake_nodes[i], NULL)) unlink(path);
+    }
+}
+static int make_card(size_t which, const char *vendor, unsigned long long vram_bytes) {
+    char path[4096], text[64];
+    if (!fake_path(path, sizeof path, HOS_DRM_SYSFS, fake_nodes[which], NULL) || !make_dir(path)) return 0;
+    if (!fake_path(path, sizeof path, HOS_DRM_SYSFS, fake_nodes[which], "device") || !make_dir(path)) return 0;
+    snprintf(text, sizeof text, "%s\n", vendor);
+    if (!fake_path(path, sizeof path, HOS_DRM_SYSFS, fake_nodes[which], "device/vendor") || !put_file(path, text)) return 0;
+    snprintf(text, sizeof text, "%llu\n", vram_bytes);
+    if (!fake_path(path, sizeof path, HOS_DRM_SYSFS, fake_nodes[which], "device/mem_info_vram_total") || !put_file(path, text)) return 0;
+    return fake_path(path, sizeof path, HOS_DRM_DEV, fake_nodes[which], NULL) && put_file(path, "");
 }
 #endif
 #define MB_OK 0
@@ -196,17 +230,11 @@ int main(void) {
         {"APU and discrete", "0x1002", 512, 1, 0, 1, 1, "a discrete card beside an APU adds nothing"},
     };
     for (size_t i = 0; i < sizeof gpus / sizeof *gpus; ++i) {
-        char cmd[512];
-        snprintf(cmd, sizeof cmd, "rm -rf '%s' '%s' && mkdir -p '%s' '%s'", HOS_DRM_SYSFS, HOS_DRM_DEV, HOS_DRM_SYSFS, HOS_DRM_DEV);
-        CHECK(!system(cmd), "could not make the fake folders");
+        remove_cards();
+        CHECK(make_dir(HOS_DRM_SYSFS) && make_dir(HOS_DRM_DEV), "could not make the fake folders");
         if (gpus[i].vendor) {
-            for (int card = 0; card < 1 + gpus[i].second; ++card) {
-                const char *node = card ? "renderD129" : "renderD128";
-                const unsigned long long mb = card ? 16384 : gpus[i].vram_mb;
-                snprintf(cmd, sizeof cmd, "mkdir -p '%s/%s/device' && echo %s > '%s/%s/device/vendor' && echo %llu > '%s/%s/device/mem_info_vram_total' && touch '%s/%s'",
-                         HOS_DRM_SYSFS, node, card ? "0x1002" : gpus[i].vendor, HOS_DRM_SYSFS, node, mb << 20, HOS_DRM_SYSFS, node, HOS_DRM_DEV, node);
-                CHECK(!system(cmd), "could not make a fake card");
-            }
+            for (size_t card = 0; card < 1 + (size_t)gpus[i].second; ++card)
+                CHECK(make_card(card, card ? "0x1002" : gpus[i].vendor, (card ? 16384ull : gpus[i].vram_mb) << 20), "could not make a fake card");
         }
         ram_mb = 7639, swap_mb = 0;
         fake_apu = gpus[i].apu, fake_ioctl_fails = gpus[i].ioctl_fails, ioctls = 0;

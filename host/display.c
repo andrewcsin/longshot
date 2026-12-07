@@ -134,7 +134,7 @@ static int gm_move_counts(int shown, LONG x, LONG y, LONG ax, LONG ay, LONG slac
 }
 
 
-/* (longshot, MkwVkHost.ui_hits, version 99) where a click in the game's picture is the UI's: its windows open there and an
+/* (longshot, MkwVkHost.ui_hits, version 100) where a click in the game's picture is the UI's: its windows open there and an
    open dropdown's options, as last drawn, in the pixels of a picture ui_hits_w x ui_hits_h. Each press and the wheel are
    tested at their own point, once, as they come (a click before the next frame is still the window's by where it is),
    and the owner chosen then goes on through the capture and the mailboxes. Not while the camera has the mouse: its

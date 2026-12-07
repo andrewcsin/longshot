@@ -545,7 +545,7 @@ void utf8_put(std::string& out, uint32_t c) {
 
 }  // namespace
 
-/// (MkwVkHost.ui_hits, version 99) where a click in the game's picture is the UI's (MkwUiOutput.hits, in the pixels of the
+/// (MkwVkHost.ui_hits, version 100) where a click in the game's picture is the UI's (MkwUiOutput.hits, in the pixels of the
 /// picture `tw` x `th` the UI laid out for), handed to the host when they changed: it tests each click at its own point,
 /// so a click that comes before the next frame is still the UI's (or the game's) by where it is. `waiting`: a press the
 /// UI was given that this output does not answer yet (the host keeps a missing left click the UI's meanwhile)
@@ -553,7 +553,7 @@ static void tell_hits(const MkwUiOutput& out, uint32_t tw, uint32_t th, bool wai
     static std::vector<float> told;
     static uint32_t told_w, told_h;
     static bool told_once, told_waiting;
-    if (host->version < 99 || !host->ui_hits) return;
+    if (host->version < 100 || !host->ui_hits) return;
     const uint32_t n = out.hits ? out.nhits : 0;
     const bool same = told_once && tw == told_w && th == told_h && waiting == told_waiting && told.size() == (size_t)n * 4 &&
                       (n == 0 || memcmp(told.data(), out.hits, (size_t)n * 4 * sizeof(float)) == 0);

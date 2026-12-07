@@ -106,7 +106,7 @@ static int hos_env_set(const char *name) {
     return v && *v;
 }
 
-/* (longshot, MkwVkHost.ui_hits, version 99) where a click in the game's picture is the UI's: its windows open there and an
+/* (longshot, MkwVkHost.ui_hits, version 100) where a click in the game's picture is the UI's: its windows open there and an
    open dropdown's options, as last drawn, in the pixels of a picture ui_hits_w x ui_hits_h. Each press and the wheel are
    tested at their own point, once, as they come, as on Windows (host/display.c). Not while the camera has the mouse. The
    presenting thread tells; the window's thread reads */

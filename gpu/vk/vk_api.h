@@ -159,9 +159,9 @@ typedef struct MkwVkPointer {
     int32_t x, y, width, height;
     uint32_t held, pressed;
     int32_t wheel;
-    uint32_t released;   /* (version 99) the buttons let go since the last read, latched as `pressed` is: a press and its
+    uint32_t released;   /* (version 100) the buttons let go since the last read, latched as `pressed` is: a press and its
                             release between two reads are both seen */
-    int32_t wheel_x, wheel_y, wheel_width, wheel_height;   /* (version 99) where `wheel` turned (its first notch's point, in
+    int32_t wheel_x, wheel_y, wheel_width, wheel_height;   /* (version 100) where `wheel` turned (its first notch's point, in
                             that event's geometry), kept apart from x and y, which stay the pointer's (or its press's);
                             the pointer's own when no wheel */
 } MkwVkPointer;
@@ -460,7 +460,7 @@ typedef struct MkwVkHost {
        1 written since the marks were last taken (a collection, a capture's scan), 0 not, -1 not known (no watch in this
        build). Any thread */
     int (*page_written)(uint64_t page);
-    /* (version 99, longshot) where a click in the game's picture is the UI's, as last drawn (MkwUiOutput.hits): `n`
+    /* (version 100, longshot) where a click in the game's picture is the UI's, as last drawn (MkwUiOutput.hits): `n`
        rectangles of 4 floats (left, top, right, bottom) in the pixels of a picture `width` x `height`, copied. The host
        tests each press and the wheel at its own point against them, once, as they come: there they are the UI's alone,
        never the game menu's or the camera's while the mouse is free. `waiting` 1: the UI has not answered a press it was

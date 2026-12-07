@@ -48,7 +48,7 @@ pub mod flag {
     /// The host can pop a window out of the game's picture into a window of the system's own ([`super::Input::popouts`]):
     /// each window's title bar has a pop-out box.
     pub const POPOUTS: u32 = 256;
-    /// (version 14) [`super::InputC::wheel_at`] is where the wheel turned (else at the pointer).
+    /// (version 16) [`super::InputC::wheel_at`] is where the wheel turned (else at the pointer).
     pub const WHEEL_AT: u32 = 512;
 }
 
@@ -227,9 +227,9 @@ pub struct InputC {
     pub focus_in: u64,
     /// (version 14) The focused pop-out's navigation repeats, Windows virtual-key codes.
     pub repeat_keys: *const u16,
-    /// (version 15) [`flag::WHEEL_AT`]: where the wheel turned, pixels of the target.
+    /// (version 16) [`flag::WHEEL_AT`]: where the wheel turned, pixels of the target.
     pub wheel_at: [f32; 2],
-    /// (version 15) this present's number, rising ([`OutputC::seen`]).
+    /// (version 16) this present's number, rising ([`OutputC::seen`]).
     pub serial: u64,
 }
 
@@ -311,11 +311,11 @@ pub struct OutputC {
     pub popouts: *const PopoutAskC,
     /// How many.
     pub npopouts: u32,
-    /// (version 14) `hits`' rectangles.
+    /// (version 16) `hits`' rectangles.
     pub nhits: u32,
-    /// (version 14) where a click in the game's picture is the UI's ([`Output::hits`]): `nhits` rectangles, pixels.
+    /// (version 16) where a click in the game's picture is the UI's ([`Output::hits`]): `nhits` rectangles, pixels.
     pub hits: *const [f32; 4],
-    /// (version 14) the newest input this answers ([`InputC::serial`]).
+    /// (version 16) the newest input this answers ([`InputC::serial`]).
     pub seen: u64,
 }
 

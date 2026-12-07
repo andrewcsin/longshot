@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MKW_UI_VERSION 15u
+#define MKW_UI_VERSION 16u
 
 /* a quad's kind */
 #define MKW_UI_QUAD_SHAPE 0u    /* a rounded rect: its fill, and its border inside its edge (a width a side) */
@@ -49,7 +49,7 @@
 #define MKW_UI_IN_TAKEN 128u     /* taken holds the serial of the last frame whose texture changes the renderer took */
 #define MKW_UI_IN_POPOUTS 256u   /* the host can pop a window out into a system window of its own: each window's title bar
                                     has a pop-out box (MkwUiOutput.popouts, MkwUiInput.popouts) */
-#define MKW_UI_IN_WHEEL_AT 512u  /* (version 14) wheel_at is where the wheel turned (else at the pointer) */
+#define MKW_UI_IN_WHEEL_AT 512u  /* (version 16) wheel_at is where the wheel turned (else at the pointer) */
 /* a root group's kind */
 #define MKW_UI_ROOT_SCREEN 0u    /* over the picture: a HUD root, a window */
 #define MKW_UI_ROOT_WORLD 1u     /* a World root: placed at its point on the picture, scaled about it, faded; or in the scene */
@@ -214,9 +214,9 @@ typedef struct MkwUiInput {
                                  its pixels then */
     uint64_t focus_in;        /* the popped-out window with the system's focus (its key; 0 none): the keys are its */
     const uint16_t *repeat_keys; /* the focused pop-out's navigation repeats, Windows key codes */
-    float wheel_at[2];        /* (version 15) MKW_UI_IN_WHEEL_AT: where the wheel turned, the target's pixels: what it
+    float wheel_at[2];        /* (version 16) MKW_UI_IN_WHEEL_AT: where the wheel turned, the target's pixels: what it
                                  scrolls, wherever the pointer went since */
-    uint64_t serial;          /* (version 15) this present's number, rising: MkwUiOutput.seen says the last one ticked */
+    uint64_t serial;          /* (version 16) this present's number, rising: MkwUiOutput.seen says the last one ticked */
 } MkwUiInput;
 
 /* A window the host shows popped out (16 bytes) */
@@ -255,10 +255,10 @@ typedef struct MkwUiOutput {
     const MkwUiPopoutAsk *popouts;   /* (version 12) the windows popped out that are mounted: the host shows each in a
                                         system window of its own (opened, closed when no longer asked, sized as asked) */
     uint32_t npopouts, nhits;
-    const float *hits;        /* (version 14) where a click in the game's picture is the UI's, as drawn: nhits rectangles of
+    const float *hits;        /* (version 16) where a click in the game's picture is the UI's, as drawn: nhits rectangles of
                                  4 floats (left, top, right, bottom, pixels): the windows open there and an open dropdown's
                                  options (MkwVkHost.ui_hits) */
-    uint64_t seen;            /* (version 14) the serial of the newest input this output answers (MkwUiInput.serial) */
+    uint64_t seen;            /* (version 16) the serial of the newest input this output answers (MkwUiInput.serial) */
 } MkwUiOutput;
 
 /* the Rust twins' layout (game/crates/ui/src/draw.rs and input.rs test the same numbers) */

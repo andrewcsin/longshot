@@ -478,7 +478,7 @@ int main() {
     // (the window with the input's focus: its frame and the whole picture, Core::hits_now's)
     const float focus_rects[8] = {20, 30, 220, 130, -3.4e38f, -3.4e38f, 3.4e38f, 3.4e38f};
     MkwUiOutput focused{};focused.hits = focus_rects;focused.nhits = 2;
-    vkui::table.version = 99;vkui::table.ui_hits = win::hos_display_ui_hits;
+    vkui::table.version = 100;vkui::table.ui_hits = win::hos_display_ui_hits;
     TELL_HITS(told, 1280, 720, false);
     hos_pointer_reset(&win::pointer);hos_pointer_reset(&win::game_pointer);
     win::origin_x=win::origin_y=0;win::width=1280;win::height=720;win::covered=false;win::focus=true;win::shown=true;

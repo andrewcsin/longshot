@@ -284,7 +284,7 @@ output's `seen` names the newest one it answers).
 - The pointer is given whenever it is over the window; `MKW_UI_OUT_POINTER_OVER` says it is over a UI window now. Where
   a click is the UI's is the output's `hits` (the windows open in the picture, as drawn, and an open dropdown's list,
   which may hang past its window; not the hosted page, nor a window popped out): the renderer hands them to the host
-  when they change (`MkwVkHost.ui_hits`, version 99, `tell_hits`), and the host tests each press and the wheel at
+  when they change (`MkwVkHost.ui_hits`, version 100, `tell_hits`), and the host tests each press and the wheel at
   their own point, once, as they come, so a click before the next frame is still the window's by where it is. There
   they go to the UI's pointer alone, never the game menu's (`game_pointer`) nor the camera's capture, while the mouse
   is free (`host/display.c` `ui_owns`, `host/posix/display_sdl.c` the same); a press's release goes where the press

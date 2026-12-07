@@ -31,9 +31,10 @@ struct WorkMarks {
 extern const uint32_t work_marks_tls_slot;
 WorkMarks& work_marks_slow();
 inline WorkMarks& work_marks() {
-    DirectCtx* c = t_ctx;
-    void* p = c ? c->slots[work_marks_tls_slot] : nullptr;
-    return p ? *static_cast<WorkMarks*>(p) : work_marks_slow();
+    if (DirectCtx* c = t_ctx) [[likely]] {
+        if (void* p = c->slots[work_marks_tls_slot]) [[likely]] return *static_cast<WorkMarks*>(p);
+    }
+    return work_marks_slow();
 }
 inline void note_work() { work_marks().epoch++; }
 inline void note_other_work(WorkMarks& w) { w.epoch++, w.other_since_barrier = true; }

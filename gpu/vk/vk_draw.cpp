@@ -5658,12 +5658,14 @@ void build_descriptors(const NvnState& s, const Program& p) {
     DrawCtx& dx = dcx();
     out.build_id = ++dx.build_seq;
     out.ubo_delta_safe = program_ubo_delta_safe(p);
-    desc_fp().clear(), dx.desc_fp_dummy = false;   // (Descriptor reuse: the samplers' generation is read before the first handle,
-    if (draw_overhead_lean_mode != 0 && desc_fp().capacity() < 32) desc_fp().reserve(32);
+    std::vector<uint64_t>& dfp = desc_fp();
+    dfp.clear(), dx.desc_fp_dummy = false;   // (Descriptor reuse: the samplers' generation is read before the first handle,
+    if (draw_overhead_lean_mode != 0 && dfp.capacity() < 32) dfp.reserve(32);
     dx.desc_fp_on = desc_slotgen_on();             // (the row read once for the whole build: it changes in play)
     dx.desc_samp_seen = sampler_registrations_generation();   // (so one registered during the build still forces the next rebuild)
     dx.desc_destroy_seen = texture_destroy_generation();      // (an eviction retires views behind the slots' backs: it bumps only this)
-    draw_sampled().clear();
+    std::vector<const Texture*>& dsamp = draw_sampled();
+    dsamp.clear();
     dump_written().clear();
     dump_inputs().clear();
     // (longshot) how many of each the program has: its own, the same at every build. Counted once and kept with the program
@@ -6127,8 +6129,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
             tm_sgen = sampler_registrations_generation();
             tex_desc_memo::sync_generations(*tm_st, tm_reg, tm_sgen, texture_slot_version, desc_span_fast_on());
             tm_epoch = texture_epoch();
-            tm_fp = dx.desc_fp_on ? &desc_fp() : nullptr;
-            tm_sampled = &draw_sampled();
+            tm_fp = dx.desc_fp_on ? &dfp : nullptr;
+            tm_sampled = &dsamp;
         }
         auto tm_touch_cb = [&](tex_desc_memo::State& st_ref, tex_desc_memo::Entry& e_ref, uint32_t ep, bool def) {
             tex_desc_touch_slow(st_ref, e_ref, ep, def, &tm_dgen);
@@ -6300,7 +6302,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                (void*)view, view ? "" : " (dummy)");
                 const VkImageView raw_view = view;
                 const bool depth_img = view && is_depth_texture(tex);
-                if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
+                if (view && tex && tex->gpu_written) dsamp.push_back(tex);
                 if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
                 if (!view) view = dummy_view, st_dummy_textures += handle != 0;
                 // (an image of one level: no anisotropy of the row's, sampler_make)
@@ -6368,7 +6370,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 VkImageView view = handle ? texture_view_of(handle, vt, ViewUse::Storage, image_format(d.format), &tex, &level)
                                           : VK_NULL_HANDLE;
                 if (view && tex && d.is_written) texture_written(tex, "a storage image of a draw");
-                if (view && tex) draw_sampled().push_back(tex);
+                if (view && tex) dsamp.push_back(tex);
                 if (log_img_wanted(p.key)) {
                     static std::atomic<int> told{0};
                     if (told++ < 16)
@@ -8081,11 +8083,12 @@ int64_t st_clears, st_masked_clears;
 /// before it still sampled them: a band of the picture, below or above a line that moved, for a frame (the fog's flat
 /// colour over a Grand Prix intro, the shadows' dark band in its race).
 void clear_after_draws(VkCommandBuffer cmd) {
-    if (!pass().open || pass().draws == 0) return;
+    Pass& ps = pass();
+    if (!ps.open || ps.draws == 0) return;
     static int logged;
     if (logged++ < 6)
         logf("vk: a clear after %d draws of its pass (%ux%u, %d colour targets%s, last program %016llx): a pass of its own",
-             pass().draws, pass().width, pass().height, pass().n, pass().depth ? " + depth" : "", (unsigned long long)pass().prog);
+             ps.draws, ps.width, ps.height, ps.n, ps.depth ? " + depth" : "", (unsigned long long)ps.prog);
     end_pass(cmd);
 }
 
@@ -8144,15 +8147,17 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
         if (at.color[i] && target_write_mask(p, s, i)) writes |= (uint16_t)(1u << i);
     if (depth_writes_enabled(s, at)) writes |= 1u << 8;
     samples = 0;
-    if (!cmd_fast_on() || !gfx_sampled().empty() || !gfx_depth_sampled().empty()) {
-        for (const Texture* t : gfx_sampled()) {
+    const auto& gs = gfx_sampled();
+    const auto& gds = gfx_depth_sampled();
+    if (!cmd_fast_on() || !gs.empty() || !gds.empty()) {
+        for (const Texture* t : gs) {
             if (!t) continue;
             for (int i = 0; i < at.n; ++i)
                 if (at.color[i] == t) samples |= (uint16_t)(1u << i);
             if (at.depth == t) samples |= 1u << 8;
         }
         if (at.depth && !(samples & (1u << 8)))
-            for (const Texture* t : gfx_depth_sampled())
+            for (const Texture* t : gds)
                 if (at.depth == t) { samples |= 1u << 8; break; }
         const uint16_t feedback = samples & writes;
         static std::atomic<int> self_logged{0};
@@ -8198,7 +8203,8 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     const uint32_t lw = at.width, lh = at.height;
     const VkRect2D rect = clear_rect(s, lw, lh);
     if (!rect.extent.width || !rect.extent.height) return;
-    st_clears++, pass().clears++;
+    Pass& ps = pass();
+    st_clears++, ps.clears++;
     if (mask == 0xF) {
         VkClearAttachment ca{};
         ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -8206,10 +8212,10 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
         std::memcpy(&ca.clearValue.color, rgba, 16);
         const VkClearRect cr{rect, 0, 1};
         vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
-        pass().written |= (uint16_t)(1u << index);
+        ps.written |= (uint16_t)(1u << index);
         return;
     }
-    pass().written |= (uint16_t)(1u << index);
+    ps.written |= (uint16_t)(1u << index);
     pcache_init();
     const int kind = format_kind(at.color_format[index]);
     const VkPipeline pl = clear_pipeline(at, index, mask, kind);
@@ -11672,30 +11678,31 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 if (d.is_written) return true;
         return false;
     }();
+    DescWriter& dwr = dw();
+    std::vector<Texture*>& gds = gfx_depth_sampled();
     const bool depth_w = depth_writes_enabled(s, at);
     const bool prev_depth_fb = cb.desc.valid && cb.desc.depth_feedback;
     const bool may_depth_fb = depth_w && at.depth &&
-                              std::find(gfx_depth_sampled().begin(), gfx_depth_sampled().end(), at.depth) !=
-                                  gfx_depth_sampled().end();
+                              std::find(gds.begin(), gds.end(), at.depth) != gds.end();
     const bool same_desc = !no_reuse && !early_rebind && !prev_depth_fb && !may_depth_fb &&
                            cb.desc.valid && cb.desc.prog == &p &&
                            (cb.desc.bind == s.bind_gen || (desc_delta_on() && desc_stages_match(cb.desc, s, p, false))) &&
                            cb.desc.ub == ub_gen && cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
-                           (!p.fallback || dw().prog == &p);
+                           (!p.fallback || dwr.prog == &p);
     const bool ubo_delta = !same_desc && desc_delta_on() && !no_reuse && !early_rebind &&
                            !prev_depth_fb && !may_depth_fb && cb.desc.valid && cb.desc.prog == &p &&
                            cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
-                           dw().prog == &p && dw().build_id == cb.desc.build_id &&
-                           dw().ubo_delta_safe && !dw().ubo_entries.empty() &&
+                           dwr.prog == &p && dwr.build_id == cb.desc.build_id &&
+                           dwr.ubo_delta_safe && !dwr.ubo_entries.empty() &&
                            desc_stages_match(cb.desc, s, p, true) && !dump_on() && !watched(p.key);
-    if (p.fallback && !same_desc && dw().prog != &p && cb.desc.valid && cb.desc.prog == &p) {
+    if (p.fallback && !same_desc && dwr.prog != &p && cb.desc.valid && cb.desc.prog == &p) {
         static std::atomic<int> told{0};
         if (told++ < 3) logf("vk: fallback: %016llx's descriptors built again after a dispatch", (unsigned long long)p.key);
     }
     if (same_desc && slotgen && cb.desc.reg != reg_gen) st_desc_slotgen_saves++;   // (the global check would have rebuilt)
-    std::vector<uint32_t>& dirty_ubo_writes = dw().dirty_ubo_writes;
+    std::vector<uint32_t>& dirty_ubo_writes = dwr.dirty_ubo_writes;
     if (ubo_delta) {
         PROF_HOT(PROF_DESC);
         dirty_ubo_writes.clear();
@@ -11710,7 +11717,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         dx.ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
         build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
         dx.ub_prog_key = 0;
-        FINE_N(FC_WRITES, (int64_t)dw().writes.size());
+        FINE_N(FC_WRITES, (int64_t)dwr.writes.size());
         static std::string last_logged;
         if (dump_on()) {
             char head[256];
@@ -11732,10 +11739,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (!same_desc) {
         cb.desc.valid = false;
         if (!ubo_delta) {
-            gfx_depth_sampled().clear();
-            for (const auto& ds : dw().depth_samples) gfx_depth_sampled().push_back(ds.tex);
+            gds.clear();
+            for (const auto& ds : dwr.depth_samples) gds.push_back(ds.tex);
         }
     }
+    const std::vector<const Texture*>& gs = gfx_sampled();
     // (longshot) NVIDIA DLAA before the game's bloom and tone map: the frame's draws into the scene and those that read it, and
     // at the bloom's first draw DLAA on the scene, before this draw reads it (vk_temporal.cpp, pre_bloom.h). Its passes and
     // its actor motion's draws bound a pipeline, a viewport, vertex streams and descriptors of their own: this draw sets
@@ -11743,7 +11751,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // map, where DLAA ran before it) would take the actor motion's upright viewport for the game's upside-down one
     // (dynamic_state) and draw the 3D upside down
     // (RX_VK_DRAW_OVERHEAD_LEAN=1: asked only while a temporal engine or frame generation can run, skin_check_needed)
-    const bool pre_recorded = (lean_mode != 1 || skin_on) && temporal_pre_bloom(cmd, p.key, gfx_sampled(), at.color, at.n);
+    const bool pre_recorded = (lean_mode != 1 || skin_on) && temporal_pre_bloom(cmd, p.key, gs, at.color, at.n);
     if (lean_mode == 2 && !skin_on) [[unlikely]] {
         const bool after = draw_overhead_lean::skin_check_needed(
             kEnvTemporalOrFg, upscaler_row, opts.framegen, upscaler_rows::OFF, upscaler_rows::MAKO);
@@ -11774,12 +11782,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         at.depth_layout = depth_attachment_layout((samples & (1u << 8)) != 0, (writes & (1u << 8)) != 0, open_ro);
         depth_fb = at.depth_layout == VK_IMAGE_LAYOUT_GENERAL;
         if (depth_fb) {
-            for (const auto& ds : dw().depth_samples)
-                if (ds.tex == at.depth) dw().imgs[ds.img_index].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            for (const auto& ds : dwr.depth_samples)
+                if (ds.tex == at.depth) dwr.imgs[ds.img_index].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         }
     }
     if (depth_fb || prev_depth_fb) descriptors_disturbed();
-    for (Texture* t : gfx_depth_sampled()) {
+    for (Texture* t : gds) {
         if (!is_depth_texture(t)) continue;
         const VkImageLayout want = (depth_fb && t == at.depth) ? VK_IMAGE_LAYOUT_GENERAL
                                                                : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
@@ -11884,7 +11892,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     ps.prog = p.key;
     if (!ps.first_prog) ps.first_prog = p.key;
     if (pass_trace_on() && ps.sampled.size() < 6) {
-        for (const Texture* t : gfx_sampled()) {
+        for (const Texture* t : gs) {
             if (!t || std::find(ps.sampled.begin(), ps.sampled.end(), t) != ps.sampled.end()) continue;
             ps.sampled.push_back(t);
             if (ps.sampled.size() == 6) break;

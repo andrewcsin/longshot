@@ -52,6 +52,9 @@ HANDLE hos_fs_open_read(const char *path);
 int hos_mem_mapped(uint64_t addr, uint64_t n);
 uint64_t hos_guest_load(Ctx *c, uint64_t a, unsigned size);            /* 1, 2, 4 or 8 bytes, as recomp_load* */
 void hos_guest_store(Ctx *c, uint64_t a, unsigned size, uint64_t v);   /* as recomp_store*: its pages marked */
+/* the frame pacing's (host/nn_vi.c), defined in host/rx_backend.c: */
+int rx_menu_open(void);   /* the Insert menu is open: 1, else 0 */
+int rx_display_refresh_mhz(void);   /* the window's display's refresh in mHz (version 98), 0 not known */
 
 /* ---- the mods' controller's state (host/pad_mods.c, host/pad_sdl.c). Buttons are the HID's bits (A 0, B 1, X 2, Y 3,
    LS 4, RS 5, L 6, R 7, ZL 8, ZR 9, Plus 10, Minus 11, Left 12, Up 13, Right 14, Down 15); sticks -32767 to 32767 an
@@ -170,7 +173,7 @@ void hos_mouse_cam_aim_ran(void);
 void hos_mouse_cam_turn_ran(void);
 /* host/mouse_native.c: the menu's Mouse aim sensitivity as a factor of the camera's (1 the same). */
 double hos_mouse_cam_aim_scale(void);
-/* host/mouse_native.c: 1 with HOS_MOUSE_DEBUG on. */
+/* host/mouse_native.c: 1 with `HOS_MOUSE_DEBUG` on. */
 int hos_mouse_cam_debug(void);
 /* host/nn_hid.c: the menu's Mouse sensitivity (1 the default). */
 double hos_mouse_sensitivity(void);
@@ -201,6 +204,13 @@ int hos_wait_bound(void);
 void hos_wait_on(volatile uint32_t *word, uint32_t expected, uint32_t ms);
 /* Wakes every waiter on the host-memory word `word`. */
 void hos_wake_all(volatile uint32_t *word);
+/* Locks the guest nn::os mutex at `guest` as the game's LockMutex does (recursive for the calling thread), on a guest
+   thread, for a mutex the game initialised; `lr` the guest return address, for HOS_MUTEX_WATCH. 1 when its first attempt
+   found the mutex owned by another thread (the lock waited), 0 when not. */
+int hos_guest_mutex_lock(uint64_t guest, uint64_t lr);
+/* Unlocks the guest nn::os mutex at `guest` that the calling guest thread holds, as the game's UnlockMutex does; `lr` as
+   for the lock. */
+void hos_guest_mutex_unlock(uint64_t guest, uint64_t lr);
 /* The calling guest thread gives its virtual core up for a block: 1 when it held one (then [`hos_vcore_back`]). */
 int hos_vcore_away(void);
 /* The calling guest thread takes a virtual core back after a block. */
@@ -258,6 +268,9 @@ int hos_zs_write(const char *path, const uint8_t *data, size_t n);
 int hos_fs_save_root(char *out, size_t cap);
 /* host/nn_fs.c: lets go of what `hos_fs_save_root` held. */
 void hos_fs_save_end(void);
+/* host/nn_fs.c: the game's saves by number, one for each progress.sav opened for writing: the latest opened, the latest
+   committed with its caption (0 none), and when that was (hos_now_ns). */
+void hos_fs_save_progress(uint32_t *begun, uint32_t *done, int64_t *done_ns);
 /* host/hos_mem.c: the class of guest memory `[addr, addr + size)` is wholly in (1 the image, 2 the system region,
    3 the heap, 4 an address region), 0 when it is not wholly mapped. */
 int hos_mem_region(uint64_t addr, uint64_t size);
@@ -336,8 +349,6 @@ int rx_frame_stats(LsFrameStats *out, int detail);
 /* The frames presented after `since_ns` (the host's clock), oldest first, the last 4 s at most (version 87): their count, `out`
    filled up to `cap` of them (the newest). */
 int rx_frame_samples(LsStatsColumn *out, int cap, int64_t since_ns);
-int rx_menu_open(void);   /* the Insert menu is open */
-int rx_display_refresh_mhz(void);   /* the window's display's refresh in mHz, 0 not known */
 /* A mod's screen effects (version 74): their count, `out` filled up to `cap` of them. */
 int rx_renderer_effects(const char *mod_id, LsEffectStatus *out, int cap);
 
@@ -529,6 +540,11 @@ int hos_prompts_romfs(const char *key, const char *mod_file, char *out, size_t c
    when that fits, 0 when no prompts' font is served. */
 uint32_t hos_prompts_font_entry(uint32_t entry);
 
+/* The item carousel ran a frame (host/nn_hid.c): the mouse's motion is no right stick meanwhile, but steps it. */
+void hos_mouse_item_choice_shown(void);
+/* The wheel's notches over the item carousel (host/nn_hid.c presses the row with them), positive away from the player. */
+void hos_mouse_item_wheel(int notches);
+
 /* ---- the mouse in the game's own menus (host/display.c): Windows only, as the game's menus' mouse is (game-core's
    menus.rs has it under `_WIN32`; host/posix's display has none of it). */
 #ifdef _WIN32
@@ -536,8 +552,6 @@ uint32_t hos_prompts_font_entry(uint32_t entry);
 void hos_mouse_game_menu(void);
 /* Frames go on with none of the game's menus open. */
 void hos_mouse_game_menu_gone(void);
-/* The item carousel ran a frame (host/nn_hid.c): the mouse's motion steers nothing meanwhile. */
-void hos_mouse_item_choice_shown(void);
 /* The wheel's notches since the last call, for a screen that takes only the wheel. */
 int hos_mouse_wheel_take(void);
 /* The free mouse over the game's menus: 1 shown, 2 hidden (the wheel only), 0 not the game's (and nothing). */

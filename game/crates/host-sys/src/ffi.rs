@@ -133,6 +133,13 @@ unsafe extern "C" {
     pub fn hos_wait_on(word: *mut u32, expected: u32, ms: u32);
     /// Wakes every waiter on the host-memory word `word`.
     pub fn hos_wake_all(word: *mut u32);
+    /// Locks the guest nn::os mutex at `guest` as the game's LockMutex does (recursive for the calling thread), on a guest
+    /// thread, for a mutex the game initialised; `lr` the guest return address, for HOS_MUTEX_WATCH. 1 when its first attempt
+    /// found the mutex owned by another thread (the lock waited), 0 when not.
+    pub fn hos_guest_mutex_lock(guest: u64, lr: u64) -> c_int;
+    /// Unlocks the guest nn::os mutex at `guest` that the calling guest thread holds, as the game's UnlockMutex does; `lr` as
+    /// for the lock.
+    pub fn hos_guest_mutex_unlock(guest: u64, lr: u64);
     /// The calling guest thread gives its virtual core up for a block: 1 when it held one (then [`hos_vcore_back`]).
     pub fn hos_vcore_away() -> c_int;
     /// The calling guest thread takes a virtual core back after a block.
@@ -190,6 +197,9 @@ unsafe extern "C" {
     pub fn hos_fs_save_root(out: *mut c_char, cap: usize) -> c_int;
     /// host/nn_fs.c: lets go of what `hos_fs_save_root` held.
     pub fn hos_fs_save_end();
+    /// host/nn_fs.c: the game's saves by number, one for each progress.sav opened for writing: the latest opened, the latest
+    /// committed with its caption (0 none), and when that was (hos_now_ns).
+    pub fn hos_fs_save_progress(begun: *mut u32, done: *mut u32, done_ns: *mut i64);
     /// host/hos_mem.c: the class of guest memory `[addr, addr + size)` is wholly in (1 the image, 2 the system region,
     /// 3 the heap, 4 an address region), 0 when it is not wholly mapped.
     pub fn hos_mem_region(addr: u64, size: u64) -> c_int;
@@ -453,6 +463,10 @@ unsafe extern "C" {
     /// The entry the button prompts' font needs in a size table whose entry for the game's font is `entry`: `entry`
     /// when that fits, 0 when no prompts' font is served.
     pub fn hos_prompts_font_entry(entry: u32) -> u32;
+    /// The item carousel ran a frame (host/nn_hid.c): the mouse's motion is no right stick meanwhile, but steps it.
+    pub fn hos_mouse_item_choice_shown();
+    /// The wheel's notches over the item carousel (host/nn_hid.c presses the row with them), positive away from the player.
+    pub fn hos_mouse_item_wheel(notches: c_int);
 
     // ---- the mouse in the game's own menus (host/display.c): Windows only, as the game's menus' mouse is (game-core's menus.rs has it under `_WIN32`; host/posix's display has none of it). ----
 }
@@ -463,8 +477,6 @@ unsafe extern "C" {
     pub fn hos_mouse_game_menu();
     /// Frames go on with none of the game's menus open.
     pub fn hos_mouse_game_menu_gone();
-    /// The item carousel ran a frame (host/nn_hid.c): the mouse's motion steers nothing meanwhile.
-    pub fn hos_mouse_item_choice_shown();
     /// The wheel's notches since the last call, for a screen that takes only the wheel.
     pub fn hos_mouse_wheel_take() -> c_int;
     /// The free mouse over the game's menus: 1 shown, 2 hidden (the wheel only), 0 not the game's (and nothing).

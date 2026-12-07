@@ -1134,6 +1134,14 @@ struct OwnSlot {
     OwnSlot(const OwnSlot&) = delete;
     OwnSlot& operator=(const OwnSlot&) = delete;
 };
+/// (THREAD) An engine thread recording into its own thread-local command pool, command buffer and descriptor pool
+/// (engine_api.cpp): the replay's async recorder never touches those handles, so these calls go straight to the driver
+/// without waiting for the recorder (foreign_wait).
+inline constinit thread_local bool t_direct_own = false;
+constexpr bool direct_own_call(Bound k) {
+    return k == B_DIRECT || k == B_vkResetCommandPool || k == B_vkBeginCommandBuffer ||
+           k == B_vkEndCommandBuffer || k == B_vkResetDescriptorPool || k == B_vkDestroyDescriptorPool;
+}
 
 /// (THREAD, parts) the longest a boundary's wait for the parts is (a fence or timeline wait, a fence's reset): a part's submit
 /// can wait behind a present holding the queue's lock; past this the call is made, as it was without the recorder
@@ -1153,6 +1161,7 @@ inline void boundary_parts(Bound k) {
     }
     if (parts_unordered(k)) return;
     if (t_own_slot && own_slot_call(k)) return;   // (a slot's own resets: its part waited for, OwnSlot)
+    if (t_direct_own && direct_own_call(k)) return;
     if (t_settled && (k == B_vkQueuePresentKHR || k == B_vkAcquireNextImageKHR)) return;   // (the presenter: its copy's fence waited)
     if (Recorder* g = t_prod) g->wait_idle(k);
     else g_rec.foreign_wait(k);
@@ -1172,6 +1181,7 @@ inline void boundary(Bound k) {
         else if (g_parts.load(std::memory_order_relaxed)) boundary_parts(k);
         else if (unordered(k)) return;
         else if (t_own_slot && own_slot_call(k)) return;   // (RX_VK_RECORDER_OWN: a slot's own resets, OwnSlot)
+        else if (t_direct_own && direct_own_call(k)) return;
         else if (Recorder* g = t_prod) g->wait_idle(k);
     }
 }
@@ -1392,7 +1402,7 @@ struct Enc {
     void begin_thread() {
         g = t_prod;
         if (!g) [[unlikely]] {   // (a thread without the replay's lock: what was published first, then the call itself)
-            settle(B_FOREIGN);
+            if (!t_direct_own) settle(B_FOREIGN);
             md = PASS, failed = true;
             return;
         }

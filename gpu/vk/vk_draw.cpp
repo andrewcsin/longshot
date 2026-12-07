@@ -47,6 +47,7 @@
 #include "vk_progress.h"   // (PrepareWork: prepare_run's count of the programs, each at its cost)
 #include "pipeline_cache_file.h"
 #include "vk_draw.h"
+#include "engine_list.h"
 #include "vk_direct_ctx.h"   // (TLS_OBJECT: this file's per-thread objects, in the context the thread works in)
 #include "census.h"         // (RX_VK_CENSUS: each draw's and dispatch's tuple counted, census_note)
 #ifdef TRACY_ENABLE
@@ -778,6 +779,7 @@ const uint64_t kStream = getenv("RX_VK_STREAM_KB") ? (uint64_t)std::max(64, atoi
 std::atomic<uint64_t> stream_peak{0}, stream_extra{0}, stream_grown{0};
 std::atomic<uint64_t> pools_extra{0};   // (descriptor pools made because a recording's own ran out: make_pool)
 std::atomic<uint64_t> pools_grown{0};   // (slots whose pool was made whole after one ran out: pool_shift_first)
+std::atomic<uint64_t> ub_snap_epochs{0};   // (every recording a number of its own: ub_snap_slot gives out only its copies)
 std::deque<RecordingRes> res;   // (a deque: a recording thread keeps its own in place while another is added)
 
 struct Targets {
@@ -830,6 +832,7 @@ struct DrawCtx {
     uint64_t rec_value = 0;
     RecordingRes* cur = nullptr;   // (its descriptor pool and upload stream: its slot of res, or own_res)
     RecordingRes own_res;   // (a Direct context's own descriptor pools and upload streams)
+    uint64_t last_eng_list_id = 0;
     ComputeDescribed compute_described;
     PipeFast pipe_fast[2];
     int pipe_fast_mode = 1;
@@ -8480,6 +8483,27 @@ static void sim_turf_prepare_readback(RecordingRes& r) {
     }
 }
 
+namespace {
+void ensure_draw_dummies() {
+    static std::mutex dummies_mu;
+    static std::atomic<bool> dummies_done{false};
+    if (dummies_done.load(std::memory_order_acquire)) return;
+    std::lock_guard lk(dummies_mu);
+    if (dummies_done.load(std::memory_order_relaxed)) return;
+    if (!zero_buffer) {
+        void* mapped = nullptr;
+        create_buffer(65536, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, zero_buffer, zero_alloc, &mapped);
+        if (mapped) std::memset(mapped, 0, 65536);
+        make_dummies();
+    }
+    make_depth_dummies();
+    if (zero_buffer && (dev.null_descriptor || dcx().rec_cmd)) {
+        dummies_done.store(true, std::memory_order_release);
+    }
+}
+} // namespace
+
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     DrawCtx& dx = dcx();
     draw_stats_flush(dx.stats);   // (what was counted between recordings)
@@ -8554,7 +8578,6 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
              descs_peak[4].load(), descs_peak[5].load());
     r.used = 0, r.before = 0;
     r.c1_at.reset();   // (its array kept: emptied at every recording's start, it fills again to about the same size)
-    static std::atomic<uint64_t> ub_snap_epochs{0};   // (every recording a number of its own: ub_snap_slot gives out only its copies)
     r.ub_snap_epoch = ++ub_snap_epochs;   // (the uniform copies of the slot's last recording are no longer given out)
     dx.cur = &r;
     pass() = Pass{};
@@ -8568,14 +8591,134 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     }
     for (auto& row : bank_cache())
         for (BankCache& c : row) c = BankCache{}, c.at = UINT64_MAX;
-    if (!zero_buffer) {
-        void* mapped = nullptr;
-        create_buffer(65536, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true, zero_buffer, zero_alloc, &mapped);
-        if (mapped) std::memset(mapped, 0, 65536);
-        make_dummies();
-    }
+    ensure_draw_dummies();
     make_depth_dummies();
+}
+
+struct EngDrawRes {
+    RecordingRes res;
+};
+
+namespace {
+struct DirectOwnGuard {
+    bool prev = rec::t_direct_own;
+    DirectOwnGuard() { rec::t_direct_own = true; }
+    ~DirectOwnGuard() { rec::t_direct_own = prev; }
+    DirectOwnGuard(const DirectOwnGuard&) = delete;
+    DirectOwnGuard& operator=(const DirectOwnGuard&) = delete;
+};
+} // namespace
+
+EngDrawRes* eng_draw_res_new() { return new EngDrawRes(); }
+
+void eng_draw_res_reset(EngDrawRes* er) {
+    if (!er) return;
+    DirectOwnGuard direct_own;
+    RecordingRes& r = er->res;
+    if (r.pool) {
+        vkResetDescriptorPool(dev.device, r.pool, 0);
+        for (VkDescriptorPool p : r.extra) vkDestroyDescriptorPool(dev.device, p, nullptr);
+        if (!r.extra.empty() && r.pool_shift > 0) {
+            if (const VkDescriptorPool whole = make_pool(0)) {
+                vkDestroyDescriptorPool(dev.device, r.pool, nullptr);
+                r.pool = whole, r.pool_shift = 0;
+                pools_grown.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        r.extra.clear();
+    }
+    if (r.streams.size() > 1) {
+        if (r.si > 0) r.idle = 0;
+        else if (++r.idle >= 120) {
+            for (size_t i = 1; i < r.streams.size(); i++) {
+                stream_extra -= r.streams[i].size;
+                destroy_buffer(r.streams[i].buffer, r.streams[i].alloc);
+            }
+            r.streams.resize(1);
+        }
+    }
+    if (!r.streams.empty()) {
+        const RecordingRes::Stream& s = r.streams[0];
+        r.si = 0, r.stream = s.buffer, r.stream_alloc = s.alloc, r.mapped = s.mapped, r.size = s.size;
+    } else {
+        r.si = 0, r.stream = VK_NULL_HANDLE, r.stream_alloc = nullptr, r.mapped = nullptr, r.size = 0;
+    }
+    r.used = 0, r.before = 0;
+    r.pool_sets = 0;
+    for (uint32_t& n : r.pool_descs) n = 0;
+    r.c1_at.reset();
+    r.ub_snap_epoch = ++ub_snap_epochs;
+}
+
+EngDrawPrev eng_draw_enter(EngDrawRes* er, VkCommandBuffer cmd, uint64_t value, uint64_t list_id, bool* work_since_barrier) {
+    DrawCtx& dx = dcx();
+    EngDrawPrev prev{dx.cur, dx.rec_cmd, dx.rec_value, VK_NULL_HANDLE, 0, work_since_barrier, dx.work_since_barrier, rec::t_direct_own};
+    rec::t_direct_own = true;
+    if (er) {
+        RecordingRes& r = er->res;
+        if (!r.pool) {
+            r.pool_shift = 2;
+            r.pool = make_pool(r.pool_shift);
+        }
+        if (r.streams.empty()) {
+            const uint64_t init_bytes = std::min<uint64_t>(kStream, 128ull << 10);
+            if (stream_insert(r, 0, init_bytes)) {
+                const RecordingRes::Stream& s = r.streams[0];
+                r.si = 0, r.stream = s.buffer, r.stream_alloc = s.alloc, r.mapped = s.mapped, r.size = s.size;
+            }
+        }
+        if (!r.ub_snap_epoch) r.ub_snap_epoch = ++ub_snap_epochs;
+        dx.cur = &r;
+    }
+    dx.rec_cmd = cmd;
+    dx.rec_value = value;
+    dx.work_since_barrier = work_since_barrier ? *work_since_barrier : false;
+    ensure_draw_dummies();
+    texture_eng_swap(cmd, value, &prev.tex_up_cmd, &prev.tex_rec_value);
+    memory_recording_value(value, vk_timeline_completed());
+    if (dx.last_eng_list_id != list_id) {
+        dx.last_eng_list_id = list_id;
+        pass() = Pass{};
+        bound().reset();
+        descriptors_disturbed();
+        for (auto& row : bank_cache())
+            for (BankCache& c : row) c = BankCache{}, c.at = UINT64_MAX;
+    }
+    return prev;
+}
+
+void eng_draw_leave(const EngDrawPrev& prev) {
+    DrawCtx& dx = dcx();
+    if (prev.work_since_barrier_out) *prev.work_since_barrier_out = dx.work_since_barrier;
+    texture_eng_restore(prev.tex_up_cmd, prev.tex_rec_value);
+    dx.cur = static_cast<RecordingRes*>(prev.cur);
+    dx.rec_cmd = prev.rec_cmd;
+    dx.rec_value = prev.rec_value;
+    dx.work_since_barrier = prev.work_since_barrier;
+    rec::t_direct_own = prev.direct_own;
+}
+
+void eng_draw_finish_cmd(VkCommandBuffer cmd, EngDrawRes* er, bool has_work) {
+    texture_upload_chunk_ending();
+    if (has_work && cmd) {
+        VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+        b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_2_HOST_BIT;
+        b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT | VK_ACCESS_2_HOST_READ_BIT;
+        VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        d.memoryBarrierCount = 1;
+        d.pMemoryBarriers = &b;
+        vkCmdPipelineBarrier2(cmd, &d);
+    }
+    draw_stats_flush(dcx().stats);
+    if (er) {
+        const RecordingRes& r = er->res;
+        for (size_t i = 0; i <= r.si && i < r.streams.size(); i++) {
+            const RecordingRes::Stream& s = r.streams[i];
+            if (s.alloc) flush_mapped(s.alloc, i < r.si ? s.size : r.used);
+        }
+    }
 }
 
 // ---- RX_VK_PASS_TRACE=1: the passes and dispatches of the last frames in stream order, logged around a flash (the
@@ -15530,6 +15673,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     dx.ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
     build_descriptors(s, p);
     dx.ub_prog_key = 0;
+    if (engine::engine_list_of_ctx() && texture_eng_take_uploaded()) dx.work_since_barrier = true;
     for (const auto& ds : dw().depth_samples)
         texture_transition_layout(cmd, ds.tex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     dx.grid_patch_want = false;

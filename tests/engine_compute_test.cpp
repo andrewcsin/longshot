@@ -217,6 +217,13 @@ void state_gens_fresh(NvnState& s, uint64_t* ubo_gen) {
 
 #include "replay_cut.inc"
 
+struct EngDrawRes {};
+EngDrawRes* eng_draw_res_new() { return new EngDrawRes(); }
+void eng_draw_res_reset(EngDrawRes*) {}
+EngDrawPrev eng_draw_enter(EngDrawRes*, VkCommandBuffer, uint64_t, uint64_t, bool*) { return {}; }
+void eng_draw_leave(const EngDrawPrev&) {}
+void eng_draw_finish_cmd(VkCommandBuffer, EngDrawRes*, bool) {}
+
 } // namespace mkwvk
 
 namespace {

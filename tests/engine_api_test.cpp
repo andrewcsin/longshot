@@ -69,11 +69,17 @@ uint64_t* ubo_gen_for(const NvnState& s) {
 }
 std::atomic<uint64_t> fake_state_gen_base{0};
 void state_gens_fresh(NvnState& s, uint64_t* ubo_gen) {
-    const uint64_t base = fake_state_gen_base.fetch_add(1ull << 32, std::memory_order_relaxed) + (1ull << 32);
-    s.bind_gen = base, s.rt_serial = base;
-    for (int k = 0; k < kNvnStages; k++) s.tex_gen[k] = base, s.ssbo_gen[k] = base;
-    for (int k = 0; k < 8; k++) ubo_gen[k] = base;
+    const uint64_t v = fake_state_gen_base.fetch_add(1ull << 32, std::memory_order_relaxed) + (1ull << 32);
+    s.bind_gen = v, s.rt_serial = v;
+    for (int k = 0; k < kNvnStages; k++) s.tex_gen[k] = v, s.ssbo_gen[k] = v;
+    for (int k = 0; k < 8; k++) ubo_gen[k] = v;
 }
+struct EngDrawRes {};
+EngDrawRes* eng_draw_res_new() { return new EngDrawRes(); }
+void eng_draw_res_reset(EngDrawRes*) {}
+EngDrawPrev eng_draw_enter(EngDrawRes*, VkCommandBuffer, uint64_t, uint64_t, bool*) { return {}; }
+void eng_draw_leave(const EngDrawPrev&) {}
+void eng_draw_finish_cmd(VkCommandBuffer, EngDrawRes*, bool) {}
 } // namespace mkwvk
 
 namespace mkwvk::engine {

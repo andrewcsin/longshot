@@ -30,10 +30,21 @@ uint64_t groups_on = 0;   // (bit g: kGroups[g] is on. Written once, before the 
 /// One of a thread's command pools: the command buffers of its lists whose frame value falls in its slot
 struct Pool {
     VkCommandPool pool = VK_NULL_HANDLE;
+    EngDrawRes* draw_res = nullptr;
     std::atomic<uint64_t> retire{0};     // (highest timeline value of a list ended/submitted since its reset)
     uint32_t open = 0;                   // (its lists begun and not yet ended or discarded: no reset under them)
     std::atomic<uint32_t> in_flight{0};  // (submitted lists whose vkQueueSubmit2 has not finished yet: no reset while > 0)
     std::vector<VkCommandBuffer> free[2], used[2];   // (by level, primary and secondary; free: in the initial state)
+};
+std::atomic<uint64_t> next_list_id{1};
+
+struct EngDrawScope {
+    EngDrawPrev prev;
+    explicit EngDrawScope(EngList& l)
+        : prev(eng_draw_enter(l.draw_res, l.cmd, l.frame_value, l.list_id, &l.work_since_barrier)) {}
+    ~EngDrawScope() { eng_draw_leave(prev); }
+    EngDrawScope(const EngDrawScope&) = delete;
+    EngDrawScope& operator=(const EngDrawScope&) = delete;
 };
 
 void atomic_max(std::atomic<uint64_t>& dst, uint64_t v) {
@@ -123,6 +134,7 @@ VkCommandBuffer take(Pool& p, bool secondary) {
             p.used[k].clear();
         }
         p.retire.store(0, std::memory_order_relaxed);
+        if (p.draw_res) eng_draw_res_reset(p.draw_res);
     }
     std::vector<VkCommandBuffer>& free = p.free[secondary];
     VkCommandBuffer cb = VK_NULL_HANDLE;
@@ -161,6 +173,7 @@ MkwVkEngList* list_begin(const MkwVkEngListDesc* d) {
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     bi.pInheritanceInfo = secondary ? &inherit : nullptr;
     if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) return nullptr;
+    if (!p.draw_res) p.draw_res = eng_draw_res_new();
     EngList* l = new EngList();
     state_gens_fresh(l->state, l->ubo_gen);
     l->cmd = cb;
@@ -171,6 +184,8 @@ MkwVkEngList* list_begin(const MkwVkEngListDesc* d) {
     l->owner = t.ctx;
     l->pool_retire = &p.retire;
     l->pool_in_flight = &p.in_flight;
+    l->draw_res = p.draw_res;
+    l->list_id = next_list_id.fetch_add(1, std::memory_order_relaxed);
     p.open++;
     return reinterpret_cast<MkwVkEngList*>(l);
 }
@@ -183,6 +198,10 @@ void list_end(MkwVkEngList* h) {
         return;
     }
     EngBind bind(l);
+    {
+        EngDrawScope draw_scope(l);
+        eng_draw_finish_cmd(l.cmd, l.draw_res, l.has_work);
+    }
     vkEndCommandBuffer(l.cmd);
     Pool& p = pool_of(l);
     atomic_max(p.retire, l.frame_value);
@@ -254,6 +273,8 @@ struct EngCensusScope {
 
 void run_dispatch(EngList& l, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
     EngBind bind(l);
+    l.has_work = true;
+    EngDrawScope draw_scope(l);
     next_op_pos();
     if (!l.state.render_enabled) return;
     CtxOp op(ctx());
@@ -284,6 +305,8 @@ void barrier(MkwVkEngList* h, uint32_t flags) {
     if (!h) return;
     EngList& l = *eng_list(h);
     EngBind bind(l);
+    l.has_work = true;
+    EngDrawScope draw_scope(l);
     next_op_pos();
     CtxOp op(ctx());
     barrier_for(flags, l.cmd);
@@ -334,6 +357,8 @@ void copy_texture(MkwVkEngList* h, uint64_t src_object, uint64_t dst_object, con
     if (const nvn_tex* src = guest_obj<nvn_tex>(src_object)) p.src = src;
     if (const nvn_tex* dst = guest_obj<nvn_tex>(dst_object)) p.dst = dst;
     if (!p.src || !p.dst) return;
+    l.has_work = true;
+    EngDrawScope draw_scope(l);
     CtxOp op(ctx());
     copy_t2t(l.cmd, l.state, p);
 }

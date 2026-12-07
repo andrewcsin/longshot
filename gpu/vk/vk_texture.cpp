@@ -5178,6 +5178,32 @@ VkCommandBuffer upload_command_buffer() {
 void texture_upload_chunk_ending() {
     bc3_group_flush();
 }
+void texture_eng_swap(VkCommandBuffer cmd, uint64_t value, VkCommandBuffer* prev_cmd, uint64_t* prev_value) {
+    TexCtx& tc = tcx();
+    TexStream& ts = tstream();
+    *prev_cmd = tc.up_cmd;
+    *prev_value = ts.rec_value;
+    if (tc.up_cmd != cmd) {
+        tc.last_barrier_cmd = VK_NULL_HANDLE;
+        tc.up_rec_id = next_rec_id.fetch_add(1, std::memory_order_relaxed);
+        tc.up_used = false;
+    }
+    tc.up_cmd = cmd;
+    ts.rec_value = value;
+}
+void texture_eng_restore(VkCommandBuffer prev_cmd, uint64_t prev_value) {
+    TexCtx& tc = tcx();
+    TexStream& ts = tstream();
+    tc.up_cmd = prev_cmd;
+    ts.rec_value = prev_value;
+}
+bool texture_eng_take_uploaded() {
+    TexCtx& tc = tcx();
+    if (!tc.up_used) return false;
+    bc3_group_flush();
+    tc.up_used = false;
+    return true;
+}
 bool texture_uploads_recorded() {
     bc3_group_flush();   // (the texel route's pending encodes and copies, before the closing barrier)
     TexCtx& tc = tcx();

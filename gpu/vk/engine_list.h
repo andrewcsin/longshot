@@ -20,6 +20,10 @@
 #include "vk_loader.h"
 #include "vk_state.h"
 
+namespace mkwvk {
+struct EngDrawRes;
+}
+
 namespace mkwvk::engine {
 
 /// The frames a thread's lists may be in flight for: one command pool for each, per thread
@@ -65,6 +69,10 @@ struct EngList {
     std::atomic<uint32_t>* pool_in_flight = nullptr; // (submitted-not-yet-retired count on the owning thread's Pool)
     std::vector<EngEvent> events;
     std::vector<Mark> marks;
+    EngDrawRes* draw_res = nullptr;
+    uint64_t list_id = 0;
+    bool work_since_barrier = false;
+    bool has_work = false;
 };
 
 inline EngList* eng_list(MkwVkEngList* l) { return reinterpret_cast<EngList*>(l); }

@@ -134,6 +134,11 @@ void texture_init();
 /// What the replay's recording is: the main command buffer, and the one uploads and new images' layout changes go to
 /// (submitted right before it, so nothing has to end a render pass for them)
 void texture_begin_recording(VkCommandBuffer upload_cmd, uint64_t value);
+/// Engine-list texture upload context swap (does not touch replay globals).
+void texture_eng_swap(VkCommandBuffer cmd, uint64_t value, VkCommandBuffer* prev_cmd, uint64_t* prev_value);
+void texture_eng_restore(VkCommandBuffer prev_cmd, uint64_t prev_value);
+/// Flushes any pending BC3 group encodes and returns whether an upload was recorded into the engine list's command buffer.
+bool texture_eng_take_uploaded();
 /// true when anything was recorded into the upload command buffer since texture_begin_recording
 bool texture_uploads_recorded();
 /// (longshot) Before an upload command buffer ends mid-recording (replay_flush_upload): the texel route's pending BC3 group is

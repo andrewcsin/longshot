@@ -70,6 +70,23 @@ struct DrawArgs {
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value);
 /// Publish CPU writes from this slot's used streams before its commands reach the GPU.
 void draw_flush_recording(int slot);
+/// Per-pool recording resources (descriptor pool + upload streams) for engine command lists (engine_api.cpp).
+struct EngDrawRes;
+struct EngDrawPrev {
+    void* cur = nullptr;
+    VkCommandBuffer rec_cmd = VK_NULL_HANDLE;
+    uint64_t rec_value = 0;
+    VkCommandBuffer tex_up_cmd = VK_NULL_HANDLE;
+    uint64_t tex_rec_value = 0;
+    bool* work_since_barrier_out = nullptr;
+    bool work_since_barrier = false;
+    bool direct_own = false;
+};
+EngDrawRes* eng_draw_res_new();
+void eng_draw_res_reset(EngDrawRes* r);
+EngDrawPrev eng_draw_enter(EngDrawRes* r, VkCommandBuffer cmd, uint64_t value, uint64_t list_id, bool* work_since_barrier);
+void eng_draw_leave(const EngDrawPrev& prev);
+void eng_draw_finish_cmd(VkCommandBuffer cmd, EngDrawRes* r, bool has_work);
 /// The recording's stream still holds [at, at + n) in the mapping at base (a reset starts used over)
 bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n);
 /// The open render pass ends (before transfers, clears, barriers and the recording's end)

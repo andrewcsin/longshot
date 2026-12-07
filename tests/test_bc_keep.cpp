@@ -132,11 +132,13 @@ int main() {
     p.spend(MB);
     expect(p.presents_copying() == 2 && p.most_bytes() == 8 * MB, "two presents copied, 8 MB at most");
 
-    {   // (memory pressure before the first eviction that could keep one: nothing to give, and the cap not decided under it;
-        // after it, every kept copy dropped and nothing kept again)
+    {   // (memory pressure before the first eviction that could keep one: the cap not decided under it, and nothing kept this
+        // run, since that pressure lowers the textures' budget and evicts in the same frame (the review of #3183); after it,
+        // every kept copy dropped and nothing kept again)
         using namespace give_back;
         keep_give_back();
-        expect(cap_asked == 0 && !keep_gone, "pressure before the first eviction: keep_cap not asked, nothing given back");
+        expect(cap_asked == 0 && keep_gone, "pressure before the first eviction: keep_cap asked, or images kept after it");
+        keep_gone = false;   // (a run with no pressure before its first eviction)
         kept_bc.set_cap(keep_cap());
         cap_asked = 0;
         std::vector<KeptBc> none;

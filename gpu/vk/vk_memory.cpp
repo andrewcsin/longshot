@@ -178,13 +178,16 @@ struct GuestPool {
     static constexpr uint32_t kNone = UINT32_MAX;
     uint64_t lo = 0, hi = 0;   // (aligned outwards the same way, so an import covers what the lookup found)
     uint32_t outer = kNone;    // (the index of the last pool before this one in the table whose end is past its start)
+    uint64_t reach = UINT64_MAX;   // (the furthest end of this pool and its outers' chain: a lookup stops where it's behind;
+                                   // unlinked, none)
 
-    /// Each pool's outer, in a table sorted by lo, then hi
+    /// Each pool's outer and reach, in a table sorted by lo, then hi
     static void link(std::vector<GuestPool>& pools) {
         std::vector<uint32_t> open;   // (the pools whose end may be past a later one's start, the last one on top)
         for (size_t i = 0; i < pools.size(); i++) {
             while (!open.empty() && pools[open.back()].hi <= pools[i].lo) open.pop_back();   // (and past every later start)
             pools[i].outer = open.empty() ? kNone : open.back();
+            pools[i].reach = open.empty() ? pools[i].hi : std::max(pools[i].hi, pools[open.back()].reach);
             open.push_back((uint32_t)i);
         }
     }
@@ -193,14 +196,17 @@ struct GuestPool {
     static long holding(const std::vector<GuestPool>& pools, uint64_t a, uint64_t n) {
         if (!n) return -1;
         const auto at = std::upper_bound(pools.begin(), pools.end(), a, [](uint64_t v, const GuestPool& p) { return v < p.lo; });
-        for (uint32_t i = at == pools.begin() ? kNone : (uint32_t)(at - pools.begin() - 1); i != kNone; i = pools[i].outer)
+        for (uint32_t i = at == pools.begin() ? kNone : (uint32_t)(at - pools.begin() - 1); i != kNone; i = pools[i].outer) {
+            if (pools[i].reach <= a || pools[i].reach - a < n) break;   // (no pool left on the chain reaches a + n)
             if (pools[i].hi > a && pools[i].hi - a >= n) return (long)i;
+        }
         return -1;
     }
     /// Whether a pool overlaps [a, b)
     static bool overlapping(const std::vector<GuestPool>& pools, uint64_t a, uint64_t b) {
         const auto at = std::lower_bound(pools.begin(), pools.end(), b, [](const GuestPool& p, uint64_t v) { return p.lo < v; });
-        for (uint32_t i = at == pools.begin() ? kNone : (uint32_t)(at - pools.begin() - 1); i != kNone; i = pools[i].outer)
+        for (uint32_t i = at == pools.begin() ? kNone : (uint32_t)(at - pools.begin() - 1); i != kNone && pools[i].reach > a;
+             i = pools[i].outer)
             if (pools[i].hi > a) return true;
         return false;
     }

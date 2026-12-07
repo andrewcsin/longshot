@@ -87,6 +87,7 @@ bool mirror_on() { return true; } // (import_chunk's default: 4 MB with VRAM mir
 int check_prefetch(int mode) {
     const uint64_t base=0x1000000000ull,chunk=16ull<<20;
     guest_pools.push_back({base,base+8*chunk});
+    GuestPool::link(guest_pools);
     dev.external_memory_host=mode!=2;
     Pool seed;seed.lo=base+3*chunk;seed.hi=base+4*chunk;seed.prefetched=true;
     auto &ready=imported_add(seed)->second;
@@ -114,6 +115,7 @@ int main(int argc,char **argv) {
     if(argc>1) return check_prefetch(std::atoi(argv[1]));
     const uint64_t base=0x1000000000ull,extent=0x99200000ull;
     guest_pools.push_back({base,base+extent});
+    GuestPool::link(guest_pools);
     const auto chunk=uint64_t(std::atoi(std::getenv("RX_VK_IMPORT_CHUNK_MB")))<<20;
     if(!chunk) {
         CHECK(!pool_lookup(base+1234,64) && imports==0);
@@ -130,6 +132,7 @@ int main(int argc,char **argv) {
             const uint64_t far=base+0x40000000ull,far2=base+0x50000000ull;
             guest_pools.push_back({far+chunk-4096,far+chunk+4096});
             guest_pools.push_back({far2+chunk-4096,far2+chunk+4096});
+            GuestPool::link(guest_pools);   // (inside the first: by lo, linked as memory_sync leaves the table)
             p=pool_lookup(far+chunk-64,32);CHECK(p && p->lo==far && p->hi==far+2*chunk);
             CHECK(pool_lookup(far+chunk+64,32)==p);   // (the binding across the end: no import again)
             // a spanned import that fails (past the device's limit here) is made again without the span
@@ -145,6 +148,7 @@ int main(int argc,char **argv) {
     CHECK(!pool_lookup(base,0));
     CHECK(!pool_of(base,UINT64_MAX) && !pool_of(base,0) && imports==before);
     guest_pools.push_back({UINT64_MAX-1024,UINT64_MAX});
+    GuestPool::link(guest_pools);
     if(chunk) CHECK(!pool_lookup(UINT64_MAX-16,8) && imports==before);
     Pool rejected;CHECK(!import_pool(base,base,rejected) && !import_pool(base+1,base,rejected));
     CHECK(!import_pool(base,base+max_import_size+1,rejected));

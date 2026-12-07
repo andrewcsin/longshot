@@ -30,7 +30,8 @@ address order.
 
 The renderer fixture is vk_memory.cpp's GuestPool, memory_sync, game_pool_of and gpu_pool_piece as they are, fed pool
 lists by a stand-in host: disjoint, adjacent, nested (one and several inside one), the same start, overlapping, a chain,
-a duplicate, pools that overlap only once aligned, and 9000 pools. For every 4 KB page around them (its first and last
+a duplicate, pools that overlap only once aligned, a staircase (each pool past the last one's start, alone and inside a
+long one) and 9000 pools. For every 4 KB page around them (its first and last
 byte), and for ranges from each page, the lookups must find the pool a lookup took when it held the address (the last
 one starting at or below it, by start and then end), and when that one doesn't hold it, the last pool below it that
 does; and none where none does. Where the source has GuestPool::holding and GuestPool::overlapping, they are run on the
@@ -53,7 +54,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 HOST_CASES = ["same-start", "same-range", "inside", "outer-first", "ioctl-map", "order", "cap", "many", "random",
               "finalize-twice"]
-RENDERER_CASES = ["disjoint", "adjacent", "nested", "nested-many", "same-start", "overlap", "chain", "duplicate", "aligned", "cap"]
+RENDERER_CASES = ["disjoint", "adjacent", "nested", "nested-many", "same-start", "overlap", "chain", "duplicate", "aligned",
+                  "staircase", "staircase-over", "cap"]
 
 HOST_FIXTURE = r"""
 #include <stdarg.h>
@@ -112,8 +114,11 @@ static void count(uint64_t guest, uint64_t size, int on) {
     }
 }
 static void pool(uint64_t guest, uint64_t size, int on) {
+    const uint32_t before = hos_gpu_maps_generation();
     hos_gpu_track(guest, size, on);
     count(guest, size, on);
+    if (hos_gpu_maps_generation() == before && failures++ < 4)   /* (the renderer asks for the pools again only then) */
+        printf("FAIL %s: the generation stayed %u\n", step, before);
 }
 /* a pool object made as nvnMemoryPoolInitialize makes one, and finalized by the real nvnMemoryPoolFinalize */
 static void made(nvn_pool *o, uint64_t guest, uint64_t size) {
@@ -370,6 +375,12 @@ static void run(const char* name, std::vector<Span> pools, uint64_t pool_align =
         if (guest_pools[i].outer != want_outer && failures++ < 2)
             std::printf("FAIL %s: pool %zu [%#llx, %#llx) is linked to %u, not %u\n", name, i, (unsigned long long)guest_pools[i].lo,
                         (unsigned long long)guest_pools[i].hi, (unsigned)guest_pools[i].outer, (unsigned)want_outer);
+        // (and its reach: the furthest end on its chain, where a lookup stops once its address is past it)
+        uint64_t want_reach = 0;
+        for (uint32_t j = (uint32_t)i; j != GuestPool::kNone; j = guest_pools[j].outer) want_reach = std::max(want_reach, guest_pools[j].hi);
+        if (guest_pools[i].reach != want_reach && failures++ < 2)
+            std::printf("FAIL %s: pool %zu reaches %#llx, not %#llx\n", name, i, (unsigned long long)guest_pools[i].reach,
+                        (unsigned long long)want_reach);
     }
     // (the same rule for ranges, which pool_lookup, import_in_background and memory_note_texture_upload ask: a binding from inside
     // a short pool past its end, into the long one around it, is held by the long one)
@@ -410,7 +421,12 @@ int main(int argc, char** argv) {
     else if (c == "chain") run("chain", {{A, 2 * MB}, {A + MB, 2 * MB}, {A + 2 * MB + 512 * KB, 2 * MB}, {A + 4 * MB + 64 * KB, 64 * KB}, {A + 6 * MB, MB}});
     else if (c == "duplicate") run("duplicate", {{A, MB}, {A, MB}, {A + 512 * KB, 64 * KB}});
     else if (c == "aligned") run("aligned", {{A + 4 * KB, 8 * KB}, {A + 60 * KB, 8 * KB}, {A + 200 * KB, 4 * KB}}, 64 * KB);
-    else if (c == "cap") {   // (more pools than the first list holds: the highest ones were left out)
+    else if (c == "staircase" || c == "staircase-over") {   // (each linked to the one before: a long chain, ends rising)
+        std::vector<Span> stairs;
+        if (c == "staircase-over") stairs.push_back({A - 64 * KB, 8 * MB});   // (under them all, reaching past them)
+        for (uint64_t i = 0; i < 40; i++) stairs.push_back({A + i * 64 * KB, 128 * KB});
+        run(c.c_str(), stairs);
+    } else if (c == "cap") {   // (more pools than the first list holds: the highest ones were left out)
         std::vector<Span> many;
         for (uint64_t i = 0; i < 9000; i++) many.push_back({A + i * 128 * KB, 64 * KB});
         run("cap", many);
@@ -425,13 +441,16 @@ int main(int argc, char** argv) {
 # The lookups of the pool table: each takes its pool by GuestPool's rule (the last pool starting at or below the address when it
 # holds it, else the nearest below it that does), not by the last one alone
 READERS = {
-    "Pool* pool_lookup(uint64_t guest, uint64_t size) {": "GuestPool::holding(",
-    "bool import_in_background(": "GuestPool::holding(",
-    "void memory_note_texture_upload(": "GuestPool::holding(",
-    "void prefetch_chunks(": "GuestPool::overlapping(",
-    "static bool game_pool_of(": "GuestPool::holding(",
-    "uint64_t gpu_pool_piece(": "GuestPool::holding(",
+    "Pool* pool_lookup(uint64_t guest, uint64_t size) {": "GuestPool::holding(guest_pools, guest, size)",
+    "bool import_in_background(": "GuestPool::holding(guest_pools, guest, size)",
+    "void memory_note_texture_upload(": "GuestPool::holding(guest_pools, guest, size)",
+    "void prefetch_chunks(": "GuestPool::overlapping(guest_pools, a, b)",
+    "static bool game_pool_of(": "GuestPool::holding(guest_pools, gpu, 1)",
+    "uint64_t gpu_pool_piece(": "GuestPool::holding(guest_pools, guest, 1)",
 }
+# The readers of hos_gpu_pools: each asks again with a list twice as long while the one it gave came back full
+ASKERS = ["void memory_sync() {", "void refresh_pool_ranges_locked() {"]
+GROWS = ["== (int)list.size())", "list.resize(list.size() * 2)"]
 
 
 def host_fixture(nvdrv, native, rx_nvn):
@@ -454,10 +473,17 @@ def renderer_fixture(memory):
     return RENDERER_FIXTURE.replace("/* TYPES */", pool + ";").replace("/* ACTUAL */", code), have
 
 
-def source_problems(memory):
-    """A lookup of the pool table that takes the last pool starting at or below its address alone"""
-    return ["vk_memory.cpp: " + marker.split("(")[0].split()[-1] + " doesn't take its pool by " + rule[:-1]
-            for marker, rule in READERS.items() if rule not in block(memory, marker)]
+def source_problems(memory, nvdrv):
+    """A lookup of the pool table that takes the last pool starting at or below its address alone (or another range than
+    its own), a reader of hos_gpu_pools that keeps a full list, and hos_gpu_pools reading the list without the lock"""
+    problems = ["vk_memory.cpp: " + marker.split("(")[0].split()[-1] + " doesn't take its pool by " + rule
+                for marker, rule in READERS.items() if rule not in block(memory, marker)]
+    problems += ["vk_memory.cpp: " + marker.split("(")[0].split()[-1] + " doesn't ask again for a longer list (" + grow + ")"
+                 for marker in ASKERS for grow in GROWS if grow not in block(memory, marker)]
+    pools = block(nvdrv, "int hos_gpu_pools(")
+    if "LOCK();" not in pools or "UNLOCK();" not in pools:
+        problems.append("nvdrv.c: hos_gpu_pools doesn't read the list under the lock")
+    return problems
 
 
 def build_and_run(command, exe, cases, label):
@@ -481,7 +507,7 @@ def main():
     native = (a.source / "host/nvn_native.c").read_text(encoding="utf-8")
     rx_nvn = (a.source / "gpu/render/rx_nvn.h").read_text(encoding="utf-8")
     memory = (a.source / "gpu/vk/vk_memory.cpp").read_text(encoding="utf-8")
-    failed = ["source: " + problem for problem in source_problems(memory)]
+    failed = ["source: " + problem for problem in source_problems(memory, nvdrv)]
     for problem in failed:
         print("FAIL", problem, flush=True)
     with tempfile.TemporaryDirectory(prefix="gpu-pools-") as temp:

@@ -23,7 +23,7 @@ namespace {
 
 /// The groups of the port RX_VK_ENGINE_PARTS may name, each the closed unit of a data-model change: its producers and every
 /// consumer (EnginePortDesign §7.1). A step of the port that merges a group appends its name
-constexpr std::array<const char*, 0> kGroups{};
+constexpr std::array<const char*, 1> kGroups{"compute"};
 static_assert(kGroups.size() <= 64);
 uint64_t groups_on = 0;   // (bit g: kGroups[g] is on. Written once, before the table is handed out)
 

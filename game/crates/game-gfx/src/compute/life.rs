@@ -1,5 +1,8 @@
 //! Ported compute recording lifecycle (`0x806650d0`, `0x806668b0`, `0x8007de00`, `0x805282f0`) on [`Backend`].
 
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+
 use game_sites::SiteCx;
 use guest::{GameFn, GuestCtx, GuestPtr};
 use host_sys::gfx_engine::MkwVkEngListDesc;
@@ -14,6 +17,26 @@ static BEGIN_PORT: Port = Port::new("compute.begin");
 static END_PORT: Port = Port::new("compute.end");
 static END_DEFERRED_PORT: Port = Port::new("compute.endDeferred");
 static SUBMIT_DEFERRED_PORT: Port = Port::new("compute.submitDeferred");
+
+static LISTS_SUBMITTED: AtomicU64 = AtomicU64::new(0);
+static FALLBACKS: AtomicU64 = AtomicU64::new(0);
+static FIRST_FALLBACK: OnceLock<&'static str> = OnceLock::new();
+
+/// Notes an unexpected fallback on an active compute list for end-of-frame summary logging.
+pub fn record_fallback(site: &'static str) {
+    let _ = FIRST_FALLBACK.set(site);
+    FALLBACKS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Returns `(lists_submitted, fallbacks, first_fallback_site)`.
+#[must_use]
+pub fn stats() -> (u64, u64, Option<&'static str>) {
+    (
+        LISTS_SUBMITTED.load(Ordering::Relaxed),
+        FALLBACKS.load(Ordering::Relaxed),
+        FIRST_FALLBACK.get().copied(),
+    )
+}
 
 fn fetch_add_u32(addr: u64, delta: u32) -> Option<u32> {
     mem::at(addr, 0, 4)?;
@@ -433,6 +456,7 @@ fn finish_list(g: &mut GuestCtx<'_>, b: &dyn Backend, locs: &dyn Locations, args
         {
             b.list_end(list_id);
             let fence = b.list_submit(list_id, q_obj);
+            LISTS_SUBMITTED.fetch_add(1, Ordering::Relaxed);
             let g_272 = layout::G_FLAGS_272.read(g_ptr).unwrap_or(0);
             if (g_272 >> 9 & 1) == 0 && (q_flags >> 11 & 1) != 0 && (g_272 >> 13 & 1) != 0 && fence != 0 {
                 let _ = b.wait(fence, u64::MAX);
@@ -489,12 +513,20 @@ pub fn end(g: &mut GuestCtx<'_>, b: &dyn Backend, locs: &dyn Locations) -> i32 {
         return 0;
     };
     let Some(mgr) = layout::G_MGR.read_ptr(g_ptr) else { return 0 };
-    let Some(slot_off) = layout::DL_SLOT.read(dl) else { return 0 };
+    let Some(slot_off) = layout::DL_SLOT.read(dl) else {
+        if layout::DL_CB.read_ptr(dl).is_some_and(|cb| objects::list_of(g, cb).is_some()) {
+            record_fallback("compute.end");
+        }
+        return 0;
+    };
     let Some(dl_entry) = dl_entry_from_slot(mgr, i32::from(slot_off.cast_signed())) else {
+        if layout::DL_CB.read_ptr(dl).is_some_and(|cb| objects::list_of(g, cb).is_some()) {
+            record_fallback("compute.end");
+        }
         return 0;
     };
     let immediate = queue_idx == 3 || queue_idx == 5;
-    finish_list(g, b, locs, FinishArgs {
+    let out = finish_list(g, b, locs, FinishArgs {
         g_ptr,
         dl,
         mgr,
@@ -502,7 +534,11 @@ pub fn end(g: &mut GuestCtx<'_>, b: &dyn Backend, locs: &dyn Locations) -> i32 {
         queue_idx: u32::from(queue_idx),
         immediate,
         update_dl_fields: true,
-    })
+    });
+    if out == 0 && layout::DL_CB.read_ptr(dl).is_some_and(|cb| objects::list_of(g, cb).is_some()) {
+        record_fallback("compute.end");
+    }
+    out
 }
 
 /// `compute.endDeferred` (`0x8007de00`, `at = "entry"`, `can_return = true`): ends an engine-backed CB reached via
@@ -524,7 +560,7 @@ pub fn end_deferred(g: &mut GuestCtx<'_>, b: &dyn Backend, locs: &dyn Locations)
     let Some(g_ptr) = g_28.checked_sub(layout::G_SUB_OFFSET) else { return 0 };
     let Some(mgr) = layout::G_MGR.read_ptr(g_ptr) else { return 0 };
     let Some(dl_entry) = dl_entry_from_slot(mgr, slot_off) else { return 0 };
-    finish_list(g, b, locs, FinishArgs {
+    let out = finish_list(g, b, locs, FinishArgs {
         g_ptr,
         dl,
         mgr,
@@ -532,7 +568,11 @@ pub fn end_deferred(g: &mut GuestCtx<'_>, b: &dyn Backend, locs: &dyn Locations)
         queue_idx,
         immediate,
         update_dl_fields: false,
-    })
+    });
+    if out == 0 && layout::DL_CB.read_ptr(dl).is_some_and(|cb| objects::list_of(g, cb).is_some()) {
+        record_fallback("compute.endDeferred");
+    }
+    out
 }
 
 fn submit_nvn_run(g: &mut GuestCtx<'_>, submit_fn: u64, queue_object: u64, ptr: u64, count: u64) {
@@ -587,6 +627,9 @@ pub fn submit_deferred(g: &mut GuestCtx<'_>, b: &dyn Backend) -> i32 {
             }
             if let Some(list_id) = objects::take_deferred_list(h) {
                 let _ = b.list_submit(list_id, queue_object);
+                LISTS_SUBMITTED.fetch_add(1, Ordering::Relaxed);
+            } else {
+                record_fallback("compute.submitDeferred");
             }
             nvn_start = i + 1;
         }

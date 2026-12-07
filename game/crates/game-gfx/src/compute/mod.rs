@@ -87,6 +87,7 @@ const BASE_SITES: &[(&str, SiteFn)] = &[
     ("compute.f31.indirect2", helpers::call::dispatch_compute_indirect),
     ("compute.f31.bindNamedBlock", f31::on_bind_named_block),
     ("compute.f31.bindNamedBlockListed", f31::on_bind_named_block_listed),
+    ("compute.barrierHelper34bc040", f203::on_h3),
 ];
 
 const TOTAL_SITES: usize = BASE_SITES.len() + f6::SITES.len();

@@ -276,10 +276,10 @@ void binds_reach_list_state() {
     check(e.version == MKWVK_ENGINE_VERSION && e.size == sizeof(MkwVkEngine), "the table's version and size");
     {
         std::lock_guard lk(log_mu);
-        check(log_lines.size() == 1 && log_lines[0] == "vk: engine: table v2, groups: (none)",
-              "the table's line: vk: engine: table v2, groups: (none)");
+        check(log_lines.size() == 1 && log_lines[0] == "vk: engine: table v2, groups: compute",
+              "the table's line: vk: engine: table v2, groups: compute");
     }
-    check(!engine_group_on(0) && !engine_group_on(64), "no groups when kGroups is empty");
+    check(engine_group_on(0) && !engine_group_on(1) && !engine_group_on(64), "compute group enabled by default");
     MkwVkEngList* h = begin(0x80123456);
     EngList& l = *eng_list(h);
     const uint64_t base = l.state.bind_gen;
@@ -364,10 +364,11 @@ void empty_parts_same_as_unset() {
     check(e.version == MKWVK_ENGINE_VERSION && e.size == sizeof(MkwVkEngine), "the table's version and size");
     {
         std::lock_guard lk(log_mu);
-        check(log_lines.size() == 1 && log_lines[0] == "vk: engine: table v2, groups: (none)",
+        check(log_lines.size() == 1 && log_lines[0] == "vk: engine: table v2, groups: compute",
               "empty RX_VK_ENGINE_PARTS logs the same table line as unset with no ignored warning");
     }
-    check(!engine_group_on(0) && !engine_group_on(64), "empty RX_VK_ENGINE_PARTS matches unset groups_on");
+    check(engine_group_on(0) && !engine_group_on(1) && !engine_group_on(64),
+          "empty RX_VK_ENGINE_PARTS matches unset groups_on");
     MkwVkEngList* h = begin(0x80123457);
     e.list_end(h);
     no_violations();

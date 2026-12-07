@@ -337,6 +337,6 @@ mod tests {
             );
         }
 
-        assert!(!crate::parts::GROUPS.contains(&"compute"));
+        assert!(crate::parts::GROUPS.contains(&"compute"));
     }
 }

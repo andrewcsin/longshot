@@ -531,3 +531,4 @@ compute.f6.a658660.s20	core
 compute.f6.a658660.s21	core
 compute.f6.a658660.s22	core
 compute.f6.a658660.s23	core
+compute.barrierHelper34bc040	core

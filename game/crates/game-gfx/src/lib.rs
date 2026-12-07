@@ -30,6 +30,7 @@ pub mod trace;
 #[cfg(test)]
 mod diff;
 
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use game_sites::SiteFn;
@@ -56,7 +57,10 @@ pub fn locations() -> Option<&'static dyn Locations> {
 }
 
 /// Each group's sites, by [`parts::GROUPS`]' order.
-const SITES: [&[(&str, SiteFn)]; parts::GROUPS.len()] = [];
+const SITES: [&[(&str, SiteFn)]; parts::GROUPS.len()] = [compute::SITES];
+
+static COMPUTE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PRESENT_COUNT: AtomicU64 = AtomicU64::new(0);
 
 const SWITCH: &str = "RX_VK_ENGINE";
 const PARTS: &str = "RX_VK_ENGINE_PARTS";
@@ -79,8 +83,11 @@ pub fn callbacks(locs: &'static dyn Locations) -> Vec<(&'static str, SiteFn)> {
     let _ = LOCATIONS.set(locs);
     capture::init();
     let mut out = if host_sys::paths::switch(SWITCH).is_some_and(|v| value_on(&v)) {
-        sites(Parts::parse(host_sys::paths::switch(PARTS).as_deref()), &SITES)
+        let parts = Parts::parse(host_sys::paths::switch(PARTS).as_deref());
+        COMPUTE_ACTIVE.store(parts.on("compute"), Ordering::Release);
+        sites(parts, &SITES)
     } else {
+        COMPUTE_ACTIVE.store(false, Ordering::Release);
         Vec::new()
     };
     for (site, f) in capture::sites() {
@@ -89,6 +96,30 @@ pub fn callbacks(locs: &'static dyn Locations) -> Vec<(&'static str, SiteFn)> {
         }
     }
     out
+}
+
+/// Present-end maintenance when engine groups are active: discards any compute lists begun and not submitted,
+/// and logs the E1 summary once at 300 presents.
+pub fn on_present() {
+    if !COMPUTE_ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    if let Some(b) = engine::backend() {
+        compute::life::frame_end_discard(b);
+    }
+    let presents = PRESENT_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    if presents == 300 {
+        let (submitted, fallbacks, first_site) = compute::life::stats();
+        if let Some(site) = first_site
+            && fallbacks > 0
+        {
+            host_sys::log::info(&format!(
+                "engine: compute: {submitted} lists submitted, {fallbacks} fallbacks (first: {site})"
+            ));
+        } else {
+            host_sys::log::info(&format!("engine: compute: {submitted} lists submitted, {fallbacks} fallbacks"));
+        }
+    }
 }
 
 #[cfg(test)]

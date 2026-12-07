@@ -1328,6 +1328,7 @@ static REALTIME: Mutex<Realtime> = Mutex::new(Realtime::new());
 /// Reads the game's Camera speed and Game speed settings (its snapshot) into their knobs, then, once the graphics module is known,
 /// makes the frame's step: the limiter, the engine's nominal rate and the frame's seconds.
 pub fn presented(now_ns: i64, cap: u32) {
+    game_gfx::on_present();
     set_frame_cap(cap);
     let now = host_sys::settings_link::now();
     REAL_TIME.store(now.as_ref().is_none_or(|s| s.game_speed != 0), Ordering::Relaxed);

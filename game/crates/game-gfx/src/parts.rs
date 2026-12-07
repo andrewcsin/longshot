@@ -5,7 +5,7 @@
 //! [`GROUPS`]. Bisecting a regression is turning groups off.
 
 /// Every group, in the order the port merged them: E1 adds `"compute"`.
-pub const GROUPS: &[&str] = &[];
+pub const GROUPS: &[&str] = &["compute"];
 
 const _: () = assert!(GROUPS.len() <= 64, "Parts holds a bit a group");
 

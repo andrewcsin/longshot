@@ -41,9 +41,13 @@ fn callbacks_off_by_default() {
     assert!(crate::callbacks(&NoLocations).is_empty(), "RX_VK_ENGINE unset");
     fake::set_switch("RX_VK_ENGINE", "0");
     assert!(crate::callbacks(&NoLocations).is_empty(), "RX_VK_ENGINE=0");
-    // (on: the sites of each group RX_VK_ENGINE_PARTS leaves on, in the groups' order; none is merged yet)
+    // (on: the sites of each group RX_VK_ENGINE_PARTS leaves on, in the groups' order)
     fake::set_switch("RX_VK_ENGINE", "1");
-    assert!(crate::callbacks(&NoLocations).is_empty(), "no group has sites yet");
+    assert_eq!(names(&crate::callbacks(&NoLocations)), names(crate::compute::SITES), "default parts include compute");
+    fake::set_switch("RX_VK_ENGINE_PARTS", "compute");
+    assert_eq!(names(&crate::callbacks(&NoLocations)), names(crate::compute::SITES), "explicit compute part");
+    fake::set_switch("RX_VK_ENGINE_PARTS", "nope");
+    assert!(crate::callbacks(&NoLocations).is_empty(), "unknown part installs nothing");
     let groups = ["compute", "mesh"];
     let table: [&[(&'static str, SiteFn)]; 2] =
         [&[("a.one", answer_one), ("a.two", answer_one)], &[("b.one", answer_one)]];
@@ -65,8 +69,8 @@ fn parts_parse() {
     let unknown = fake::log_lines().iter().filter(|(_, t)| t == "engine: unknown group nope").count();
     assert_eq!(unknown, 2, "once a list it is named in");
     assert!(fake::log_lines().iter().all(|(_, t)| !t.contains("compute")), "{:?}", fake::log_lines());
-    // (the shipped list: E0 has no group)
-    assert!(!Parts::parse(None).on("compute"));
+    // (the shipped list: E1 enables compute)
+    assert!(Parts::parse(None).on("compute"));
 }
 
 // ---- a port's answer, before the renderer's table exists and after ----

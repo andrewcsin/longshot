@@ -947,6 +947,19 @@ signature = "91005008 aa0103f3 b8bfc109 35000009/ff00001f b9406808 f9403809"
 builds.e0f3ccfa = { fn = "f_802a67c0" }
 
 [[site]]
+name = "compute.barrierHelper34bc040"
+engine = "game_compute_barrierHelper34bc040"
+doc = "List-gated vtable +0x58 barrier helper f_834bc040 emitting nvnCommandBufferBarrier on *(ctx + 0xd8)"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:obj", "x1:ptr:context", "x2:ptr:flags"]
+signature_offset = 0x0
+signature = "f9401808 b40001e8 b9400448 5280050a 5280042b f9406c20"
+builds.e0f3ccfa = { fn = "f_834bc040" }
+
+[[site]]
 name = "compute.nngfxDispatch"
 engine = "game_compute_nngfxDispatch"
 doc = "List-gated nn::gfx::CommandBuffer::Dispatch wrapper calling nvnCommandBufferDispatchCompute"

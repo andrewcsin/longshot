@@ -509,6 +509,20 @@ impl GameFlagsApi for Services {
         Ok(values.map(str::to_owned).collect())
     }
 
+    fn text(&self, cx: &mut CallCx<'_>, name: &str) -> ApiResult<Option<String>> {
+        let name = &*flag_name(cx.mod_id, name).ok_or_else(|| no_flag(name))?;
+        // (before the game's flags are made: not known yet, as `get` cannot say either)
+        let Some(mgr) = game_core::flags::GameData::current() else { return Ok(None) };
+        let hash = flag_hash(name);
+        if mgr.entry(game_core::flags::FlagKind::Text, hash).is_none() {
+            return Err(ApiError::new(
+                ErrorClass::UnknownName,
+                format!("no text flag named {name:?} in this game build (a number or a switch: `flags.get`)"),
+            ));
+        }
+        Ok(mgr.text(hash))
+    }
+
     fn set(&self, cx: &mut CallCx<'_>, name: &str, value: i64) -> ApiResult<bool> {
         let name = flag_name(cx.mod_id, name).ok_or_else(|| no_flag(name))?;
         self.flag_set(cx, &name, value)

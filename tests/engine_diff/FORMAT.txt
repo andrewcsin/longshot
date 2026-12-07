@@ -13,6 +13,7 @@ hex with no 0x, any case; registers and arguments are the full 64 bits as the em
   C <fn hex>                          the game function the case ran (its entry address); starts the block
   R <n> <hex>                         a register at the function's entry: x0..x30, n = 31 is sp; one not given is 0
   V <n> <hex32>                       a q register at entry (n 0..31, 128 bits, 32 hex digits), when the case sets it
+  F <fpcr hex>                        the guest FPCR at the function's entry (optional; 0 when omitted)
   M <addr hex> <bytes hex>            guest memory the case maps, its bytes as hex pairs; a later M line over an
                                       earlier one's bytes stands; a byte no M line gives is 0
   N <proc> <a0 hex> ... <a7 hex> [S<k>=<hex> ...] [=<hex>]
@@ -35,6 +36,13 @@ Output (nvn_effects --out; the port side writes the same), one block a case, in 
   B ...                               the state after the case's last call: tuple::state_lines (draw_tuple.h)
   D ...                               each draw or dispatch, in order: tuple::op_line, its program the guest address of
                                       the program object bound by the last BindProgram before it (0: none)
+  Q barrier <flags>                   queue-order and compute-recording Q lines (in call order between D lines)
+  Q signal <addr> <value> <mode>
+  Q wait <addr> <value> <mode>
+  Q counter <type> <addr>
+  Q copy <src> <dst> <hash>
+  Q submit <queue>
+  Q end
   W <addr> <byte>                     the S stores applied over the M bytes, then each byte that differs from its M
   X <x0>                              byte, by address; then x0 (tuple::store_lines)
   E
@@ -50,8 +58,13 @@ one the real call gives, so the rest of the case would compare effects of anothe
 "ret <proc> want=<the case's hex> got=<the call's hex>" and E; nvn_effects goes on to the next case, then exits 1, its
 summary counting the failed cases.
 
-Calls covered (E0; E1 adds its own): BindUniformBuffer, BindUniformBuffers, BindStorageBuffer, BindStorageBuffers,
-BindTexture, BindTextures, BindImage, BindImages, BindSeparateSampler, BindSeparateSamplers, DeviceGetTextureHandle,
-DeviceGetImageHandle, DeviceGetSeparateSamplerHandle, DispatchCompute, BindProgram. A handle call records nothing: its
-=<hex> is compared with the real call's return, and the handle reaches the state through the bind call that names it
-(its argument as the emulator saw it).
+Calls covered (E0 + E1): BindUniformBuffer, BindUniformBuffers, BindUniformBuffersDeferred, BindStorageBuffer,
+BindStorageBuffers, BindStorageBuffersDeferred, BindTexture, BindTextures, BindTexturesDeferred, BindImage, BindImages,
+BindImagesDeferred, BindSeparateSampler, BindSeparateSamplers, BindSeparateSamplersDeferred, DeviceGetTextureHandle,
+DeviceGetImageHandle, DeviceGetSeparateSamplerHandle, DispatchCompute, DispatchComputeIndirect, BindProgram, Barrier,
+SignalEvent, WaitEvent, ReportCounter, CopyTextureToTexture, BeginRecording, EndRecording, Finalize, Initialize,
+AddControlMemory, AddCommandMemory, SetRecordingMode, SetMemoryCallback, SetMemoryCallbackData,
+SetCommandMemoryCallbackEnabled, GetControlMemoryUsed, GetCommandMemoryUsed, QueueSubmitCommands, QueueFlush,
+QueueFenceSync, SyncWait, SetComputeOverlapMode, MemoryPoolGetFlags, MemoryPoolFlushMappedRange. A handle call records
+nothing: its =<hex> is compared with the real call's return, and the handle reaches the state through the bind call that
+names it (its argument as the emulator saw it).

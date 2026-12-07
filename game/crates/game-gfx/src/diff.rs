@@ -34,6 +34,7 @@ struct Case {
     fn_addr: u64,
     regs: [u64; 32],
     vregs: [[u64; 2]; 32],
+    fpcr: u64,
     mem: Vec<(u64, Vec<u8>)>,
     x0: u64,
 }
@@ -65,7 +66,7 @@ fn parse_cases<R: BufRead>(reader: R) -> Vec<Case> {
             "C" => {
                 assert!(cur.is_none(), "line {}: nested C", lineno + 1);
                 let fn_addr = u64::from_str_radix(parts.next().unwrap(), 16).unwrap();
-                cur = Some(Case { fn_addr, regs: [0; 32], vregs: [[0; 2]; 32], mem: Vec::new(), x0: 0 });
+                cur = Some(Case { fn_addr, regs: [0; 32], vregs: [[0; 2]; 32], fpcr: 0, mem: Vec::new(), x0: 0 });
             }
             "R" => {
                 let c = cur.as_mut().unwrap();
@@ -78,6 +79,10 @@ fn parse_cases<R: BufRead>(reader: R) -> Vec<Case> {
                 let reg: usize = parts.next().unwrap().parse().unwrap();
                 let val = parse_u128_le(parts.next().unwrap());
                 c.vregs[reg] = val;
+            }
+            "F" => {
+                let c = cur.as_mut().unwrap();
+                c.fpcr = u64::from_str_radix(parts.next().unwrap(), 16).unwrap();
             }
             "M" => {
                 let c = cur.as_mut().unwrap();
@@ -197,6 +202,7 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
         let mut raw = guest::Ctx::zeroed();
         raw.x = case.regs;
         raw.vreg = case.vregs;
+        raw.fpcr = case.fpcr;
 
         let trace = Trace::new();
         let list = trace.list_begin(&MkwVkEngListDesc::default());
@@ -290,4 +296,75 @@ fn diff_runs_synthetic_v1_cases() {
     let want = "C 80296c30\nX 1\nE\n";
     let (total, mismatches, lifted, msg) = run_diff(cases.as_bytes(), want.as_bytes());
     assert_eq!((total, mismatches, lifted), (1, 0, 0), "{msg}");
+}
+
+#[test]
+fn diff_sets_guest_fpcr_from_f_line() {
+    let mut blk = vec![0u8; 0x90];
+    blk[0..8].copy_from_slice(&0x2000_2000u64.to_le_bytes());
+    let mut ctx = vec![0u8; 0xe0];
+    ctx[0xd8..0xe0].copy_from_slice(&0x2000_0000u64.to_le_bytes());
+    let mut vt = vec![0u8; 0x58];
+    vt[0x28..0x30].copy_from_slice(&0x8002_a580u64.to_le_bytes());
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let mem_lines = format!(
+        "M 20002000 {}\nM 20001000 {}\nM 20000000 {}\nM 20003000 {}\n",
+        hex(&vt),
+        hex(&ctx),
+        hex(&[0x5a; 32]),
+        hex(&blk),
+    );
+    let cases = format!(
+        "C 80296c30\nF 3000000\nR 0 20003000\nR 1 20001000\nR 2 feffffff\nR 3 0\n{mem_lines}X 1\nE\n\
+         C 80296c30\nR 0 20003000\nR 1 20001000\nR 2 feffffff\nR 3 0\n{mem_lines}X 1\nE\n",
+    );
+    let parsed = parse_cases(cases.as_bytes());
+    assert_eq!(parsed.len(), 2);
+    let mut seen_fpcr = Vec::new();
+    for case in &parsed {
+        let mut raw = guest::Ctx::zeroed();
+        raw.x = case.regs;
+        raw.vreg = case.vregs;
+        raw.fpcr = case.fpcr;
+        let _g = GuestCtx::new(&mut raw);
+        seen_fpcr.push(raw.fpcr);
+    }
+    assert_eq!(seen_fpcr, [0x300_0000, 0]);
+    let want = "C 80296c30\nX 1\nE\nC 80296c30\nX 1\nE\n";
+    let (total, mismatches, lifted, msg) = run_diff(cases.as_bytes(), want.as_bytes());
+    assert_eq!((total, mismatches, lifted), (2, 0, 0), "{msg}");
+}
+
+#[test]
+fn diff_compares_d_and_q_lines() {
+    use host_sys::gfx_engine::{MkwVkEngEvent, MkwVkEngRange};
+    let t = Trace::new();
+    let l = t.list_begin(&MkwVkEngListDesc::default());
+    t.bind_program(l, 0x2000_4000, 0x20);
+    t.bind_buffers(l, host_sys::gfx_engine::MKWVK_ENG_STORAGE, 5, 0, &[MkwVkEngRange {
+        address: 0x3000_0000,
+        size: 0x100,
+    }]);
+    t.dispatch(l, 2, 1, 1);
+    t.barrier(l, 0xf);
+    t.event_signal(l, &MkwVkEngEvent { address: 0x2000_7000, value: 1, mode: 2 });
+    t.event_wait(l, &MkwVkEngEvent { address: 0x2000_7000, value: 1, mode: 0 });
+    t.report_counter(l, 3, 0x7100_0000);
+    t.copy_texture(l, 0x2000_8000, 0x2000_8100, &[1, 2, 3]);
+    t.dispatch_indirect(l, 0x7200_0000);
+    t.list_end(l);
+    t.list_submit(l, 0x2000_b000);
+    let got = t.case_block(0x8066_0320, l, &[], 0);
+    let want_blocks = parse_wants(got.as_bytes());
+    assert_eq!(want_blocks.len(), 1);
+    assert_eq!(got, want_blocks[0]);
+    assert!(got.contains("D 0 p=20004000 a=2,1,1,0"));
+    assert!(got.contains("Q barrier f\n"));
+    assert!(got.contains("Q signal 20007000 1 2\n"));
+    assert!(got.contains("Q wait 20007000 1 0\n"));
+    assert!(got.contains("Q counter 3 71000000\n"));
+    assert!(got.contains("Q copy 20008000 20008100 "));
+    assert!(got.contains("D 0 p=20004000 a=0,0,0,72000000"));
+    assert!(got.contains("Q end\n"));
+    assert!(got.contains("Q submit 2000b000\n"));
 }

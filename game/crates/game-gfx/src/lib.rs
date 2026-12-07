@@ -17,6 +17,7 @@ mod layout;
 mod mem;
 
 pub mod binds;
+pub mod capture;
 pub mod engine;
 pub mod parts;
 pub mod trace;
@@ -63,14 +64,22 @@ fn sites(parts: Parts, table: &[&[(&'static str, SiteFn)]]) -> Vec<(&'static str
 }
 
 /// The port's engine callbacks, installed at start (`game_core::engine`): none unless `RX_VK_ENGINE` is on, then the
-/// sites of every group `RX_VK_ENGINE_PARTS` runs.
+/// sites of every group `RX_VK_ENGINE_PARTS` runs (plus any capture-only sites from `RX_VK_ENGINE_CAPTURE`).
 #[must_use]
 pub fn callbacks(locs: &'static dyn Locations) -> Vec<(&'static str, SiteFn)> {
-    if !host_sys::paths::switch(SWITCH).is_some_and(|v| value_on(&v)) {
-        return Vec::new();
-    }
     let _ = LOCATIONS.set(locs);
-    sites(Parts::parse(host_sys::paths::switch(PARTS).as_deref()), &SITES)
+    capture::init();
+    let mut out = if host_sys::paths::switch(SWITCH).is_some_and(|v| value_on(&v)) {
+        sites(Parts::parse(host_sys::paths::switch(PARTS).as_deref()), &SITES)
+    } else {
+        Vec::new()
+    };
+    for (site, f) in capture::sites() {
+        if !out.iter().any(|(s, _)| *s == site) {
+            out.push((site, f));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

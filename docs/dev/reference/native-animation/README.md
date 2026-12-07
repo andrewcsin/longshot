@@ -117,8 +117,14 @@ repository: they need the game).
   must give the lift's bytes, so the kit now declines that class (`world/SPEC.md` 0.5, `ANIM_WORLD_NARROW`). The first
   world kernel was retired, and so was an amendment of it: that run was given the first kernel along with the amended
   kit, which the project's rules forbid (a kernel's writer sees the kit and the check's output only). The kernel in the
-  crate was written by a fresh run from the amended kit alone (`world/BRIEF.md`) and passed its check; the folder holds
-  the kit as that run saw it, so it has no as-given copy.
+  crate was written by a fresh run from the amended kit alone (`world/BRIEF.md`) and passed its check; the folder's
+  `SPEC.md` is the kit as that run saw it, and `INTERFACE-as-given.md` its interface.
+- On 2026-12-07 the world interface gained a required decline, `ANIM_WORLD_NAN`: since #2235 (`LONGSHOT_FP_NATIVE`)
+  main's lift gives x86's NaN bits where an operation makes a NaN, not the Arm's that SPEC.md 0.3 describes, so a call
+  in which an operation gives a NaN must run lifted. The decline was added to the crate's kernel directly (it only
+  narrows which calls are answered, and every other path of the kernel is as written), and proven offline against the
+  game's routine in Unicorn, which decides from its own runs whether the routine computes a NaN into the matrices it
+  writes (a rerun with FPCR.DN set) and requires a decline there.
 - Each other folder holds the kit as it stands (`SPEC.md`, `INTERFACE.md`) and, beside it, the wording the kernel's
   writer was given (`SPEC-as-given.md`, `INTERFACE-as-given.md`). After those kernels were written, spec reviews
   clarified their kits' wording on 2026-12-05 (and the headers' comments, in the kits; the crate keeps the headers the

@@ -111,7 +111,7 @@ const NAMED: usize = 7;
 /// The hook's own reasons.
 const HOOK_REASONS: usize = 7;
 /// The most codes a kernel has ([`ffi::WORLD_WHY`], [`ffi::BONES_WHY`]).
-const KERNEL_CODES: usize = 8;
+const KERNEL_CODES: usize = 9;
 /// The hook's reasons, then one a kernel code, then the codes outside the kernel's list.
 const REASONS: usize = HOOK_REASONS + KERNEL_CODES + 1;
 const COUNTS: usize = NAMED + REASONS;

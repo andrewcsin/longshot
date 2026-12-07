@@ -71,9 +71,17 @@ static double sum_error(double a, double b, double sum)
     return a - (sum - b);
 }
 
+/* boundary: an operation met the flush boundary class (SPEC.md 0.5). nan: an operation's result was a NaN, which the
+   Arm and main's lift (x86's NaN rules) can store with different bits; a NaN only copied (2.4, P3) is not one. */
 typedef struct {
-    int fz, boundary;
+    int fz, boundary, nan;
 } Arithmetic;
+
+static uint32_t made(Arithmetic *fp, uint32_t r)
+{
+    fp->nan |= (r & MAG) > INF;
+    return r;
+}
 
 static uint32_t operand(uint32_t v, int fz)
 {
@@ -87,7 +95,7 @@ static uint32_t nan_pair(uint32_t a, uint32_t b)
     return (a & MAG) > INF ? a : b;
 }
 
-static uint32_t product(Arithmetic *fp, uint32_t a, uint32_t b)
+static uint32_t product_bits(Arithmetic *fp, uint32_t a, uint32_t b)
 {
     a = operand(a, fp->fz);
     b = operand(b, fp->fz);
@@ -101,7 +109,7 @@ static uint32_t product(Arithmetic *fp, uint32_t a, uint32_t b)
     return operand(r, fp->fz);
 }
 
-static uint32_t fused(Arithmetic *fp, uint32_t a, uint32_t b, uint32_t c)
+static uint32_t fused_bits(Arithmetic *fp, uint32_t a, uint32_t b, uint32_t c)
 {
     a = operand(a, fp->fz);
     b = operand(b, fp->fz);
@@ -138,7 +146,7 @@ static uint32_t fused(Arithmetic *fp, uint32_t a, uint32_t b, uint32_t c)
     return operand(r, fp->fz);
 }
 
-static uint32_t add(Arithmetic *fp, uint32_t a, uint32_t b)
+static uint32_t add_bits(Arithmetic *fp, uint32_t a, uint32_t b)
 {
     a = operand(a, fp->fz);
     b = operand(b, fp->fz);
@@ -148,20 +156,41 @@ static uint32_t add(Arithmetic *fp, uint32_t a, uint32_t b)
     return operand(as_bits(as_float(a) + as_float(b)), fp->fz);
 }
 
-static uint32_t reciprocal(Arithmetic *fp, uint32_t a)
+static uint32_t reciprocal_bits(Arithmetic *fp, uint32_t a)
 {
     a = operand(a, fp->fz);
     if ((a & MAG) > INF) return a | QUIET;
     return operand(as_bits(1.0f / as_float(a)), fp->fz);
 }
 
+static uint32_t product(Arithmetic *fp, uint32_t a, uint32_t b)
+{
+    return made(fp, product_bits(fp, a, b));
+}
+
+static uint32_t fused(Arithmetic *fp, uint32_t a, uint32_t b, uint32_t c)
+{
+    return made(fp, fused_bits(fp, a, b, c));
+}
+
+static uint32_t add(Arithmetic *fp, uint32_t a, uint32_t b)
+{
+    return made(fp, add_bits(fp, a, b));
+}
+
+static uint32_t reciprocal(Arithmetic *fp, uint32_t a)
+{
+    return made(fp, reciprocal_bits(fp, a));
+}
+
 /* Missing rows select identity. Missing scale and ps skip the scale step
-   and parent scale compensation, respectively. */
+   and parent scale compensation, respectively. Returns ANIM_WORLD_DONE, or the reason the call is declined: NARROW
+   (an operation in the flush boundary class) before NAN (an operation that made a NaN). */
 static int exact_bone(unsigned char *dst, const unsigned char *parent,
                       const unsigned char *rows, const unsigned char *scale,
                       const unsigned char *ps, int fz)
 {
-    Arithmetic fp = { fz, 0 };
+    Arithmetic fp = { fz, 0, 0 };
     uint32_t m[4][4], out[4][4];
     memcpy(m, parent, sizeof m);
     if (ps) {
@@ -197,7 +226,7 @@ static int exact_bone(unsigned char *dst, const unsigned char *parent,
                 out[k][j] = product(&fp, out[k][j], word32(scale + 4*k));
     }
     memcpy(dst, out, sizeof out);
-    return !fp.boundary;
+    return fp.boundary ? ANIM_WORLD_NARROW : fp.nan ? ANIM_WORLD_NAN : ANIM_WORLD_DONE;
 }
 
 #if defined(__AVX2__) && defined(__FMA__)
@@ -222,7 +251,8 @@ static __m256 chains(__m256 x, __m256 y, __m256 z, __m256 rows)
    products and partial sums are multiples of 2^-126. The rotation rows
    are multiples of 2^-43, so their chains are multiples of 2^-106 and
    scaling cannot take a nonzero result below 2^-126. Even the largest
-   scaled chain is below 2^83. Outside these bounds we replay exactly. */
+   scaled chain is below 2^83, so no operation makes an infinity or a NaN.
+   Outside these bounds we replay exactly. */
 typedef struct { __m256i least, greatest; } Bounds;
 
 static inline void observe(Bounds *b, __m256 v)
@@ -375,7 +405,10 @@ ps = prior_scale[rel];
         if (fast) fast_bone(dst, parent, rows, scale, ps, &bounds);
         else
 #endif
-        if (!exact_bone(dst, parent, rows, scale, ps, c->fz)) return ANIM_WORLD_NARROW;
+        {
+            int why = exact_bone(dst, parent, rows, scale, ps, c->fz);
+            if (why != ANIM_WORLD_DONE) return why;
+        }
     }
 #if defined(__AVX2__) && defined(__FMA__)
     if (fast && !ordinary(bounds)) return ANIM_WORLD_VALUE;

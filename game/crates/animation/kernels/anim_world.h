@@ -50,9 +50,11 @@ enum {
     ANIM_WORLD_NOFMA,      /* the build has no fused multiply-add and the kernel does not compute one otherwise */
     ANIM_WORLD_NARROW,     /* under flush-to-zero, an operation's exact value lies in the flush boundary class (SPEC.md
                               0.5), where Longshot's lift stores another value than the Arm: the call must be declined */
+    ANIM_WORLD_NAN,        /* an operation's result is a NaN (one a product, fused step, sum or quotient makes, not one
+                              copied as its bits): main's lift gives x86's NaN bits there, not the Arm's */
     ANIM_WORLD_NREASONS
 };
-#define ANIM_WORLD_REASON_NAMES {"done", "range", "store", "alias", "size", "value", "nofma", "narrow"}
+#define ANIM_WORLD_REASON_NAMES {"done", "range", "store", "alias", "size", "value", "nofma", "narrow", "nan"}
 
 /* One call of the routine (SPEC.md section 2). */
 typedef struct AnimWorldCall {

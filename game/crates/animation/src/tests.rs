@@ -1088,6 +1088,48 @@ fn under_flush_to_zero_the_worlds_boundary_class_is_declined() {
     assert_eq!(want[..4], 0x0080_0000u32.to_le_bytes(), "2^-126");
 }
 
+#[test]
+fn a_world_call_that_computes_a_nan_is_declined_and_a_copied_nan_answered() {
+    let _g = test_start(Mode::On);
+    let inf = f32::INFINITY;
+    // bone 1's quarter turn meets an infinite lane of its parent: its first product is inf x 0, a NaN the routine makes
+    // (main's lift gives x86's NaN bits there): declined `nan`, nothing written
+    world_call();
+    fake::write(WORLD, &f32s(&[inf, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.25, 0.0, 1.0]));
+    let mut c = world_call_regs();
+    let before = fake::read(WORLD + 64, 64);
+    assert_eq!(run("animation.world", &mut c), 0, "a computed NaN: declined");
+    assert_eq!(fake::read(WORLD + 64, 64), before, "nothing written");
+    assert_eq!(stats::total_why(Piece::World, Reason::Kernel(8)), 1, "nan");
+    // a NaN lane of the parent through the products (a NaN operand): the result is still an operation's NaN
+    world_call();
+    fake::write_u32(WORLD + 4, 0x7fc0_1234);
+    let mut c = world_call_regs();
+    assert_eq!(run("animation.world", &mut c), 0, "a NaN operand's NaN: declined");
+    assert_eq!(fake::read(WORLD + 64, 64), before, "nothing written");
+    assert_eq!(stats::total_why(Piece::World, Reason::Kernel(8)), 2, "nan");
+    // the bone copies its parent (no rotation, no translation, unit scale): the parent's NaNs, a signalling one
+    // included, are copied as their bits, no operation makes them: answered as before
+    world_call();
+    fake::write_u32(LOCAL + 0x60, 0x0f00_0000);
+    let mut parent = f32s(&[inf, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.25, 0.0, 1.0]);
+    parent[4..8].copy_from_slice(&0x7f80_0001u32.to_le_bytes());
+    parent[52..56].copy_from_slice(&0xffc0_0000u32.to_le_bytes());
+    fake::write(WORLD, &parent);
+    let mut c = world_call_regs();
+    let want = world_kernel(0).expect("a copied NaN: answered");
+    assert_eq!(want, parent);
+    assert_eq!(run("animation.world", &mut c), 1);
+    assert_eq!(fake::read(WORLD + 64, 64), parent);
+    // an ordinary call: answered as before
+    world_call();
+    let mut c = world_call_regs();
+    let want = world_kernel(0).expect("an ordinary call: answered");
+    assert_eq!(run("animation.world", &mut c), 1);
+    assert_eq!(fake::read(WORLD + 64, 64), want);
+    assert_eq!(stats::total_why(Piece::World, Reason::Kernel(8)), 2, "no more nan declines");
+}
+
 /// The world call's registers alone (its memory as the test left it).
 fn world_call_regs() -> Ctx {
     let mut c = Ctx::zeroed();

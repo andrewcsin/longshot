@@ -74,6 +74,7 @@ and its other effects (scratch registers, condition flags) are dead at its retur
 | `ANIM_WORLD_SIZE` | more than `ANIM_WORLD_MAX` bones (MUST decline) |
 | `ANIM_WORLD_VALUE` | a value the kernel does not compute itself (may decline): see below |
 | `ANIM_WORLD_NARROW` | under `fz` = 1, an operation the call performs has an exact value in the flush boundary class of SPEC.md 0.5, where the Arm and Longshot's lift store different values (MUST decline, so that the kernel and the translated code agree) |
+| `ANIM_WORLD_NAN` | an operation the call performs (a product, fused step, sum or quotient of SPEC.md section 2) gives a NaN: main's lift (since #2235, `LONGSHOT_FP_NATIVE`) gives x86's NaN bits there, not the Arm's of SPEC.md 0.3 (MUST decline, added 2026-12-07; a NaN only copied, SPEC.md 2.3's `P3` and 2.4, is not one) |
 | `ANIM_WORLD_NOFMA` | the build has no fused multiply-add instruction (`__FMA__` undefined) and the kernel does not compute the fused operation another exact way (may decline) |
 
 The MUST rows are calls whose result the kernel cannot give: answering one is a failure. The "may" rows are the

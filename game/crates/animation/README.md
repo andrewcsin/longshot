@@ -130,6 +130,16 @@ hook call, around the whole kernel (the bone and palette kernels' loops over rec
 mode alike; check mode's lifted run stays outside it, at the thread's word. A test runs each wired hook at `0x9FC0` and
 at `0x1F80` and finds the same answer and bytes, the kernel entered at the default, and the caller's word back.
 
+## NaN results
+
+Since `LONGSHOT_FP_NATIVE` (#2235) the lift's add, subtract, multiply, divide, fused multiply-add and square root give
+x86's NaN bits where they make a NaN (the default NaN `0xFFC00000`, x86's choice between two NaN operands), not the
+Arm's. So the world kernel declines, with `nan`, a call in which one of its products, fused steps, sums or quotients
+gives a NaN, and the lifted code stores the lift's bits. It computes every bone into its staged answer first and the
+hook stores nothing of a declined call. A NaN only copied (a parent's matrix copied whole, the parent's last column in
+the compensated case) is not an operation's and is answered as before. The kernel's fast path never makes one: it
+answers only when every value it met lies within [2^-20, 2^20] or is zero, and the exact replay decides the rest.
+
 ## Code mods (ExeFS patches)
 
 A wired piece answers only where its code is the game's own (`native-hook`'s README, "Patched code runs translated"): no

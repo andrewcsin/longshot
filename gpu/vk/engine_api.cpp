@@ -5,13 +5,18 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
 
+#include "census.h"
 #include "cxx_escape.h"
+#include "vk_draw.h"
 #include "vk_internal.h"
 #include "vk_state_apply.h"
+#include "vk_xfer.h"
 
 namespace mkwvk::engine {
 namespace {
@@ -198,6 +203,125 @@ void bind_handles(MkwVkEngList* h, uint32_t kind, uint32_t stage, uint32_t first
     apply_bind_handles(l.state, kind, (int32_t)stage, (int32_t)first, (int32_t)n, hv);
 }
 
+constexpr uint8_t kEventSignal = 1, kEventWait = 2;
+STREAM_OBJECT(list_op_pos, uint32_t)
+uint32_t next_op_pos() { return list_op_pos()++; }
+
+template <class T>
+const T* guest_obj(uint64_t addr) {
+    if (!addr || !host || !host->guest_base || !host->guest_size) return nullptr;
+    const uint64_t gsz = host->guest_size();
+    if (addr > gsz || gsz - addr < sizeof(T)) return nullptr;
+    return reinterpret_cast<const T*>(host->guest_base() + addr);
+}
+
+struct EngCensusScope {
+    CensusCtx& c;
+    uint64_t path[4];
+    uint8_t depth;
+    const void* owner;
+    explicit EngCensusScope(uint64_t site) : c(ccx()), depth(c.depth), owner(c.owner) {
+        std::copy(c.path, c.path + 4, path);
+        c.path[0] = site;
+        c.path[1] = c.path[2] = c.path[3] = 0;
+        c.depth = site ? 1 : 0;
+        c.owner = nullptr;
+    }
+    ~EngCensusScope() {
+        std::copy(path, path + 4, c.path);
+        c.depth = depth;
+        c.owner = owner;
+    }
+    EngCensusScope(const EngCensusScope&) = delete;
+    EngCensusScope& operator=(const EngCensusScope&) = delete;
+};
+
+void run_dispatch(EngList& l, uint32_t x, uint32_t y, uint32_t z, uint64_t indirect) {
+    EngBind bind(l);
+    next_op_pos();
+    if (!l.state.render_enabled) return;
+    CtxOp op(ctx());
+    ReplayStateScope state_scope(l.state, l.ubo_gen);
+    EngCensusScope census_scope(l.census_site);
+    ::mkwvk::dispatch(l.cmd, l.state, x, y, z, indirect, replay_turf_actor());
+}
+
+void bind_program(MkwVkEngList* h, uint64_t program_object, uint32_t stages) {
+    if (!h) return;
+    EngList& l = *eng_list(h);
+    EngBind bind(l);
+    const nvn_p_bind_program p{guest_obj<nvn_prog>(program_object), (int32_t)stages};
+    op_apply_bind_program(l.state, p);
+}
+
+void eng_dispatch(MkwVkEngList* h, uint32_t x, uint32_t y, uint32_t z) {
+    if (!h) return;
+    run_dispatch(*eng_list(h), x, y, z, 0);
+}
+
+void dispatch_indirect(MkwVkEngList* h, uint64_t address) {
+    if (!h) return;
+    run_dispatch(*eng_list(h), 1, 1, 1, address);
+}
+
+void barrier(MkwVkEngList* h, uint32_t flags) {
+    if (!h) return;
+    EngList& l = *eng_list(h);
+    EngBind bind(l);
+    next_op_pos();
+    CtxOp op(ctx());
+    barrier_for(flags, l.cmd);
+}
+
+void event_signal(MkwVkEngList* h, const MkwVkEngEvent* e) {
+    if (!h || !e) return;
+    EngList& l = *eng_list(h);
+    EngBind bind(l);
+    l.events.push_back({kEventSignal, *e, next_op_pos()});
+}
+
+void event_wait(MkwVkEngList* h, const MkwVkEngEvent* e) {
+    if (!h || !e) return;
+    EngList& l = *eng_list(h);
+    EngBind bind(l);
+    l.events.push_back({kEventWait, *e, next_op_pos()});
+}
+
+void report_counter(MkwVkEngList* h, uint32_t type, uint64_t address) {
+    if (!h) return;
+    EngList& l = *eng_list(h);
+    EngBind bind(l);
+    next_op_pos();
+    uint64_t rec[2];
+    report_counter_write(type, address, l.state.samples_passed, rec);
+}
+
+void copy_texture(MkwVkEngList* h, uint64_t src_object, uint64_t dst_object, const void* regions, uint32_t region_bytes) {
+    if (!h) return;
+    EngList& l = *eng_list(h);
+    EngBind bind(l);
+    next_op_pos();
+    nvn_p_copy_tt p{};
+    if (regions) {
+        if (region_bytes == sizeof p) {
+            std::memcpy(&p, regions, sizeof p);
+        } else if (region_bytes == sizeof p - offsetof(nvn_p_copy_tt, sv)) {
+            std::memcpy(&p.sv, regions, region_bytes);
+        } else if (region_bytes == 2 * sizeof(NVNcopyRegion)) {
+            std::memcpy(&p.sr, regions, sizeof p.sr);
+            std::memcpy(&p.dr, static_cast<const uint8_t*>(regions) + sizeof p.sr, sizeof p.dr);
+        } else if (region_bytes == sizeof(NVNcopyRegion)) {
+            std::memcpy(&p.sr, regions, sizeof p.sr);
+            p.dr = p.sr;
+        }
+    }
+    if (const nvn_tex* src = guest_obj<nvn_tex>(src_object)) p.src = src;
+    if (const nvn_tex* dst = guest_obj<nvn_tex>(dst_object)) p.dst = dst;
+    if (!p.src || !p.dst) return;
+    CtxOp op(ctx());
+    copy_t2t(l.cmd, l.state, p);
+}
+
 /// RX_VK_ENGINE_PARTS into groups_on (unset or empty: every group), each name it gives that is no group logged; the groups on, as text
 std::string read_parts() {
     const char* v = getenv("RX_VK_ENGINE_PARTS");
@@ -242,8 +366,8 @@ bool engine_group_on(uint32_t group) { return group < 64 && (groups_on >> group 
 const MkwVkEngine& engine_table_raw() {
     static const MkwVkEngine table = [] {
         static MkwVkEngine t{MKWVK_ENGINE_VERSION, sizeof(MkwVkEngine), list_begin, list_end, list_discard, bind_buffers,
-                             bind_handles, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                             nullptr, nullptr};
+                             bind_handles, bind_program, eng_dispatch, dispatch_indirect, barrier, event_signal, event_wait,
+                             report_counter, copy_texture, nullptr, nullptr};
         // (each entry's exceptions said and stopped on, not left to the game's Rust: renderer_guard.h's rule for the table)
 #define MKWVK_ENGINE_GUARD(m) cxx_escape::Entry<&MkwVkEngine::m>::wrap(t, "engine." #m)
         MKWVK_ENGINE_GUARD(list_begin);

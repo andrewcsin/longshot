@@ -1718,7 +1718,7 @@ bool cpu_signal_uncaptured(uint64_t gpu) {
     const auto it = ev_cpu_captures.find(gpu);
     return it != ev_cpu_captures.end() && it->second >= begun;
 }
-uint64_t ts_anchor_ns = 0;   // (the last present's time: counter timestamps are scaled from it)
+std::atomic<uint64_t> ts_anchor_ns{0};   // (the last present's time: counter timestamps are scaled from it)
 
 /// (longshot) The binding of up to n bytes of guest memory from gpu that one import holds, n cut to its length: all of it when an
 /// import can hold it; else the part in the game pool holding gpu (a range across two pools has no import: pool_lookup), or,
@@ -1876,6 +1876,70 @@ void state_gens_fresh(NvnState& s, uint64_t* ubo_gen) {
     s.bind_gen = base, s.rt_serial = base;
     for (int k = 0; k < kNvnStages; k++) s.tex_gen[k] = base, s.ssbo_gen[k] = base;
     for (int k = 0; k < 8; k++) ubo_gen[k] = base;
+}
+ReplayStateScope::ReplayStateScope(NvnState& s, uint64_t* ubo_gen) {
+    ReplayStream& rs = rstream();
+    prev_state = rs.cur_state;
+    prev_ubo_gen = rs.cur_ubo_gen;
+    rs.cur_state = &s;
+    rs.cur_ubo_gen = ubo_gen;
+}
+ReplayStateScope::~ReplayStateScope() {
+    ReplayStream& rs = rstream();
+    rs.cur_state = prev_state;
+    rs.cur_ubo_gen = prev_ubo_gen;
+}
+void report_counter_write(uint64_t type, uint64_t addr, uint64_t samples_passed, uint64_t rec[2]) {
+    const bool flag_written = (type & NVN_COUNTER_WRITTEN) != 0;   // (a clear flag: nvn_native.c wrote it as it was recorded)
+    const bool samples = (uint32_t)type == NVN_COUNTER_TYPE_SAMPLES_PASSED;
+    // (timestamps on the guest tick clock in counter ticks (19.2 MHz, nvnDeviceGetTimestampInNanoseconds
+    // converts), the replay's time; occlusion counts grow with every draw, as in the WebGPU renderer)
+    // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 4: GPU timestamps drive dynamic resolution)
+    // (the GPU's time as the game measures it: from the frame's present on, at RX_VK_TS_SCALE (default 0.1)
+    // times the real clock. The reports are written as the replay records them, so the real clock gave the
+    // replay's time and its lag, not the GPU's: MKW's dynamic resolution moved every frame (each new size a
+    // new set of ~20 render targets, re-registered textures, 20-25 ms of replay a frame) and kept low. The
+    // GPU takes 6-7 ms a frame at the resolution it then holds. RX_VK_TS_SCALE=1: the real clock;
+    // RX_VK_TS_GLOBAL=1: scaled from the start, not from each present.)
+    // (the timestamp_scale_milli setting, RX_VK_TS_SCALE in thousandths: 0 Auto, else n + 1)
+    static const double ts_scale = settings_start().timestamp_scale_milli > 0 ? (settings_start().timestamp_scale_milli - 1) / 1000.0 : 0.1;
+    static const bool ts_global = env_on("RX_VK_TS_GLOBAL");
+    static std::atomic<uint64_t> ts_base{0};
+    uint64_t ns = host->ticks() * 32;
+    if (ts_scale != 1.0) {
+        uint64_t base = 0;
+        if (ts_global) {
+            uint64_t expected = 0;
+            ts_base.compare_exchange_strong(expected, ns, std::memory_order_relaxed);
+            base = ts_base.load(std::memory_order_relaxed);
+        } else {
+            const uint64_t anchor = ts_anchor_ns.load(std::memory_order_relaxed);
+            base = std::min(ns, anchor ? anchor : ns);
+        }
+        ns = base + (uint64_t)((double)(ns - base) * ts_scale);
+    }
+    // (longshot) Every samples-passed report reads 4096: everything visible. The count of 16 a draw since the reset went
+    // up and down from frame to frame, and the game's sun visibility followed it: for one frame in ~70 the sunlight left the
+    // ground and the haze brightened over the whole picture (one-frame flicker, most of it at load-in; 30-52 per 2,700
+    // frames in Kokiri, 4-6 with this, RX 7900 GRE). RX_VK_OCC_FIXED=<n>: that value; -1: the per-draw count as before
+    static const int64_t occ_fixed = getenv("RX_VK_OCC_FIXED") ? atoll(getenv("RX_VK_OCC_FIXED")) : 4096;
+    rec[0] = samples ? (occ_fixed >= 0 ? (uint64_t)occ_fixed : samples_passed) : 0;
+    rec[1] = ns * 12 / 625;
+    // (written now, in stream order, not on the GPU timeline: SetRenderEnableConditional reads these words at
+    // replay time, and MKW gates clears with them as TOTK does (the CPU writes 1 to ask for a clear, the report
+    // after the clear resets it). A GPU-timeline write left the 1 in place for the stream's later conditions on
+    // the same words, depending on how far the GPU was: extra clears of the HDR target, black frames at random;
+    // and its late write could undo the game's next request. No pass ends for it either.)
+    if (flag_written) guest_cpu_write(addr + 8, rec + 1, 8);
+    else guest_cpu_write(addr, rec, sizeof(uint64_t) * 2);
+    memory_cpu_owned(host->gpu_guest(addr), sizeof(uint64_t) * 2);   // (vk_memory.cpp: kept out of the mirrors' write-backs)
+}
+TurfActorSnapshot replay_turf_actor() {
+    TurfActorSnapshot snapshot;
+    snapshot.actor_turf = sim_turf_pools_on();
+    if (snapshot.actor_turf && host->turf_actor_position)
+        snapshot.valid = host->turf_actor_position(snapshot.position) != 0;
+    return snapshot;
 }
 void ub_thread_off() {
     ub_limit = 0;
@@ -2290,42 +2354,11 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             // (longshot) the run of occlusion queries this report counts (RX_VK_OCC_QUERIES), closed
             const OccRun occ_run = occ_close(s, (uint32_t)c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED);
             const bool flag_written = (c.type & NVN_COUNTER_WRITTEN) != 0;   // (a clear flag: nvn_native.c wrote it as it was recorded)
-            const bool samples = (uint32_t)c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED;
-            // (timestamps on the guest tick clock in counter ticks (19.2 MHz, nvnDeviceGetTimestampInNanoseconds
-            // converts), the replay's time; occlusion counts grow with every draw, as in the WebGPU renderer)
-            // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 4: GPU timestamps drive dynamic resolution)
-            // (the GPU's time as the game measures it: from the frame's present on, at RX_VK_TS_SCALE (default 0.1)
-            // times the real clock. The reports are written as the replay records them, so the real clock gave the
-            // replay's time and its lag, not the GPU's: MKW's dynamic resolution moved every frame (each new size a
-            // new set of ~20 render targets, re-registered textures, 20-25 ms of replay a frame) and kept low. The
-            // GPU takes 6-7 ms a frame at the resolution it then holds. RX_VK_TS_SCALE=1: the real clock;
-            // RX_VK_TS_GLOBAL=1: scaled from the start, not from each present.)
-            // (the timestamp_scale_milli setting, RX_VK_TS_SCALE in thousandths: 0 Auto, else n + 1)
-            static const double ts_scale = settings_start().timestamp_scale_milli > 0 ? (settings_start().timestamp_scale_milli - 1) / 1000.0 : 0.1;
-            static const bool ts_global = env_on("RX_VK_TS_GLOBAL");
-            static uint64_t ts_base = 0;
-            uint64_t ns = host->ticks() * 32;
-            if (ts_scale != 1.0) {
-                const uint64_t base = ts_global ? (ts_base ? ts_base : (ts_base = ns)) : std::min(ns, ts_anchor_ns ? ts_anchor_ns : ns);
-                ns = base + (uint64_t)((double)(ns - base) * ts_scale);
-            }
-            // (longshot) Every samples-passed report reads 4096: everything visible. The count of 16 a draw since the reset went
-            // up and down from frame to frame, and the game's sun visibility followed it: for one frame in ~70 the sunlight left the
-            // ground and the haze brightened over the whole picture (one-frame flicker, most of it at load-in; 30-52 per 2,700
-            // frames in Kokiri, 4-6 with this, RX 7900 GRE). RX_VK_OCC_FIXED=<n>: that value; -1: the per-draw count as before
-            static const int64_t occ_fixed = getenv("RX_VK_OCC_FIXED") ? atoll(getenv("RX_VK_OCC_FIXED")) : 4096;
-            const uint64_t rec[2] = {samples ? (occ_fixed >= 0 ? (uint64_t)occ_fixed : s.samples_passed) : 0, ns * 12 / 625};
+            uint64_t rec[2];
+            report_counter_write(c.type, c.addr, s.samples_passed, rec);
             if (dump_on())
                 logf("vk: dump-op %03d REPORT_COUNTER type %d at %#llx: %llu", dump_seq(), (int)c.type,
                      (unsigned long long)c.addr, (unsigned long long)rec[0]);
-            // (written now, in stream order, not on the GPU timeline: SetRenderEnableConditional reads these words at
-            // replay time, and MKW gates clears with them as TOTK does (the CPU writes 1 to ask for a clear, the report
-            // after the clear resets it). A GPU-timeline write left the 1 in place for the stream's later conditions on
-            // the same words, depending on how far the GPU was: extra clears of the HDR target, black frames at random;
-            // and its late write could undo the game's next request. No pass ends for it either.)
-            if (flag_written) guest_cpu_write(c.addr + 8, rec + 1, 8);
-            else guest_cpu_write(c.addr, rec, sizeof rec);
-            memory_cpu_owned(host->gpu_guest(c.addr), sizeof rec);   // (vk_memory.cpp: kept out of the mirrors' write-backs)
             // (longshot) the GPU's count over it once its queries are done (occ_collect); a run whose count is not known is only
             // freed. The slot's report sequence moves on with every report
             occ_reported(occ_run, c.addr, rec[1], flag_written, rs.rec_cur_value);
@@ -2523,17 +2556,17 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             op_apply_push_const(s, u, a + sizeof u, avail >= sizeof u ? avail - (uint32_t)sizeof u : 0);
             break;
         }
-        case NOP_BARRIER:
+        case NOP_BARRIER: {
+            const int32_t bits = payload<int32_t>(a, avail);
             {
-                const int32_t bits = payload<int32_t>(a, avail);
                 std::lock_guard lk(st_barrier_flags_mu);
                 st_barrier_flags[bits]++;
             }
-            end_pass(cmd);
-            full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
+            barrier_for((uint32_t)bits, cmd);
             st_barriers++;
             mesh_conv_at_barrier(cmd, p + h.size, end);   // (RX_VK_MESH_CONV=2)
             break;
+        }
         // ---- work ----
         case NOP_CLEAR_COLOR:
             if (s.render_enabled) {
@@ -6186,7 +6219,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
                 }
             }
         }
-        ts_anchor_ns = host->ticks() * 32;
+        ts_anchor_ns.store(host->ticks() * 32, std::memory_order_relaxed);
         dump_present(presents);
         if (src && headset::on()) headset::present(r.cmd, {src, sw, sh, 1, crop}, value);
         if (src && (dev.offscreen || shots) && offscreen_init()) {
@@ -9666,13 +9699,7 @@ bool bh_cpu_wait_open() {
     }
     return false;
 }
-TurfActorSnapshot capture_turf_actor() {
-    TurfActorSnapshot snapshot;
-    snapshot.actor_turf = sim_turf_pools_on();
-    if (snapshot.actor_turf && host->turf_actor_position)
-        snapshot.valid = host->turf_actor_position(snapshot.position) != 0;
-    return snapshot;
-}
+TurfActorSnapshot capture_turf_actor() { return replay_turf_actor(); }
 void submit_q(const uint64_t* handles, int n, uint64_t queue) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("rx submit_q (game thread)");

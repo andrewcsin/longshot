@@ -4,8 +4,11 @@
 // each pool's and command buffer's state as a driver does, and the timeline is a pair of counters the case moves.
 // One case a run: a thread's contexts live as long as the thread, so each case starts from a fresh process.
 #include "engine_list.h"
+#include "census.h"
+#include "vk_draw.h"
 #include "vk_internal.h"
 #include "vk_state_apply.h"
+#include "vk_xfer.h"
 
 #include <array>
 #include <atomic>
@@ -23,6 +26,20 @@
 
 namespace mkwvk {
 Device dev;   // (vk_main.cpp's: a device handle and queue family the fakes are given back)
+const MkwVkHost* host = nullptr;
+
+static CensusCtx fake_ccx;
+CensusCtx::CensusCtx() = default;
+CensusCtx::~CensusCtx() = default;
+CensusCtx& ccx() { return fake_ccx; }
+void dispatch(VkCommandBuffer, NvnState&, uint32_t, uint32_t, uint32_t, uint64_t, const TurfActorSnapshot&) {}
+void end_pass(VkCommandBuffer) {}
+void full_barrier(VkCommandBuffer, const char*) {}
+void copy_t2t(VkCommandBuffer, NvnState&, const nvn_p_copy_tt&) {}
+ReplayStateScope::ReplayStateScope(NvnState&, uint64_t*) {}
+ReplayStateScope::~ReplayStateScope() = default;
+void report_counter_write(uint64_t, uint64_t, uint64_t, uint64_t rec[2]) { rec[0] = 0, rec[1] = 0; }
+TurfActorSnapshot replay_turf_actor() { return {}; }
 
 // (vk_replay.cpp's timeline, faked: what a submission sent last signals, and what the GPU has done)
 std::atomic<uint64_t> fake_sent{0}, fake_done{0};

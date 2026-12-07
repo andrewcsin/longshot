@@ -78,4 +78,18 @@ void op_apply_push_const(NvnState& s, const nvn_p_push_const& p, const uint8_t* 
 /// of the state ops above: true; false for every other op, a corrupt one with high bits set too (s untouched)
 bool op_apply(NvnState& s, uint32_t op, const uint8_t* a, uint32_t avail);
 
+#ifndef VK_DEFINE_HANDLE
+typedef struct VkCommandBuffer_T* VkCommandBuffer;
+#endif
+void end_pass(VkCommandBuffer cmd);
+void full_barrier(VkCommandBuffer cmd, const char* why);
+/// Maps NVN barrier bits (nvnCommandBufferBarrier) as the replay's NOP_BARRIER does: a full barrier outside any render pass
+uint32_t barrier_flags_map(uint32_t flags);
+inline void barrier_for(uint32_t flags, VkCommandBuffer cmd) {
+    if (barrier_flags_map(flags)) {
+        end_pass(cmd);
+        full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
+    }
+}
+
 } // namespace mkwvk

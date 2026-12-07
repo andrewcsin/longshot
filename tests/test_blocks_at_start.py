@@ -5,7 +5,11 @@ them (a vkAllocateMemory each, ~170 ms on AMD's Windows driver). Compacted, whic
 pool of their own: the blocks made at the start stayed empty in the images' pool, counted by the driver and of no use to a
 texture, and the budget's hold cut the textures by as much. On an 8 GB RTX 3070 Castle Town Market ran at 31-36 fps against
 54-56 with RX_VK_IMAGE_PREALLOC=0 (#2690). The rule (gpu/vk/vram_compact.h) is compiled and run for 2 to 32 GB cards, with
-what the budget's hold alone leaves the textures either way, and vk_vma.cpp and vk_texture.cpp are checked to use it. No GPU or game.
+what the budget's hold alone leaves the textures either way, and vk_vma.cpp and vk_texture.cpp are checked to use it.
+
+#3259 gave the images' pool blocks of 8 MB while the textures are compacted, and with them the image_block_mb setting
+(RX_VK_IMAGE_BLOCK_MB) had no effect on that pool: the part had no switch of its own. Set, the setting sizes the images' pool's
+blocks again (=32: as before #3259), checked with the setting set and unset, compacted or not. No GPU or game.
 
 python -I -B tests/test_blocks_at_start.py [--cxx g++] [--source /path/to/source/tree]
 """
@@ -48,6 +52,10 @@ def check_source(source):
     # (the images' pool only when the textures are made there, RX_VK_COMPACT=0; else the textures' own)
     need("vk_vma.cpp: images_pool()", block(vma, "VmaPool images_pool() {"),
          ['make_pool(pi, blocks_at_start(!vram_compact::enabled(getenv("RX_VK_COMPACT"))), image_pool)', "made at the start"])
+    # (an image bigger than a block a memory object of its own only beside the 8 MB blocks; image_block_mb set, where VMA
+    # puts it, as before #3259; and each one logged with its time, a vkAllocateMemory of its own)
+    need("vk_vma.cpp: create_image()", block(vma, "bool create_image(const VkImageCreateInfo& ci"),
+         ["if (pool == image_pool && image_pool_small && !dedicated)", "a memory object of its own in %.1f ms (%d so far)"])
     need("vk_vma.cpp: textures_pool()", block(vma, "VmaPool textures_pool() {"),
          ["texture_pool_kept = make_pool(pi, blocks_at_start(true), texture_pool) * image_block();", "(%llu at start)"])
     # (no room for the blocks: the pool empty, as before them)
@@ -103,13 +111,18 @@ size_t requested[8]{};
 uint64_t requested_block[8]{};
 Pool pools[8]{};
 VmaPool image_pool{}, texture_pool{}, texture_small_pool{};
-bool image_pool_tried{}, texture_pool_tried{};
+bool image_pool_tried{}, texture_pool_tried{}, image_pool_small{};
 uint64_t texture_pool_kept{};
 uint64_t image_block() { return 128ull << 20; }
 const char* compact_env;
 const char* prealloc_env;   // (RX_VK_IMAGE_PREALLOC's text: the image_prealloc_blocks setting is it plus one)
-struct { int image_prealloc_blocks; } settings;
-const auto& settings_start() { settings.image_prealloc_blocks = prealloc_env ? std::atoi(prealloc_env) + 1 : 0; return settings; }
+const char* block_env;   // (RX_VK_IMAGE_BLOCK_MB's text: the image_block_mb setting, which image_block() above returns when set)
+struct { int image_prealloc_blocks, image_block_mb; } settings;
+const auto& settings_start() {
+    settings.image_prealloc_blocks = prealloc_env ? std::atoi(prealloc_env) + 1 : 0;
+    settings.image_block_mb = block_env ? std::atoi(block_env) : 0;
+    return settings;
+}
 const char* priority_env;
 const char* test_getenv(const char* name) {
     if (!std::strcmp(name, "RX_VK_COMPACT")) return compact_env;
@@ -134,7 +147,10 @@ int vmaCreatePool(int, const VmaPoolCreateInfo* info, VmaPool* pool) {
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL %s: %s\n", argv[1], #x); return 1; } } while (0)
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
-    const bool compact = std::strcmp(argv[1], "compaction-off") != 0 && std::strcmp(argv[1], "priority-compaction-off") != 0;
+    const bool compact = std::strcmp(argv[1], "compaction-off") != 0 && std::strcmp(argv[1], "priority-compaction-off") != 0 &&
+                         std::strcmp(argv[1], "block-set-compaction-off") != 0;
+    const bool block_set = !std::strncmp(argv[1], "block-set", 9);
+    if (block_set) block_env = "128";
     const bool priority = !std::strncmp(argv[1], "priority", 8);
     compact_env = compact ? nullptr : "0";
     if (priority) priority_env = "1";
@@ -157,6 +173,8 @@ int main(int argc, char** argv) {
         CHECK(utility->info.minBlockCount == (compact || fail_prealloc ? 0 : wanted));
         CHECK(sampled->info.minBlockCount == (fail_prealloc ? 0 : wanted));
         CHECK(sampled->info.memoryTypeIndex == 7 && sampled->info.blockSize == image_block());
+        // (the images' pool, compacted: the scratch images and DLSS's in blocks of 8 MB, unless image_block_mb is set)
+        CHECK(utility->info.blockSize == (compact && !block_set ? 8ull << 20 : image_block()));
         // (RX_VK_MEMORY_PRIORITY: no pool is left at VMA's zero, the lowest. The textures' own pool is under the rest with
         // the switch on; the images' pool, the textures' too with RX_VK_COMPACT=0, stays where the driver puts memory)
         CHECK(utility->info.priority == 0.5f);
@@ -205,7 +223,7 @@ def main():
                         str(exe)], check=True)
         failures = 0
         for case in ("default", "compaction-off", "override", "prealloc-off", "fallback", "failed-pool", "integrated",
-                     "priority", "priority-compaction-off"):
+                     "priority", "priority-compaction-off", "block-set", "block-set-compaction-off"):
             failures += subprocess.run([str(pools), case]).returncode != 0
         if failures:
             raise SystemExit(f"{failures} pool constructor cases failed")

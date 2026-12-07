@@ -1,8 +1,11 @@
 // bc_keep (gpu/vk/bc_keep.h): the cap, a BC level's bytes, and the kept copies (found by blocks and shape, least recently
-// used out first). tests/test_bc_keep.py
+// used out first); and vk_texture.cpp's keep_give_back, cut out by tests/test_bc_keep.py into keep_give_back.inc, with
+// stand-ins. tests/test_bc_keep.py
 #include "../gpu/vk/bc_keep.h"
 
+#include <atomic>
 #include <cstdio>
+#include <mutex>
 #include <vector>
 
 static int failures = 0;
@@ -12,6 +15,23 @@ static void expect(bool ok, const char* what) {
         failures++;
     }
 }
+
+namespace give_back {   // (keep_give_back's world: the kept copies, and keep_cap counting its calls)
+struct KeptBc {
+    int id = 0;
+};
+std::mutex keep_mu;
+bc_keep::Kept<KeptBc> kept_bc;
+std::vector<KeptBc> keep_dead;
+std::atomic<bool> keep_gone{false};
+int cap_asked = 0;
+uint64_t keep_cap() {
+    cap_asked++;
+    return keep_gone ? 0 : 256ull << 20;
+}
+void logf(const char*, ...) {}
+#include "keep_give_back.inc"
+} // namespace give_back
 
 int main() {
     constexpr uint64_t MB = 1ull << 20, GB = 1ull << 30;
@@ -111,6 +131,20 @@ int main() {
     expect(!p.fits(3, 9 * MB), "one image over the whole budget is never kept");
     p.spend(MB);
     expect(p.presents_copying() == 2 && p.most_bytes() == 8 * MB, "two presents copied, 8 MB at most");
+
+    {   // (memory pressure before the first eviction that could keep one: nothing to give, and the cap not decided under it;
+        // after it, every kept copy dropped and nothing kept again)
+        using namespace give_back;
+        keep_give_back();
+        expect(cap_asked == 0 && !keep_gone, "pressure before the first eviction: keep_cap not asked, nothing given back");
+        kept_bc.set_cap(keep_cap());
+        cap_asked = 0;
+        std::vector<KeptBc> none;
+        kept_bc.put(1, a, 100, KeptBc{7}, none);
+        keep_give_back();
+        expect(keep_gone && kept_bc.size() == 0 && keep_dead.size() == 1 && keep_dead[0].id == 7,
+               "pressure after it: the kept copy dropped, nothing kept again");
+    }
 
     if (failures) return 1;
     std::printf("bc_keep: all checks passed\n");

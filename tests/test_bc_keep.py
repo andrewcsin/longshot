@@ -1,6 +1,8 @@
-"""Compile and run the rules of the BC images kept in system memory (gpu/vk/bc_keep.h: the cap, the bytes, the kept copies;
-no game/GPU), and check that vk_texture.cpp still keeps an evicted one before its end, takes it back at a first upload, takes
-its cap from the Texture RAM cache setting and gives its memory back under memory pressure."""
+"""Compile and run the rules of the BC images kept in system memory (gpu/vk/bc_keep.h: the cap, the cap of fewer blocks made,
+the bytes, the kept copies, none over a block; no game/GPU) and vk_texture.cpp's keep_give_back, cut out with stand-ins (nothing
+asked before the first eviction), and check that vk_texture.cpp still keeps an evicted one before its end, takes it back at a
+first upload, takes its cap from the Texture RAM cache setting and the blocks made, makes their memory on a cxx_escape thread
+and gives it back under memory pressure."""
 import argparse
 import subprocess
 import tempfile
@@ -63,6 +65,8 @@ def check_source():
     capped = store.find("kept_bc.set_cap(std::min(kept_bc.cap_bytes(), keep_pool_cap.load(")
     if capped < 0 or capped > store.index("kept_bc.make_room(total, dropped);"):
         raise SystemExit("keep_store no longer caps the kept copies at what the blocks made hold, before making room")
+    if "keep_pool.load(std::memory_order_acquire) ? keep_ahead_bytes() : 0" not in src:
+        raise SystemExit("keep_ahead_bytes (and its keep_cap) is asked before the kept images' memory is there")
 
 
 def main():
@@ -70,9 +74,11 @@ def main():
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     check_source()
+    src = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="bc-keep-") as tmp:
+        (Path(tmp) / "keep_give_back.inc").write_text(block(src, "void keep_give_back() {") + "\n", encoding="utf-8")
         exe = Path(tmp) / "bc-keep"
-        subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror",
+        subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I", tmp,
                         str(ROOT / "tests/test_bc_keep.cpp"), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 

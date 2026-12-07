@@ -3703,8 +3703,8 @@ VmaPool keep_memory(uint64_t cap) {
 }
 uint64_t system_ram_bytes(), available_ram_bytes();   // (below)
 std::atomic<bool> keep_gone{false};   // (given back under memory pressure, keep_give_back: nothing kept again this run)
-/// The memory kept at most, decided at the first eviction (its first call: keep_store), so Auto's quarter of the memory
-/// available is the memory available then
+/// The memory kept at most, decided at the first eviction (its first call: keep_store; keep_give_back and keep_ahead_bytes
+/// wait for that), so Auto's quarter of the memory available is the memory available then
 uint64_t keep_cap() {
     static const uint64_t cap = [] {
         const int32_t setting = settings_start().texture_ram_cache;
@@ -3896,6 +3896,11 @@ void keep_frame(uint64_t completed) {
 /// dropped and its memory given back once the GPU is done with them (keep_frame); nothing is kept again this run, as the
 /// capture arena's blocks given back (cap_arena_give_back)
 void keep_give_back() {
+    {   // (before the first eviction that could keep one: nothing taken, and keep_cap, decided then, is not decided here
+        // under pressure, when Auto's quarter of the memory available would be next to none)
+        std::lock_guard lk(keep_mu);
+        if (!kept_bc.cap_bytes()) return;
+    }
     if (!keep_cap() || keep_gone.exchange(true)) return;   // (Off, or given back already: nothing to give, no line)
     std::vector<KeptBc> dropped;
     {
@@ -9041,7 +9046,8 @@ void texture_frame(uint64_t completed) {
         run();
     }
     VkCommandBuffer keep_cmd = VK_NULL_HANDLE;   // (the BC images kept in system memory: keep_store)
-    if (const uint64_t ahead = keep_ahead_bytes(); ahead && keep_pool.load(std::memory_order_acquire)) {   // (keep_ahead_bytes)
+    // (keep_ahead_bytes; once the kept images' memory is there only: its keep_cap is decided by the first eviction, not a sweep)
+    if (const uint64_t ahead = keep_pool.load(std::memory_order_acquire) ? keep_ahead_bytes() : 0) {
         std::unordered_set<const Texture*> going;   // (these copy below, if at all)
         for (const Evict& e : evict) going.insert(e.tex);
         uint64_t copied = 0;

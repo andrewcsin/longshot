@@ -1,5 +1,7 @@
 """Low physical RAM on Linux must warn even when swap makes the commit limit large.
 
+An AMD APU's own video memory (the BIOS's UMA frame buffer: a BC-250's 16 GB shared with the GPU) is memory the board has
+but Linux does not report as RAM; it counts toward the floor here, from a fake /sys/class/drm and a fake driver query.
 Extract the production warning and boot call. Authored memory-query and UI spies
 exercise the exact 7639 MiB RAM + 32767 MiB swap report, boundaries, query failure,
 unit conversion and headless behavior. Windows retains its RAM + page-file rule.
@@ -13,6 +15,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the test's folder off the path)
+from srccut import between
 
 RUN_ALL_ARGS = ["--cc", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +43,14 @@ FIXTURE = r"""
 #include <stdlib.h>
 #include <string.h>
 #include "longshot_env.h"
+#include <stdint.h>
+#if defined(__linux__) && !defined(_WIN32)
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 /* Preserve the real host's environment API before selecting a policy. No
    production condition is changed: _WIN32 selects its existing Windows path. */
 #ifdef _WIN32
@@ -52,7 +65,7 @@ static int query_failed, boxes;
 static unsigned mem_unit = 1;
 static int sdl_loads;
 #endif
-static char last_log[1024], box_text[512];
+static char last_log[1024], box_text[1024];
 #ifdef _WIN32
 /* The notice only reads these fields. A union leaves its sizeof initializer
    warning-free without replacing the function under test. */
@@ -74,6 +87,27 @@ static int sysinfo(struct sysinfo *m) {
     m->totalswap = (swap_mb << 20) / mem_unit;
     m->mem_unit = mem_unit;
     return query_failed;
+}
+#endif
+/* A fake /sys/class/drm and /dev/dri (a folder each) and a fake driver query: the production code reads them through these. */
+#define HOS_DRM_SYSFS "@@SYSFS@@"
+#define HOS_DRM_DEV "@@DEV@@"
+#define HOS_DRM_IOCTL fake_ioctl
+#if defined(__linux__) && !defined(_WIN32)
+static int fake_apu, fake_ioctl_fails, ioctls;
+__attribute__((unused)) static int fake_ioctl(int fd, unsigned long request, void *arg) {
+    (void)request;
+    ++ioctls;
+    if (fake_ioctl_fails) return -1;
+    struct { uint64_t pointer; uint32_t size, query; } *req = arg;
+    char link[64], target[512] = "";
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    if (readlink(link, target, sizeof target - 1) < 0) return -1;
+    memset((void *)(uintptr_t)req->pointer, 0, req->size);
+    /* the first card is the APU when fake_apu is set; the second is always a discrete card */
+    if (fake_apu && strstr(target, "renderD128") && req->query == 0x16 && req->size >= 144)
+        *(uint64_t *)((char *)(uintptr_t)req->pointer + 136) = 1;
+    return 0;
 }
 #endif
 #define MB_OK 0
@@ -146,6 +180,50 @@ int main(void) {
         }
         printf("PASS: %llu MiB RAM + %llu MiB swap, warning=%d, visible/headless\n", ram_mb, swap_mb, expected);
     }
+
+#if defined(__linux__) && !defined(_WIN32)
+    /* An APU's own video memory counts toward the floor: 7639 MiB of RAM, and what each fake card keeps for itself. */
+    static const struct { const char *name; const char *vendor; unsigned long long vram_mb; int apu, ioctl_fails, second; int warn;
+                          const char *why; } gpus[] = {
+        {"none", 0, 0, 0, 0, 0, 1, "no card at all: the RAM alone decides"},
+        {"BC-250 8 GiB", "0x1002", 8192, 1, 0, 0, 0, "an APU keeping 8 GiB for itself: 7.5 + 8 GiB is enough"},
+        {"APU 2601 MiB", "0x1002", 2601, 1, 0, 0, 0, "exactly the floor (7639 + 2601 = 10240)"},
+        {"APU 2600 MiB", "0x1002", 2600, 1, 0, 0, 1, "one MiB under the floor"},
+        {"APU 512 MiB", "0x1002", 512, 1, 0, 0, 1, "a small carve-out leaves the PC short"},
+        {"discrete 16 GiB", "0x1002", 16384, 0, 0, 0, 1, "a discrete card's video memory is not system memory"},
+        {"other vendor", "0x10de", 16384, 1, 0, 0, 1, "only AMD's amdgpu is read"},
+        {"query fails", "0x1002", 8192, 1, 1, 0, 1, "a failed driver query keeps the warning"},
+        {"APU and discrete", "0x1002", 512, 1, 0, 1, 1, "a discrete card beside an APU adds nothing"},
+    };
+    for (size_t i = 0; i < sizeof gpus / sizeof *gpus; ++i) {
+        char cmd[512];
+        snprintf(cmd, sizeof cmd, "rm -rf '%s' '%s' && mkdir -p '%s' '%s'", HOS_DRM_SYSFS, HOS_DRM_DEV, HOS_DRM_SYSFS, HOS_DRM_DEV);
+        CHECK(!system(cmd), "could not make the fake folders");
+        if (gpus[i].vendor) {
+            for (int card = 0; card < 1 + gpus[i].second; ++card) {
+                const char *node = card ? "renderD129" : "renderD128";
+                const unsigned long long mb = card ? 16384 : gpus[i].vram_mb;
+                snprintf(cmd, sizeof cmd, "mkdir -p '%s/%s/device' && echo %s > '%s/%s/device/vendor' && echo %llu > '%s/%s/device/mem_info_vram_total' && touch '%s/%s'",
+                         HOS_DRM_SYSFS, node, card ? "0x1002" : gpus[i].vendor, HOS_DRM_SYSFS, node, mb << 20, HOS_DRM_SYSFS, node, HOS_DRM_DEV, node);
+                CHECK(!system(cmd), "could not make a fake card");
+            }
+        }
+        ram_mb = 7639, swap_mb = 0;
+        fake_apu = gpus[i].apu, fake_ioctl_fails = gpus[i].ioctl_fails, ioctls = 0;
+        headless("0"); boxes = 0; last_log[0] = box_text[0] = 0; sdl_loads = 0;
+        memory_notice();
+        printf("%s: %s\n", boxes == gpus[i].warn ? "PASS" : "FAIL", gpus[i].why);
+        CHECK(boxes == gpus[i].warn, "wrong warning decision with a GPU's own memory");
+        CHECK((strstr(last_log, "LOW MEMORY") != NULL) == gpus[i].warn, "wrong boot log decision with a GPU's own memory");
+        if (gpus[i].vendor && gpus[i].vram_mb == 8192) {
+            char want[64];
+            snprintf(want, sizeof want, "%llu MB", gpus[i].vram_mb);
+            CHECK(strstr(last_log, "7639 MB of memory") && strstr(last_log, want), "the boot log does not say what was counted");
+        }
+        if (gpus[i].warn && gpus[i].apu && !gpus[i].ioctl_fails && gpus[i].vendor && !strcmp(gpus[i].vendor, "0x1002"))
+            CHECK(strstr(box_text, "keeps for itself"), "the warning does not say it counted the GPU's own memory");
+    }
+#endif
     ram_mb = 7639, swap_mb = 32767;
 #ifndef _WIN32
     mem_unit = 4096;
@@ -161,6 +239,42 @@ int main(void) {
 """
 
 
+ABI = r"""
+#include <dirent.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include <libdrm/amdgpu_drm.h>
+@@CODE@@
+_Static_assert(HOS_AMDGPU_FLAGS_AT == offsetof(struct drm_amdgpu_info_device, ids_flags), "ids_flags moved");
+_Static_assert(sizeof(struct hos_amdgpu_info) == sizeof(struct drm_amdgpu_info), "the query's size changed");
+_Static_assert(HOS_AMDGPU_DEV_INFO_QUERY == AMDGPU_INFO_DEV_INFO, "the device-info query changed");
+_Static_assert(HOS_AMDGPU_FUSION == AMDGPU_IDS_FLAGS_FUSION, "the APU flag changed");
+_Static_assert(HOS_AMDGPU_INFO_REQUEST == DRM_IOCTL_AMDGPU_INFO, "the info ioctl changed");
+int main(void) { return 0; }
+"""
+
+
+def abi_against_driver_header(cc, unified, tmp):
+    """The hand-written query matches the kernel's header, where one is installed (the production code carries no header)"""
+    if not Path("/usr/include/libdrm/amdgpu_drm.h").exists():
+        print("note: no libdrm headers here; the driver query's layout was not compared with the kernel's")
+        return
+    c, exe = tmp / "abi.c", tmp / "abi.exe"
+    c.write_text(ABI.replace("@@CODE@@", unified), encoding="utf-8")
+    r = subprocess.run([cc, "-x", "c", "-std=gnu11", "-Wall", "-Wno-unused-function", "-I", "/usr/include", str(c), "-o", str(exe)],
+                       capture_output=True, text=True, timeout=120)
+    if r.returncode:
+        print(r.stdout + r.stderr)
+        raise SystemExit("FAIL: the AMD driver query does not match the kernel's header")
+    print("PASS: the AMD driver query matches libdrm's header")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cc", default="gcc")
@@ -174,14 +288,17 @@ def main():
     if "#include <sys/sysinfo.h>" not in src:
         raise SystemExit("FAIL: host/hos_main.c reads Linux's memory without <sys/sysinfo.h>")
     define = next(line for line in src.splitlines() if line.startswith("#define HOS_MEMORY_NEEDED_MB"))
-    code = "\n".join((define, block(src, "static int memory_notice_text("), block(src, "static void memory_notice(void) {")))
+    begin, end = "/* unified GPU memory: begin */", "/* unified GPU memory: end */"
+    unified = between(src, begin, end) if begin in src else ""   # (missing: the cases fail on the decision, not on a build)
+    code = "\n".join((define, unified, block(src, "static int memory_notice_text("), block(src, "static void memory_notice(void) {")))
     variants = [("native", [])]
     if sys.platform.startswith("linux"):
         variants.append(("windows-policy-on-linux", ["-DTEST_WINDOWS_POLICY"]))
     with tempfile.TemporaryDirectory(prefix="low-memory-") as tmp:
+        sysfs, dev = (Path(tmp) / "sys-class-drm").as_posix(), (Path(tmp) / "dev-dri").as_posix()
         for label, flags in variants:
             c, exe = Path(tmp) / (label + ".c"), Path(tmp) / (label + ".exe")
-            c.write_text(FIXTURE.replace("@@CODE@@", code), encoding="utf-8")
+            c.write_text(FIXTURE.replace("@@CODE@@", code).replace("@@SYSFS@@", sysfs).replace("@@DEV@@", dev), encoding="utf-8")
             command = [args.cc, "-x", "c", "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-O1", *flags,
                        "-I", str(ROOT / "gpu" / "vk" / "compat"), str(c), "-o", str(exe)]
             r = subprocess.run(command, capture_output=True, text=True, timeout=120)
@@ -193,6 +310,8 @@ def main():
             print(r.stdout, end="")
             if r.returncode:
                 raise SystemExit("FAIL: memory_notice " + label)
+        if unified and sys.platform.startswith("linux"):
+            abi_against_driver_header(args.cc, unified, Path(tmp))
     print("PASS: production low-memory decisions, exact counts, message, headless and boot wiring")
 
 

@@ -144,6 +144,12 @@ int main(int argc, char** argv) {
     // ... but where the RAM has room for start (kStartMb), a start that died there was not short of memory (a driver's
     // crash, a power cut): followed again (the review of #3370), as where the RAM is not known
     CHECK(!start_with("waits", 65536, nullptr, 0), "a start that died on 64 GB: the marker never followed again");
+    // closed before the title, that retried start puts the death back, not its number (UINT32_MAX MB, which no RAM has
+    // room for: the marker never followed again)
+    programs_start_closed();
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == load_default::kCostDied,
+          "a close after a retried start that died did not put the death back");
+    CHECK(!start_with("waits", 65536, nullptr, 0), "after that close, the marker never followed again on 64 GB");
     CHECK(!start_with("lacked", 32768, nullptr, 0), "a start that died on 32 GB: the lacked marker never followed again");
     CHECK(!start_with("waits", 0, nullptr, 0), "a start that died, the RAM not known: the marker never followed again");
     CHECK(start_with("lacked", 24576, nullptr, 0), "a start that died on 24 GB (no room for kStartMb) followed again");
@@ -227,6 +233,12 @@ int main(int argc, char** argv) {
     CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == load_default::kCostNone,
           "a preparation marked a start before the title");
     CHECK(start_with("lacked", 65536, nullptr), "a preparation took the lacked marker");
+    // ... and where the compressed cache takes it to start all the same, it marks no start before the title
+    setenv_portable("RX_VK_PROGRAM_CACHE_ZSTD", "1");
+    start_with("waits", 65536, nullptr);
+    unsetenv_portable("RX_VK_PROGRAM_CACHE_ZSTD");
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == load_default::kCostNone,
+          "a preparation with RX_VK_PROGRAM_CACHE_ZSTD marked a start before the title");
     // ... and with RX_VK_LOAD=start, its loads are not a start's: nothing measured
     CHECK(!start_with(nullptr, 16384, "start"), "RX_VK_LOAD=start lost in a preparation");
     g_private_mb = 2000;

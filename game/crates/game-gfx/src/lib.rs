@@ -60,7 +60,7 @@ pub fn locations() -> Option<&'static dyn Locations> {
 const SITES: [&[(&str, SiteFn)]; parts::GROUPS.len()] = [compute::SITES];
 
 static COMPUTE_ACTIVE: AtomicBool = AtomicBool::new(false);
-static PRESENT_COUNT: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_COMPUTE_PRESENTS: AtomicU64 = AtomicU64::new(0);
 
 const SWITCH: &str = "RX_VK_ENGINE";
 const PARTS: &str = "RX_VK_ENGINE_PARTS";
@@ -98,18 +98,19 @@ pub fn callbacks(locs: &'static dyn Locations) -> Vec<(&'static str, SiteFn)> {
     out
 }
 
-/// Present-end maintenance when engine groups are active: discards any compute lists begun and not submitted,
-/// and logs the E1 summary once at 300 presents.
+/// Present-end maintenance when engine groups are active: advances the recording epoch (without touching
+/// another thread's active command pools) and logs the E1 summary once at 300 active compute presents.
 pub fn on_present() {
     if !COMPUTE_ACTIVE.load(Ordering::Acquire) {
         return;
     }
-    if let Some(b) = engine::backend() {
-        compute::life::frame_end_discard(b);
+    objects::bump_epoch();
+    let (submitted, fallbacks, first_site) = compute::life::stats();
+    if submitted == 0 && fallbacks == 0 {
+        return;
     }
-    let presents = PRESENT_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    let presents = ACTIVE_COMPUTE_PRESENTS.fetch_add(1, Ordering::Relaxed) + 1;
     if presents == 300 {
-        let (submitted, fallbacks, first_site) = compute::life::stats();
         if let Some(site) = first_site
             && fallbacks > 0
         {

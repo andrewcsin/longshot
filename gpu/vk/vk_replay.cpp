@@ -3563,6 +3563,13 @@ bool run_engine_submit(engine::EngList* l, uint64_t value, uint64_t queue, bool 
     draw_state_disturbed();
     if (pushed.load() < value) pushed = value;
     st_submits++;
+    if (l->pool_retire) {
+        const uint64_t retire_val = signal ? at : std::max(value, signaled + 1);
+        uint64_t cur = l->pool_retire->load(std::memory_order_relaxed);
+        while (cur < retire_val &&
+               !l->pool_retire->compare_exchange_weak(cur, retire_val, std::memory_order_release, std::memory_order_relaxed)) {}
+    }
+    if (l->pool_in_flight) l->pool_in_flight->fetch_sub(1, std::memory_order_release);
     delete l;
     return true;
 }

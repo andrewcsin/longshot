@@ -213,6 +213,11 @@ pub fn begin(g: &mut GuestCtx<'_>, b: &dyn Backend, locs: &dyn Locations) -> i32
         return 0;
     }
 
+    let abandoned = objects::discard_abandoned_on_thread(b);
+    if abandoned > 0 && objects::claim_discard_log_once() {
+        host_sys::log::warn(&format!("engine: compute: {abandoned} lists begun and not submitted"));
+    }
+
     let list_id = b.list_begin(&MkwVkEngListDesc { census_site: layout::BEGIN_CENSUS_SITE, secondary: 0, reserved: 0 });
     if list_id == ListId(0) {
         return 0;

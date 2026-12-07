@@ -30,10 +30,16 @@ uint64_t groups_on = 0;   // (bit g: kGroups[g] is on. Written once, before the 
 /// One of a thread's command pools: the command buffers of its lists whose frame value falls in its slot
 struct Pool {
     VkCommandPool pool = VK_NULL_HANDLE;
-    uint64_t retire = 0;   // (the highest frame value of a list ended from it since its reset: the GPU past it, it may reset)
-    uint32_t open = 0;     // (its lists begun and not yet ended or discarded: no reset under them)
+    std::atomic<uint64_t> retire{0};     // (highest timeline value of a list ended/submitted since its reset)
+    uint32_t open = 0;                   // (its lists begun and not yet ended or discarded: no reset under them)
+    std::atomic<uint32_t> in_flight{0};  // (submitted lists whose vkQueueSubmit2 has not finished yet: no reset while > 0)
     std::vector<VkCommandBuffer> free[2], used[2];   // (by level, primary and secondary; free: in the initial state)
 };
+
+void atomic_max(std::atomic<uint64_t>& dst, uint64_t v) {
+    uint64_t cur = dst.load(std::memory_order_relaxed);
+    while (cur < v && !dst.compare_exchange_weak(cur, v, std::memory_order_release, std::memory_order_relaxed)) {}
+}
 struct Pools {
     Pool slot[kFramesInFlight];
 };
@@ -109,13 +115,14 @@ VkCommandBuffer take(Pool& p, bool secondary) {
             return VK_NULL_HANDLE;
         }
     }
-    if (!p.open && (!p.used[0].empty() || !p.used[1].empty()) && vk_timeline_completed() >= p.retire &&
+    if (!p.open && p.in_flight.load(std::memory_order_acquire) == 0 && (!p.used[0].empty() || !p.used[1].empty()) &&
+        vk_timeline_completed() >= p.retire.load(std::memory_order_acquire) &&
         vkResetCommandPool(dev.device, p.pool, 0) == VK_SUCCESS) {
         for (int k = 0; k < 2; k++) {
             p.free[k].insert(p.free[k].end(), p.used[k].begin(), p.used[k].end());
             p.used[k].clear();
         }
-        p.retire = 0;
+        p.retire.store(0, std::memory_order_relaxed);
     }
     std::vector<VkCommandBuffer>& free = p.free[secondary];
     VkCommandBuffer cb = VK_NULL_HANDLE;
@@ -162,6 +169,8 @@ MkwVkEngList* list_begin(const MkwVkEngListDesc* d) {
     l->pool_slot = slot;
     l->secondary = secondary;
     l->owner = t.ctx;
+    l->pool_retire = &p.retire;
+    l->pool_in_flight = &p.in_flight;
     p.open++;
     return reinterpret_cast<MkwVkEngList*>(l);
 }
@@ -169,16 +178,24 @@ MkwVkEngList* list_begin(const MkwVkEngListDesc* d) {
 void list_end(MkwVkEngList* h) {
     if (!h) return;
     EngList& l = *eng_list(h);
+    if (!t_eng || !t_eng->pools || t_eng->ctx != l.owner) {
+        logf("vk: engine: list_end called off owner thread");
+        return;
+    }
     EngBind bind(l);
     vkEndCommandBuffer(l.cmd);
     Pool& p = pool_of(l);
-    p.retire = std::max(p.retire, l.frame_value);
+    atomic_max(p.retire, l.frame_value);
     p.open--;
 }
 
 void list_discard(MkwVkEngList* h) {
     if (!h) return;
     EngList* l = eng_list(h);
+    if (!t_eng || !t_eng->pools || t_eng->ctx != l->owner) {
+        logf("vk: engine: list_discard called off owner thread");
+        return;
+    }
     {
         EngBind bind(*l);
         vkEndCommandBuffer(l->cmd);   // (never submitted: its command buffer is the pool's again at its next reset)

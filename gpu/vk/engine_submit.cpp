@@ -46,6 +46,7 @@ uint64_t list_submit(MkwVkEngList* h, uint64_t queue_object) {
         delete l;
         return 0;
     }
+    if (l->pool_in_flight) l->pool_in_flight->fetch_add(1, std::memory_order_acq_rel);
     return replay_engine_submit_q(l, queue_object);
 }
 

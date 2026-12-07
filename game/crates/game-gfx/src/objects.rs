@@ -6,8 +6,9 @@
 //! carry a tagged handle `DEFERRED_HANDLE_TAG | (gen << 16) | slot` in `dl_entry+0x50`. Stale slots and wrapped
 //! generations are rejected by checking `gen` against the thread-safe slot table.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
 
 use guest::GuestCtx;
 
@@ -33,7 +34,7 @@ const MAX_SLOTS: usize = 0x1_0000;
 
 #[derive(Clone, Copy)]
 enum Entry {
-    Recording { list: ListId, cb: u64 },
+    Recording { list: ListId, cb: u64, owner: ThreadId, epoch: u64 },
     Deferred { list: ListId },
 }
 
@@ -84,6 +85,12 @@ const fn next_gen(generation: u32) -> u32 {
 
 static TABLE: Mutex<Table> = Mutex::new(Table::new());
 static DISCARD_LOGGED: AtomicBool = AtomicBool::new(false);
+static CURRENT_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Advances the global present epoch used to detect abandoned unsubmitted recordings on their owner thread.
+pub fn bump_epoch() {
+    CURRENT_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
 
 fn lock_table() -> MutexGuard<'static, Table> {
     TABLE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -133,7 +140,9 @@ pub fn mark_list(_g: &mut GuestCtx<'_>, cb: u64, l: ListId) {
     if mem::at(cb, 0, HEADER_BYTES).is_none() {
         return;
     }
-    let Some((slot, generation)) = lock_table().alloc(Entry::Recording { list: l, cb }) else {
+    let owner = std::thread::current().id();
+    let epoch = CURRENT_EPOCH.load(Ordering::Relaxed);
+    let Some((slot, generation)) = lock_table().alloc(Entry::Recording { list: l, cb, owner, epoch }) else {
         return;
     };
     if !write_header(cb, LIST_MAGIC, slot, generation, 0) {
@@ -196,14 +205,17 @@ pub fn take_deferred_list(h: u64) -> Option<ListId> {
     Some(list)
 }
 
-/// Discards all lists begun and still unsubmitted, clearing their CB headers, and returns how many were discarded.
-pub fn discard_unsubmitted(b: &dyn Backend) -> usize {
+fn discard_matching(b: &dyn Backend, pred: impl Fn(ThreadId, u64) -> bool) -> usize {
+    let cur_thread = std::thread::current().id();
     let mut stale = Vec::new();
     {
         let mut table = lock_table();
         for idx in 0..table.slots.len() {
             let s = &table.slots[idx];
-            if let Some(Entry::Recording { list, cb }) = s.entry {
+            if let Some(Entry::Recording { list, cb, owner, epoch }) = s.entry
+                && owner == cur_thread
+                && pred(owner, epoch)
+            {
                 stale.push((idx as u32, s.generation, list, cb));
                 table.retire(idx as u32);
             }
@@ -222,6 +234,18 @@ pub fn discard_unsubmitted(b: &dyn Backend) -> usize {
     n
 }
 
+/// Discards all lists begun and still unsubmitted on the calling thread, clearing their CB headers.
+pub fn discard_unsubmitted(b: &dyn Backend) -> usize {
+    discard_matching(b, |_, _| true)
+}
+
+/// Discards abandoned unsubmitted lists owned by the calling thread whose recording epoch is at least 2 behind
+/// [`bump_epoch`], keeping active same-frame or cross-thread lists untouched.
+pub fn discard_abandoned_on_thread(b: &dyn Backend) -> usize {
+    let now = CURRENT_EPOCH.load(Ordering::Relaxed);
+    discard_matching(b, |_, epoch| epoch.saturating_add(2) <= now)
+}
+
 /// Claims the one-shot log token for `frame_end_discard` (returns `true` only the first time).
 pub(crate) fn claim_discard_log_once() -> bool {
     !DISCARD_LOGGED.swap(true, Ordering::Relaxed)
@@ -234,6 +258,7 @@ pub fn reset_for_test() {
     table.slots.clear();
     table.free.clear();
     DISCARD_LOGGED.store(false, Ordering::Relaxed);
+    CURRENT_EPOCH.store(0, Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -333,5 +358,43 @@ mod tests {
         assert_eq!(mem::read::<u32>(DATA + 0x100, 0), Some(0x4244_4d43));
         assert!(t.calls().contains(&Call::ListDiscard(l1)));
         assert!(t.calls().contains(&Call::ListDiscard(l2)));
+    }
+
+    #[test]
+    fn cross_thread_and_epoch_discard_stays_on_owner_thread() {
+        let _guard = test_lock();
+        fake::reset();
+        reset_for_test();
+        fake::map(DATA, 0x1000);
+        let mut raw = guest::Ctx::zeroed();
+        let mut g = GuestCtx::new(&mut raw);
+        let t = Trace::new();
+        let l_worker = t.list_begin(&MkwVkEngListDesc::default());
+        let l_main = t.list_begin(&MkwVkEngListDesc::default());
+
+        let cb_worker = DATA;
+        let cb_main = DATA + 0x100;
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut r2 = guest::Ctx::zeroed();
+                let mut g2 = GuestCtx::new(&mut r2);
+                mark_list(&mut g2, cb_worker, l_worker);
+                assert_eq!(discard_abandoned_on_thread(&t), 0, "fresh recording must not be discarded");
+            });
+        });
+
+        mark_list(&mut g, cb_main, l_main);
+        assert_eq!(discard_unsubmitted(&t), 1, "must only discard calling thread's list");
+        assert!(t.calls().contains(&Call::ListDiscard(l_main)));
+        assert!(!t.calls().contains(&Call::ListDiscard(l_worker)));
+
+        // Re-mark on main thread at epoch 0, bump 2 epochs -> abandoned discard picks it up on owner thread.
+        let l_old = t.list_begin(&MkwVkEngListDesc::default());
+        mark_list(&mut g, DATA + 0x200, l_old);
+        bump_epoch();
+        assert_eq!(discard_abandoned_on_thread(&t), 0, "1 epoch old stays live across swap");
+        bump_epoch();
+        assert_eq!(discard_abandoned_on_thread(&t), 1, "2 epochs old discarded on owner thread");
+        assert!(t.calls().contains(&Call::ListDiscard(l_old)));
     }
 }

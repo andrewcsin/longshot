@@ -11,6 +11,7 @@
 // threads); a thread's pools are taken from, and given back to, a shared spare list only at its first list and at its end.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -60,6 +61,8 @@ struct EngList {
     uint8_t pool_slot = 0;   // (frame_value % kFramesInFlight: which of its thread's pools the command buffer came from)
     bool secondary = false;  // (a secondary command buffer: MkwVkEngListDesc's)
     DirectCtx* owner = nullptr;   // (the engine context of the thread that began it)
+    std::atomic<uint64_t>* pool_retire = nullptr;    // (retire watermark on the owning thread's Pool)
+    std::atomic<uint32_t>* pool_in_flight = nullptr; // (submitted-not-yet-retired count on the owning thread's Pool)
     std::vector<EngEvent> events;
     std::vector<Mark> marks;
 };

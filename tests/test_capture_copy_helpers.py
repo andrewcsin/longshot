@@ -76,11 +76,13 @@ static const auto& settings_start() {
     return fixture_settings;
 }
 static std::atomic<int> held{0};
+static const uint8_t* unreadable = nullptr;   // (a guest address the stub's copies fail on, as a page the OS refuses)
 static bool guarded_copy(void* dst, const void* src, size_t n) {
     if (hold_guest.load()) {
         held++;
         while (hold_guest.load()) std::this_thread::yield();
     }
+    if (unreadable && (const uint8_t*)src <= unreadable && unreadable < (const uint8_t*)src + n) return false;
     std::memcpy(dst, src, n);
     return true;
 }
@@ -139,6 +141,46 @@ int main() {
         hold_guest = false;
         held_caller.join();
         for (size_t i = 0; i < pages.size(); i++) CHECK(ok[i] && std::memcmp(out.data() + i * 4096, guest.data() + i * 4096, 4096) == 0);
+    }
+    {   // (a slow link's hashes, copy_pages(..., &cap): what is hashed is what the slot got; none for a copy that failed, for a
+        // page with no staging in a write-combined buffer, or past the slots; a kept vector longer than needed is not resized)
+        const int64_t n = 40;
+        std::vector<uint32_t> pages(n);
+        for (int64_t i = 0; i < n; i++) pages[i] = (uint32_t)(100 + i);
+        pages[7] = 4096 + 3;   // (outside the guest memory: not copied, ok 0)
+        unreadable = guest.data() + (uint64_t)pages[11] * 4096 + 5;   // (a page whose copy fails: ok 0 and no hash, in a run of good ones)
+        auto hashes_of = [&](const uint8_t* page) { uint64_t h[msync_diff::kBlocks]; msync_diff::page_hashes(page, h);
+                                                    return std::vector<uint64_t>(h, h + msync_diff::kBlocks); };
+        auto hashed_at = [&](Capture& cap, int64_t i) { const uint64_t* b = cap.bh.data() + (uint64_t)i * msync_diff::kBlocks;
+                                                        return std::vector<uint64_t>(b, b + msync_diff::kBlocks); };
+        for (int mode = 0; mode < 3; mode++) {   // (0: cached buffer, 1: write-combined with staging for the odd pages, 2: write-combined, no staging)
+            Capture cap;
+            cap.buf_cached = mode == 0;
+            cap.bh.assign((size_t)(n + 10) * msync_diff::kBlocks, 0xdeadbeef);   // (a kept vector, longer: its content is not read)
+            std::vector<uint8_t> out(n * 4096), ok(n), stage(n * 4096);
+            std::vector<int32_t> sidx(n, -1);
+            int32_t tn = 0;
+            for (int64_t i = 0; i < n; i++) if (i % 2) sidx[i] = tn++;
+            if (mode == 1) copy_pages(pages.data(), n, out.data(), ok.data(), stage.data(), sidx.data(), &cap);
+            else copy_pages(pages.data(), n, out.data(), ok.data(), nullptr, nullptr, &cap);
+            CHECK(cap.bh_ok.size() == (size_t)n && cap.bh.size() == (size_t)(n + 10) * msync_diff::kBlocks);
+            CHECK(!ok[7] && !cap.bh_ok[7] && !ok[11] && !cap.bh_ok[11]);
+            for (int64_t i = 0; i < n; i++) {
+                if (i == 7 || i == 11) continue;
+                CHECK(ok[i]);
+                const bool want = mode == 0 || (mode == 1 && sidx[i] >= 0);
+                CHECK((cap.bh_ok[i] != 0) == want);
+                if (want) CHECK(hashed_at(cap, i) == hashes_of(out.data() + i * 4096) && hashed_at(cap, i) == hashes_of(guest.data() + (uint64_t)pages[i] * 4096));
+            }
+        }
+        unreadable = nullptr;
+        Capture plain;   // (no capture to hash into: nothing made)
+        std::vector<uint8_t> out(n * 4096), ok(n);
+        copy_pages(pages.data(), n, out.data(), ok.data());
+        CHECK(plain.bh.empty() && plain.bh_ok.empty());
+        Capture empty;   // (a vector too short grows)
+        copy_pages(pages.data(), n, out.data(), ok.data(), nullptr, nullptr, &empty);
+        CHECK(empty.bh.size() == (size_t)n * msync_diff::kBlocks);
     }
     std::printf("PASS: copy_pairs and copy_pages share the helpers; each call returns with its own copies made, "
                 "its own parts run by itself when the helpers are busy\n");

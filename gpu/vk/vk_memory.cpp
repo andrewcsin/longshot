@@ -1364,6 +1364,22 @@ struct CapBuf {
     }
 };
 std::map<uint64_t, CapBuf> cap_bufs;
+// (longshot, a slow PCIe link) the hash vectors of the captures let go, kept for the next ones: a fresh 8 MB one a capture is
+// page faults and zeros on the game's thread, as the staging block's are (stage_get)
+std::mutex bh_mu;   // (a leaf lock)
+std::vector<std::vector<uint64_t>> bh_free;
+void bh_get(std::vector<uint64_t>& v) {
+    std::lock_guard lk(bh_mu);
+    if (bh_free.empty()) return;
+    v = std::move(bh_free.back());
+    bh_free.pop_back();
+}
+void bh_put(std::vector<uint64_t>&& v) {   // (at most four kept; none in the low-spec mode)
+    if (v.empty()) return;
+    static const bool low_spec = env_on("RX_VK_LOW_SPEC");
+    std::lock_guard lk(bh_mu);
+    if (!low_spec && bh_free.size() < 4) bh_free.push_back(std::move(v));
+}
 uint64_t cap_bytes = 0;
 constexpr size_t kKeep = 24;
 constexpr uint64_t kCapBytesMax = 768ull << 20;   // (and no more than this in them: loads capture hundreds of MB)
@@ -1587,6 +1603,7 @@ void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size
 }
 void cap_buf_retire(std::map<uint64_t, CapBuf>::iterator it) {
     cap_bytes -= it->second.size;
+    bh_put(std::move(it->second.bh));
     cap_buf_free(it->second.buffer, it->second.alloc, it->second.map, it->second.size);
     cap_bufs.erase(it);
 }
@@ -1638,6 +1655,16 @@ bool msync_diff_on() {
         return v;
     }();
     return on;
+}
+// (when a pool last synced by blocks, +1, in ms: msync_diff_pool) a capture hashes its pages only while some pool is syncing
+// by blocks (a pool the GPU writes or with a shadow never is), and only where a hash can be made at no cost (hash_source)
+std::atomic<int64_t> msd_diffable_ms{0};
+int64_t msd_now_ms() {
+    return (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() + 1;
+}
+bool msd_hash_wanted(bool hash_source) {
+    const int64_t at = msd_diffable_ms.load(std::memory_order_relaxed);
+    return hash_source && msync_diff_on() && at && msd_now_ms() - at < 5000;
 }
 // (longshot, on since the stutter fix) The big capture buffers made ahead, on a worker thread. A capture of a scene load holds
 // 16 to 256 MB of the pages the game wrote (texture storage), and its buffer was made on the game's thread, inside capture_make:
@@ -2686,7 +2713,7 @@ void copy_pages(const uint32_t* pages, int64_t n, uint8_t* out, uint8_t* ok, uin
     CopyPart w{pages, 0, n, out, ok};
     w.stage = stage, w.sidx = sidx;
     if (hashed) {   // (a slow link: the blocks' hashes too, msync_diff.h)
-        hashed->bh.resize((size_t)n * msync_diff::kBlocks);
+        if (hashed->bh.size() < (size_t)n * msync_diff::kBlocks) hashed->bh.resize((size_t)n * msync_diff::kBlocks);
         hashed->bh_ok.assign((size_t)n, 0);
         w.bh = hashed->bh.data(), w.bh_ok = hashed->bh_ok.data(), w.bh_from_out = hashed->buf_cached;
     }
@@ -2783,7 +2810,8 @@ std::unique_ptr<Capture> capture_make() {
     c->pages.clear(), c->copied.clear(), c->slots.clear(), c->nbytes = 0, c->late.clear(), c->late_pv.clear(), c->late_value = 0,
     c->late_done = 0, c->late_reached = 0;
     c->late_new.clear();
-    c->bh.clear(), c->bh_ok.clear();
+    c->bh_ok.clear();
+    if (c->bh.empty()) bh_get(c->bh);   // (its size kept: copy_pages grows it, and sets bh_ok where a hash is made)
     if (c->map) cap_buf_free(c->buffer, c->alloc, c->map, c->bsize), c->buffer = VK_NULL_HANDLE, c->map = nullptr;
     stage_put(*c);
     // (only the pools mirrored in VRAM, the ones the mirrors are filled from, and only their part of the write marks:
@@ -2883,7 +2911,7 @@ std::unique_ptr<Capture> capture_make() {
                 if (!tn || !stage_get(*c, (size_t)tn * 4096)) c->sidx.clear();
             }
             copy_pages(pages, n, (uint8_t*)c->map, ok.data(), c->sidx.empty() ? nullptr : c->stage.get(),
-                       c->sidx.empty() ? nullptr : c->sidx.data(), msync_diff_on() ? c.get() : nullptr);
+                       c->sidx.empty() ? nullptr : c->sidx.data(), msd_hash_wanted(c->buf_cached || !c->sidx.empty()) ? c.get() : nullptr);
             for (int64_t i = 0; i < n; i++)
                 if (ok[i]) c->copied.push_back(pages[i]), c->slots.push_back((uint32_t)i);
             c->nbytes = (size_t)n * 4096;
@@ -4185,11 +4213,10 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
         if (!c->bh_ok.empty()) {   // (a slow link: its blocks' hashes, but the late pages': their slots are copied again above, fixed
                                    // on the GPU or left to their reads, so their bytes are not the ones hashed)
             b.bh = std::move(c->bh), b.bh_ok = std::move(c->bh_ok);
-            for (uint32_t i : c->late)
-                if (i < b.bh_ok.size()) b.bh_ok[i] = 0;
+            msync_diff::drop_late(b.bh_ok, c->late);
             c->bh.clear(), c->bh_ok.clear();
         }
-        cap_bufs.emplace(g, b);
+        cap_bufs.emplace(g, std::move(b));
         cap_bytes += b.size;
         cur_cap_gen = g;
         if (!late_defer.empty())   // (a page this capture took again is no longer late in an older one)
@@ -5608,6 +5635,7 @@ struct MsdCheck {
 };
 bool msync_diff_pool(Pool& p) {
     const bool on = msync_diff_on() && p.mirror && !p.gpu_written && !p.gpu_only && !p.shadow;
+    if (on) msd_diffable_ms.store(msd_now_ms(), std::memory_order_relaxed);
     if (on && !p.msd.made_for(p.lo, p.hi, (uint64_t)p.mirror)) p.msd.reset(p.lo, p.hi, (uint64_t)p.mirror);
     if (!on && !p.msd.known.empty()) p.msd.drop();
     return on;

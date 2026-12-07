@@ -24,7 +24,7 @@
 
 namespace mkwvk::msync_diff {
 
-constexpr uint32_t kPage = 4096, kBlock = 256, kBlocks = kPage / kBlock;
+constexpr uint32_t kPage = 4096, kBlock = 256, kBlocks = kPage / kBlock, kChunkPages = 512;
 
 namespace detail {
 constexpr uint64_t P1 = 0x9E3779B185EBCA87ull, P2 = 0xC2B2AE3D27D4EB4Full, P3 = 0x165667B19E3779F9ull,
@@ -60,19 +60,28 @@ inline void page_hashes(const uint8_t* page, uint64_t* out) {
 struct State {
     uint64_t lo = 0, hi = 0, mirror = 0;   // (the key: the pool's range and its mirror's handle)
     uint64_t first = 0;                    // (lo's page: page numbers in the state count from it)
-    std::vector<uint64_t> hash;            // (kBlocks a page)
+    uint64_t npages = 0;                   // (the pool's pages)
+    std::vector<std::vector<uint64_t>> chunk;   // (kBlocks a page, kChunkPages pages a chunk, each made at its first synced page)
     std::vector<uint64_t> known;           // (a bit a page)
     bool made_for(uint64_t l, uint64_t h, uint64_t m) const { return m && lo == l && hi == h && mirror == m && !known.empty(); }
     /// Nothing known, for this pool's range and mirror
     void reset(uint64_t l, uint64_t h, uint64_t m) {
         lo = l, hi = h, mirror = m, first = l / kPage;
         const uint64_t pages = h > l ? (h + kPage - 1) / kPage - first : 0;
-        hash.assign(pages * kBlocks, 0);
+        npages = pages;
+        chunk.clear();
+        chunk.resize((pages + kChunkPages - 1) / kChunkPages);   // (empty: a pool of 256 MB is not 8 MB of zeros at its first sync)
         known.assign((pages + 63) / 64 + 1, 0);
     }
     /// Nothing at all, its memory let go: made_for answers false until the next reset
     void drop() { *this = State{}; }
-    uint64_t pages() const { return hash.size() / kBlocks; }
+    uint64_t pages() const { return npages; }
+    /// A page's kBlocks kept hashes (page - first < pages()); its chunk made here, the first time
+    uint64_t* kept_of(uint64_t i) {
+        std::vector<uint64_t>& c = chunk[i / kChunkPages];
+        if (c.empty()) c.assign((size_t)kChunkPages * kBlocks, 0);
+        return c.data() + (i % kChunkPages) * kBlocks;
+    }
     bool is_known(uint64_t page) const {
         const uint64_t i = page - first;
         return page >= first && i < pages() && (known[i >> 6] >> (i & 63) & 1);
@@ -89,6 +98,13 @@ struct State {
     }
 };
 
+/// A capture's hashes as they are kept for its pages: the late ones' (copied again after the hashes were made, so their bytes
+/// are not the ones hashed) have none. A slot past ok's end has none already
+inline void drop_late(std::vector<uint8_t>& ok, const std::vector<uint32_t>& late) {
+    for (uint32_t i : late)
+        if (i < ok.size()) ok[i] = 0;
+}
+
 /// One page's sync by its blocks: now, the kBlocks hashes of what this sync copies into it. A page not known is sent whole,
 /// emit(0, kPage); a known one, each run of neighbouring blocks whose hash differs from the kept one, emit(offset in the page,
 /// bytes); nothing when none differs. Either way the page is known from now on, with now's hashes. Returns the bytes emitted.
@@ -99,7 +115,7 @@ template <class Emit> uint32_t sync_page(State& s, uint64_t page, const uint64_t
         emit(0u, kPage);
         return kPage;
     }
-    uint64_t* kept = s.hash.data() + i * kBlocks;
+    uint64_t* kept = s.kept_of(i);
     const bool known = s.known[i >> 6] >> (i & 63) & 1;
     uint32_t sent = 0;
     if (!known) {

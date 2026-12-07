@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
-from srccut import block   # noqa: E402
+from srccut import between, block   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -120,6 +120,82 @@ int main() {
         CHECK(wrong == 0);
         CHECK(sent < 2000ull * kPage / 4);   // (most of each page left alone)
     }
+    {   // (the hashes are kept by chunks, made at a page's first sync: a pool is not its whole size in zeros at the first one)
+        State big;
+        big.reset(lo, lo + 4096ull * kPage, mirror);   // (16 MB: eight chunks)
+        size_t made = 0;
+        for (const auto& c : big.chunk) made += c.size();
+        CHECK(big.chunk.size() == 8 && made == 0);
+        Regions rr;
+        CHECK(sync(big, first + 3 * kChunkPages + 5, page, rr) == kPage);
+        made = 0;
+        for (const auto& c : big.chunk) made += c.size();
+        CHECK(made == (size_t)kChunkPages * kBlocks && big.is_known(first + 3 * kChunkPages + 5));   // (one chunk)
+        CHECK(sync(big, first + 3 * kChunkPages + 5, page, rr) == 0);   // (known in its chunk)
+        CHECK(sync(big, first + 7 * kChunkPages + 511, page, rr) == kPage);   // (the last page of the last chunk)
+    }
+    {   // (a capture's late slots lose their hashes; one past the end is no write past it)
+        std::vector<uint8_t> ok = {1, 1, 1, 1, 1};
+        drop_late(ok, {1, 4, 9});
+        CHECK((ok == std::vector<uint8_t>{1, 0, 1, 1, 0}));
+        std::vector<uint8_t> none;
+        drop_late(none, {0, 2});
+        CHECK(none.empty());
+    }
+    if (failures) return 1;
+    std::printf("ok\n");
+    return 0;
+}
+"""
+
+
+POOL_PROGRAM = r"""
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include "msync_diff.h"
+namespace msync_diff = mkwvk::msync_diff;
+static int failures = 0;
+#define CHECK(...) do { if (!(__VA_ARGS__)) { std::printf("FAIL: %s (line %d)\n", #__VA_ARGS__, __LINE__); failures++; } } while (0)
+static bool slow_link = true;
+static bool msync_diff_on() { return slow_link; }
+struct Pool {
+    uint64_t lo = 0x10000000, hi = 0x10000000 + 8 * 4096, mirror = 0xabc;
+    bool gpu_written = false, gpu_only = false, shadow = false;
+    msync_diff::State msd;
+};
+@CUT@
+static bool known_page(Pool& p) {   // (a page synced into the pool's state, then asked about)
+    uint64_t h[msync_diff::kBlocks] = {1};
+    msync_diff::sync_page(p.msd, p.lo / 4096, h, [](uint32_t, uint32_t) {});
+    return p.msd.is_known(p.lo / 4096);
+}
+int main() {
+    CHECK(!msd_hash_wanted(true));   // (no pool has synced by blocks yet: nothing to hash for)
+    Pool p;
+    CHECK(msync_diff_pool(p) && p.msd.made_for(p.lo, p.hi, p.mirror));
+    CHECK(msd_hash_wanted(true) && !msd_hash_wanted(false));   // (a hash only where it costs nothing: the capture's cached or staged pages)
+    slow_link = false;
+    CHECK(!msd_hash_wanted(true));
+    slow_link = true;
+    CHECK(known_page(p) && msync_diff_pool(p) && p.msd.is_known(p.lo / 4096));   // (the same range and mirror keep what is known)
+    p.hi += 4096;
+    CHECK(msync_diff_pool(p) && !p.msd.is_known(p.lo / 4096));   // (another range: nothing known)
+    CHECK(known_page(p));
+    p.mirror = 0xabd;
+    CHECK(msync_diff_pool(p) && !p.msd.is_known(p.lo / 4096));   // (another mirror)
+    CHECK(known_page(p));
+    p.lo += 4096;
+    CHECK(msync_diff_pool(p) && !p.msd.is_known(p.lo / 4096) && p.msd.first == p.lo / 4096);   // (another start)
+    for (int why = 0; why < 4; why++) {   // (a pool the GPU writes by a binding or a guessed range, with a shadow, or without a mirror: never)
+        Pool q;
+        CHECK(msync_diff_pool(q) && known_page(q));
+        if (why == 0) q.gpu_written = true;
+        if (why == 1) q.gpu_only = true;
+        if (why == 2) q.shadow = true;
+        if (why == 3) q.mirror = 0;
+        CHECK(!msync_diff_pool(q) && q.msd.known.empty() && !q.msd.made_for(q.lo, q.hi, 0xabc));   // (and what it knew let go)
+    }
     if (failures) return 1;
     std::printf("ok\n");
     return 0;
@@ -143,10 +219,11 @@ def check_source():
     need("copy_part", block(mem, "void copy_part(const CopyPart& w) {"), [
         "msync_diff::page_hashes(src, w.bh + (uint64_t)q * msync_diff::kBlocks);", "w.bh_ok[q] = 1;"])
     need("capture_make", block(mem, "std::unique_ptr<Capture> capture_make() {"), [
-        "c->bh.clear(), c->bh_ok.clear();", "msync_diff_on() ? c.get() : nullptr"])
+        "c->bh_ok.clear();", "bh_get(c->bh);"])
     take = block(mem, "bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed) {")
-    need("take_capture", take, ["b.bh = std::move(c->bh), b.bh_ok = std::move(c->bh_ok);", "for (uint32_t i : c->late)",
-                                "b.bh_ok[i] = 0;"])
+    need("take_capture", take, ["b.bh = std::move(c->bh), b.bh_ok = std::move(c->bh_ok);",
+                                "msync_diff::drop_late(b.bh_ok, c->late);", "cap_bufs.emplace(g, std::move(b));"])
+    need("vk_memory.cpp", mem, ["msd_hash_wanted(c->buf_cached || !c->sidx.empty()) ? c.get() : nullptr"])
     sync = block(mem, "void mirror_sync(Pool& p) {")
     need("mirror_sync", sync, [
         "const bool by_blocks = msync_diff_pool(p);",
@@ -176,7 +253,18 @@ def main():
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     check_source()
+    mem = (VK / "vk_memory.cpp").read_text(encoding="utf-8")
+    cut = "\n".join([between(mem, "std::atomic<int64_t> msd_diffable_ms", ";") + ";", block(mem, "int64_t msd_now_ms() {"),
+                     block(mem, "bool msd_hash_wanted(bool hash_source) {"), block(mem, "bool msync_diff_pool(Pool& p) {")])
     with tempfile.TemporaryDirectory() as tmp:
+        pool = Path(tmp) / "msync_diff_pool_test.cpp"
+        pool_exe = Path(tmp) / "msync_diff_pool_test.exe"
+        pool.write_text(POOL_PROGRAM.replace("@CUT@", cut), encoding="utf-8")
+        subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(VK), str(pool), "-o", str(pool_exe)], check=True)
+        out = subprocess.run([str(pool_exe)], capture_output=True, text=True)
+        print(out.stdout, end="")
+        if out.returncode:
+            raise SystemExit("FAIL: msync_diff_pool's rules")
         src = Path(tmp) / "msync_diff_test.cpp"
         exe = Path(tmp) / "msync_diff_test.exe"
         src.write_text(PROGRAM, encoding="utf-8")

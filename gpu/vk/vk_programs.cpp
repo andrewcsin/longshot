@@ -434,7 +434,8 @@ void programs_load_decide(bool native_mesh) {
     const bool marker = load_default::marker_counts(kind, ram_mb, cost_mb, on_windows);
     // (the program_load setting, RX_VK_LOAD, as the switch's text: Auto none, Create "create", Start "start")
     const char* asked = setting_word(settings_start().program_load, {nullptr, "create", "start"});
-    if (kind != load_default::Marker::kNone && !marker && !asked) {
+    const bool preparing = env_on("LONGSHOT_PREPARE_ONLY");   // (a --prepare-shaders run: the marker left aside, choose)
+    if (kind != load_default::Marker::kNone && !marker && !asked && !preparing) {
         const std::string why = cost_mb == load_default::kCostDied
                                     ? std::string("a start before the title began here and did not reach the title")
                                     : std::to_string(ram_mb) + " MB of RAM has no room for every listed program before the title (" +
@@ -445,7 +446,7 @@ void programs_load_decide(bool native_mesh) {
              why.c_str(), cost_path.c_str());
     }
     const load_default::Choice c = load_default::choose(asked, native_mesh, marker,
-                                                        env_on("RX_VK_PROGRAM_CACHE_ZSTD"), precompile_wanted());
+                                                        env_on("RX_VK_PROGRAM_CACHE_ZSTD"), precompile_wanted(), preparing);
     // (a start the marker took here says so first: one that dies before the title leaves this, and the next is create. Braked
     // at the RAM's room, except the waits' marker's on Windows, whose memory spills into the page file: marker_counts)
     if (!c.create && marker && !asked) {
@@ -475,7 +476,8 @@ void programs_start_brake() {
          "makes them%s", mb, start_room_mb, wrote ? "" : " (longshot_load_start_cost.txt did not write: they try start again)");
 }
 void programs_start_measure(bool begin) {
-    if (programs_load_at_create()) return;
+    // (a --prepare-shaders run under RX_VK_LOAD=start: its loads compile, and are no start's cost)
+    if (programs_load_at_create() || env_on("LONGSHOT_PREPARE_ONLY")) return;
     if (begin) {
         start_before_mb.store(std::max<uint64_t>(1, private_mb()), std::memory_order_relaxed);
         return;

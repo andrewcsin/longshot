@@ -42,7 +42,9 @@ pub fn on() -> bool {
             host_sys::paths::switch("HOS_SOUND_QUEUE_LOCK").is_some_and(|v| crate::fixes::high_fps::value_off(&v));
         let want = i32::from(!off);
         if MODE.compare_exchange(-1, want, Ordering::Release, Ordering::Acquire).is_ok() && want == 0 {
-            host_sys::log::info("sound queue: HOS_SOUND_QUEUE_LOCK=0: the stop queue's adder runs with no lock, as shipped");
+            host_sys::log::info(
+                "sound queue: HOS_SOUND_QUEUE_LOCK=0: the stop queue's adder runs with no lock, as shipped",
+            );
         }
         m = MODE.load(Ordering::Acquire);
     }
@@ -80,7 +82,7 @@ fn add_with(module: u64, c: *mut Ctx, lock: bool, body: impl FnOnce()) {
 
 /// Whether `n` is 1, 10, 100 ...
 fn is_power_of_ten(mut n: u64) -> bool {
-    while n >= 10 && n % 10 == 0 {
+    while n >= 10 && n.is_multiple_of(10) {
         n /= 10;
     }
     n == 1

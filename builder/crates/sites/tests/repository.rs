@@ -300,7 +300,8 @@ fn the_output_sites_are_where_the_builders_patches_were() {
         let c = s.code().unwrap();
         assert_eq!((c.form, c.function, c.offset), (form, function, Some(offset)), "{name}");
         if form == Form::Wrap {
-            let wrapper = if name == "sound.stopQueueAdd" { "hos_sound_stop_queue_add" } else { "hos_gameplay_hud_screen" };
+            let wrapper =
+                if name == "sound.stopQueueAdd" { "hos_sound_stop_queue_add" } else { "hos_gameplay_hud_screen" };
             assert_eq!(c.wrapper.as_deref(), Some(wrapper), "{name}");
             assert!(!host.engine.contains(name), "{name}: a wrap site has no engine callback");
             continue;

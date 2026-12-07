@@ -415,6 +415,10 @@ uint64_t private_mb() {
 #endif
 }
 std::atomic<uint64_t> start_before_mb{0};   // (programs_start_measure: the private memory as start's loads began)
+// (programs_start_over once true: it stays so. The loading threads let go of memory as they stop (Windows takes a freed large
+// block out of PrivateUsage at once): read again, the private memory can be back under the room, and precompile_run would
+// then take a stopped load for a whole one, writing a partial cost and saying the notes were built)
+std::atomic<bool> start_over{false};
 // (a start the marker took, not program_load's: what of the RAM's room its loads may take before programs_start_over says so)
 uint32_t start_room_mb = 0;
 bool start_by_marker = false;
@@ -461,8 +465,11 @@ void programs_load_decide(bool native_mesh) {
 }
 bool programs_start_over() {
     if (!start_by_marker) return false;
+    if (start_over.load(std::memory_order_relaxed)) return true;
     const uint64_t before = start_before_mb.load(std::memory_order_relaxed), now = before ? private_mb() : 0;
-    return now > before && now - before > start_room_mb;
+    if (!(now > before && now - before > start_room_mb)) return false;
+    start_over.store(true, std::memory_order_relaxed);
+    return true;
 }
 void programs_start_brake() {
     const uint64_t before = start_before_mb.exchange(0, std::memory_order_relaxed), now = before ? private_mb() : 0;
@@ -479,6 +486,7 @@ void programs_start_measure(bool begin) {
     // (a --prepare-shaders run under RX_VK_LOAD=start: its loads compile, and are no start's cost)
     if (programs_load_at_create() || env_on("LONGSHOT_PREPARE_ONLY")) return;
     if (begin) {
+        start_over.store(false, std::memory_order_relaxed);
         start_before_mb.store(std::max<uint64_t>(1, private_mb()), std::memory_order_relaxed);
         return;
     }

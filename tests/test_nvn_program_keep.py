@@ -26,9 +26,12 @@ one child process each:
     binding the new program submitted, the arrays changed and the first recording submitted again: that submission replays a
     copy (PR 3346), and another thread adds the recording's control memory again between that submit's copy and its push, so
     the recording is let go once the replay passed the first two (the queue's state then binds the new program). The copy binds
-    the program too: its draw uses the old code, and the code goes once the replay passed the copy's submission.
+    the program too: counted before the copy is made (the program's count is the recording's and the copy's when flatten takes
+    the copy's block), its draw uses the old code, and the code goes once the replay passed the copy's submission.
   - race: the replay reads the program's code for its first draw (no release yet, nothing kept), and the game's thread releases
     the program and writes its memory during that read: the draw uses the bytes read at the release.
+  - torn (negative control): during the first draw's read of the program, the game writes its control section (it no longer
+    reads as one) and releases it: the read at the release fails, nothing is kept, the draw keeps what its own read found.
   - queue: a recording binds the program (no draw); the replay passes it, the queue's state has the program bound, and the
     recording is let go; then the game releases the program and writes its memory. A draw on the queue's state with no new bind
     after a present uses the old code: a program a recording bound once is kept at its release, and the kept code stays while a
@@ -45,7 +48,8 @@ inlined recording's serials not the caller's, a let-go copy's serials not let go
 serials, the code kept whether a recording binds the program or not, program_released not keeping the code the draws made, the
 kept code never let go, let go while a queue's state binds it, kept while a recording that bound it once is let go, the
 program a recording bound once not noted, the renderer's release not keeping the code, the present not letting it go, the kept
-code never taken, a live read raced by the release taken.
+code never taken, a live read raced by the release taken, a submit's copy counted after the copy, a release whose read failed
+kept.
 
 python -I -B tests/test_nvn_program_keep.py [--cc clang] [--cxx clang++]   (links with --cxx)
 """
@@ -136,8 +140,14 @@ void hos_renderer_wait(void) {}
 static volatile LONG64 seg_bytes, seg_count;
 static int pool_off(void) { return 0; }
 static unsigned pool_class(size_t n) { (void)n; return 0; }
+void (*fx_on_pool)(void);   /* (a case's, once: at the next pool block taken) */
 static void *pool_get(size_t n, unsigned *cls, const char *what) {
     (void)what;
+    if (fx_on_pool) {
+        void (*f)(void) = fx_on_pool;
+        fx_on_pool = NULL;
+        f();
+    }
     *cls = 0;
     void *b = malloc(n);
     if (!b) exit(4);
@@ -148,6 +158,11 @@ static void pool_put(void *b, unsigned cls) { (void)cls; free(b); }
 static cmd_rec host_rec;
 static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; return &host_rec; }
 @NVN@
+static uint64_t fx_watch;
+static int32_t fx_refs_at;
+static void fx_note_refs(void) { fx_refs_at = prog_refs[fx_watch % PROG_SLOTS]; }
+void fx_watch_copy(uint64_t serial) { fx_watch = serial, fx_refs_at = -1, fx_on_pool = fx_note_refs; }   /* (the next block) */
+int32_t fx_refs_at_copy(void) { return fx_refs_at; }
 static void check_handle(uint64_t h) {
     if (((const copy_prefix *)(uintptr_t)h - 1)->magic != COPY_MAGIC) die("command handle %#llx is not a live recording", (unsigned long long)h);
 }
@@ -279,6 +294,9 @@ void fx_free_dead(void);
 extern void (*fx_away)(void);
 extern uint64_t fx_read_at;
 extern void (*fx_on_read)(void);
+extern uint8_t *fx_mem;
+void fx_watch_copy(uint64_t serial);
+int32_t fx_refs_at_copy(void);
 extern uint64_t fx_pushed, fx_replayed;
 int nvn_gpu_read(uint64_t gpu, void *dst, uint64_t n);
 int nvn_program_bound(uint64_t serial);
@@ -460,7 +478,10 @@ int main(int argc, char **argv) {
         fx_submit(rb);
         fx_arrays(2);
         fx_away = [] { fx_kill(r); };   // (another thread adds its control memory again, after this submit's copy, before its push)
+        fx_watch_copy(a);   // (the program's count when flatten takes the copy's block)
         fx_submit(r);   // (a copy: the first waits, the arrays changed)
+        CHECK(fx_refs_at_copy() == 2, "FAIL: own code: the program's count was %d when the copy was made, 2 wanted (the recording's and "
+              "the copy's): a let-go of the recording before the copy's count would let the kept code go", (int)fx_refs_at_copy());
         CHECK(fx_pushed == 3 && jobs.back().kind == JOB_SUBMIT && jobs.back().h.size() == 1 && jobs.back().h[0] != r,
               "FAIL: the third submission does not replay a copy (%llu pushed, %zu jobs, the last %d with %zu handles, %#llx)",
               (unsigned long long)fx_pushed, jobs.size(), jobs.empty() ? -1 : (int)jobs.back().kind,
@@ -514,6 +535,21 @@ int main(int argc, char **argv) {
         if (!fails) std::printf("PASS: %s: a draw whose live read a release overtook uses the bytes read at the release\n", k);
         return fails ? 1 : 0;
     }
+    if (!std::strcmp(k, "torn")) {
+        const uint64_t r = fx_record(0);
+        fx_submit(r);
+        replay_until(1);
+        fx_read_at = A_CODE;   // (the game's thread, while the replay reads the program's code for the first draw:)
+        fx_on_read = [] {
+            std::memset(fx_mem + A_CTL, 0, 4);   // (its control section written: no longer one)
+            fx_set_shaders(B_CODE, B_CTL);   // (then the program released: its read at the release fails)
+        };
+        draws(A_TAG, A_CTL_TAG, "the first draw, the program's control section written and the program released during its read");
+        CHECK(!fx_on_read, "FAIL: the first draw did not read the program's code");
+        CHECK(kept_n() == 0, "FAIL: own memory: %zu programs' code kept from a read at the release that failed", kept_n());
+        if (!fails) std::printf("PASS: %s: a release whose read fails keeps nothing; the draw keeps its own read\n", k);
+        return fails ? 1 : 0;
+    }
     if (!std::strcmp(k, "queue")) {
         const uint64_t r = fx_record(0);   // (a bind, no draw)
         fx_submit(r);
@@ -563,6 +599,7 @@ CASES = [
     ("inline", {}, None), ("inline", KEEP_OFF, "code"),
     ("race", {}, None), ("race", KEEP_OFF, "code"),
     ("queue", {}, None), ("queue", KEEP_OFF, "code"),
+    ("torn", {}, None), ("torn", KEEP_OFF, None),
     ("unbound", {}, None), ("unbound", KEEP_OFF, None),
     ("abandoned", {}, None), ("abandoned", KEEP_OFF, None),
 ]
@@ -590,6 +627,11 @@ BROKEN = [
     ("bool kept_codes(uint64_t serial, std::vector<SharedCode>& v) {   // (shader_mu held)",
      "bool kept_codes(uint64_t serial, std::vector<SharedCode>& v) { return false;   // (shader_mu held)", "reuse", "code"),
     ("if (std::vector<SharedCode> k; kept_codes(s.prog.serial, k)) v = std::move(k);", "(void)0;", "race", "code"),
+    ("    progs_count(copy_progs(pre), pre->nprogs, 1);\n    uint8_t *copy = flatten(p, (size_t)pre->bytes - sizeof *pre, "
+     "copy_progs(pre), pre->nprogs);\n",
+     "    uint8_t *copy = flatten(p, (size_t)pre->bytes - sizeof *pre, copy_progs(pre), pre->nprogs);\n"
+     "    progs_count(copy_progs(pre), pre->nprogs, 1);\n", "copy", "code"),
+    ("        if (!read_stage_bytes(p->sd[i], b)) return;", "        if (!read_stage_bytes(p->sd[i], b)) continue;", "torn", "code"),
 ]
 
 

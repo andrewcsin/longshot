@@ -3035,8 +3035,11 @@ void program_keep(const nvn_prog* p) {
     }
     Kept k;
     size_t bytes = 0;
-    for (uint32_t i = 0; i < p->nstage && i < 6; i++)
-        if (StageBytes b; read_stage_bytes(p->sd[i], b)) bytes += b.control.size() + b.area.size(), k.bytes.push_back(std::move(b));
+    for (uint32_t i = 0; i < p->nstage && i < 6; i++) {   // (every stage, or nothing kept: the live read's, as before)
+        StageBytes b;
+        if (!read_stage_bytes(p->sd[i], b)) return;
+        bytes += b.control.size() + b.area.size(), k.bytes.push_back(std::move(b));
+    }
     size_t now;
     {
         std::lock_guard lk(kept_mu);

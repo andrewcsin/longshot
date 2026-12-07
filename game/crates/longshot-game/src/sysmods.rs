@@ -4,7 +4,8 @@
 //! one (`hos_sprint_input`, `hos_wide_ui_tick`, `hos_gameplay_hud_toggle`, `hos_gameplay_hud_screen`); the walk reads
 //! and the boot picture are new (they were `host/nn_hid.c`'s and `host/hos_main.c`'s own code). While a mod is off
 //! each answers as the game shipped: the buttons as they are, no walk, no plan. Beside them, the one wrap of a core fix
-//! (`hos_sound_stop_queue_add`, game_core's `fixes::sound_queue`), always on.
+//! (`hos_sound_stop_queue_add`, game_core's `fixes::sound_queue`): the wrap is always there, its lock behind
+//! `HOS_SOUND_QUEUE_LOCK`.
 
 use core::ffi::c_int;
 use std::sync::OnceLock;

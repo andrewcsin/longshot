@@ -2,8 +2,8 @@
 //!
 //! A module of the sound manager keeps a queue of sounds to stop: the count of nodes queued (+0x128), the queue's
 //! room (+0x12c), the array of queued nodes (+0x130) and a list of free nodes (+0x138), under the module's nn::os
-//! mutex (+0x30). Its update (f_83330fc0, its vt+0x38, which the sound job's phase 0 calls in its third module loop,
-//! on a worker thread or the main thread) locks the mutex, stops each queued sound, puts the nodes back on the free
+//! mutex (+0x30). Its update (f_83330fc0 on the music manager's +0x2f8, through the manager's vt+0x38 f_83376460,
+//! which the sound job's phase 0 calls in its third module loop, on a worker thread or the main thread) locks the mutex, stops each queued sound, puts the nodes back on the free
 //! list and empties the queue; the module's other users (f_833315a0, f_83331770, f_83331f10) lock it too. The adder,
 //! f_833316a0 (a sound to stop, from an actor's teardown through f_83376f60 and the music manager's +0x2f8), takes a
 //! node off the free list, writes it and appends it with no lock at all. Run on another thread while the update walks
@@ -103,7 +103,7 @@ mod tests {
     }
 
     #[test]
-    fn an_adder_that_waited_for_the_lock_is_logged() {
+    fn an_adder_that_waited_for_the_lock_is_counted() {
         fake::reset();
         fake::guest_mutex_busy(MODULE + 0x30);
         let before = WAITS.load(Ordering::Relaxed);

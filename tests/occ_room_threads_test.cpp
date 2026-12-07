@@ -139,9 +139,9 @@ static void vkCmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo*) {}
         return object;                               \
     }
 
-#include OCC_RING_INC
+static void state_gens_fresh(NvnState&, uint64_t*) {}
 
-void state_gens_fresh(NvnState&, uint64_t*) {}
+#include OCC_RING_INC
 
 static void clear_pool_state() {
     for (uint64_t i = 0; i < kOccPool; i++) {

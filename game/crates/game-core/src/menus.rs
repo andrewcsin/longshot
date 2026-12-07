@@ -471,47 +471,50 @@ fn tab_spread() -> f32 {
     f32::from_bits(TAB_SPREAD.load(Ordering::Relaxed))
 }
 
-/// The tab bar across the top (no buttons of the screen's list: the pages' names and the L and R signs), measured from
-/// the menu as shown: the names centred at about -696, -228, 240, 708, L at -1002 and R at 1014; the boxes meet
-/// halfway between. A spread bar's places are taken back to these ([`set_tab_spread`]). -1: none.
+/// The tab bar across the top (no buttons of the screen's list: the pages' names and the L and R signs). Each tab's
+/// highlight measured from the menu as shown (21:9 at Centred, 2 units a pixel): Collection -917 to -462, Equipment
+/// -457 to -2, Items 3 to 458, System 463 to 918; the boxes meet in the gaps between, and the L and R signs (at -990
+/// and 990) take the bar past them. A spread bar's places are taken back to these ([`set_tab_spread`]). -1: none.
 fn tab_at(x: f32, y: f32) -> i32 {
     if !(900.0..=1080.0).contains(&y) {
         return -1;
     }
     let x = x / tab_spread();
-    if (-1100.0..-926.0).contains(&x) {
+    if (-1100.0..-917.0).contains(&x) {
         return TAB_L;
     }
-    if (-926.0..942.0).contains(&x) {
-        return if x < -462.0 {
+    if (-917.0..918.0).contains(&x) {
+        return if x < -460.0 {
             0
-        } else if x < 6.0 {
+        } else if x < 0.0 {
             1
-        } else if x < 474.0 {
+        } else if x < 460.0 {
             2
         } else {
             3
         };
     }
-    if (942.0..=1100.0).contains(&x) {
+    if (918.0..=1100.0).contains(&x) {
         return TAB_R;
     }
     -1
 }
 
-/// The panel's tab bar (Key Items, Threads of Time, Map; L and R) across, measured from the panel as shown, a spread
-/// bar's places taken back as [`tab_at`]'s: the tab (0 to 2), [`TAB_L`], [`TAB_R`], or -1 (none).
+/// The panel's tab bar (Key Items, Threads of Time, Map; L and R) across: its tabs 520 apart, Map's highlight measured
+/// from the panel as shown (as [`tab_at`]'s) 259 to 784, the others as wide; the boxes meet halfway between the tabs,
+/// and the L and R signs (at -990 and 990) take the bar past them. A spread bar's places are taken back as
+/// [`tab_at`]'s: the tab (0 to 2), [`TAB_L`], [`TAB_R`], or -1 (none).
 fn panel_tab_at(x: f32) -> i32 {
     let x = x / tab_spread();
-    if (-1100.0..-850.0).contains(&x) {
+    if (-1100.0..-784.0).contains(&x) {
         TAB_L
-    } else if (850.0..1100.0).contains(&x) {
+    } else if (784.0..1100.0).contains(&x) {
         TAB_R
-    } else if (-850.0..-300.0).contains(&x) {
+    } else if (-784.0..-261.0).contains(&x) {
         0
-    } else if (-300.0..345.0).contains(&x) {
+    } else if (-261.0..259.0).contains(&x) {
         1
-    } else if (345.0..850.0).contains(&x) {
+    } else if (259.0..784.0).contains(&x) {
         2
     } else {
         -1

@@ -98,15 +98,19 @@ constexpr uint32_t kCostNone = 0, kCostDied = UINT32_MAX;
 /// memory at the title on an RTX 5080 (Windows), 19 GB of private memory on a 16 GB PC (an RX 6600 on Windows, issues 869
 /// and 933), 25.8 GB on another (an Arc A750, 16 GB, Windows: its working set paged out to 3.3 GB, and the window stayed on
 /// "Starting the game" for minutes), and a 16 GB laptop (RTX 3060, CachyOS) ran out of memory before the title, twice in two.
-/// So it is followed where this PC's RAM has room for what its own start took (ram_budget.h), never after a start that died.
-/// Never measured: the lacked marker (often a settings change: compiling those in play is far less than start) is followed
-/// only where the RAM has room for kStartMb; the waits' marker (loads at create that wait seconds: an RX 580 with 16 GB, where
-/// start is what makes the game playable) is followed once, and that start measures itself. ram_mb: the PC's RAM (0: not
-/// known, and the marker is followed as before)
-inline bool marker_counts(Marker m, uint32_t ram_mb, uint32_t cost_mb = kCostNone) {
-    if (m == Marker::kNone || cost_mb == kCostDied) return false;
-    if (m == Marker::kWaits && cost_mb == kCostNone) return true;
-    return mkwvk::ram_budget::plan(ram_mb, 0, true, cost_mb).start;
+/// So it is followed where this PC's RAM has room for what its own start took (ram_budget.h). Never measured: the lacked
+/// marker (often a settings change: compiling those in play is far less than start) is followed only where the RAM has room
+/// for kStartMb; the waits' marker (loads at create that wait seconds: an RX 580 with 16 GB, where start is what makes the
+/// game playable) is followed once, and that start measures itself. A start that died: judged as one never measured by the
+/// lacked marker's rule, so not again where the RAM has no room for kStartMb, and again where it has (that death was not
+/// memory's: a driver's crash, a power cut). windows: past the RAM a start spills into the page file there (the RX 6600's
+/// 19 GB played), where Linux's OOM killer ends the process (the laptop's): the waits' marker is followed on any RAM, as
+/// before the RAM's rule, and its start is not braked (programs_load_decide). ram_mb: the PC's RAM (0: not known, and the
+/// marker is followed as before)
+inline bool marker_counts(Marker m, uint32_t ram_mb, uint32_t cost_mb = kCostNone, bool windows = false) {
+    if (m == Marker::kNone) return false;
+    if (m == Marker::kWaits && (windows || cost_mb == kCostNone)) return true;
+    return mkwvk::ram_budget::plan(ram_mb, 0, true, cost_mb == kCostDied ? kCostNone : cost_mb).start;
 }
 inline std::string start_cost_path(const std::string& marker_path) {
     return marker_path.substr(0, marker_path.find_last_of("\\/") + 1) + "longshot_load_start_cost.txt";

@@ -393,6 +393,11 @@ uint32_t ram_total_mb() {
 }
 
 namespace {
+#ifdef _WIN32
+constexpr bool on_windows = true;   // (programs_load_decide: load_default.h marker_counts)
+#else
+constexpr bool on_windows = false;
+#endif
 /// The process's private memory in MB (Windows: its commit; Linux: its anonymous pages, swapped out ones too), 0 not known
 uint64_t private_mb() {
 #ifdef _WIN32
@@ -426,7 +431,7 @@ void programs_load_decide(bool native_mesh) {
     const load_default::Marker kind = load_default::marker_kind(load_fallback_path());
     const std::string cost_path = load_default::start_cost_path(load_fallback_path());
     const uint32_t ram_mb = ram_total_mb(), cost_mb = load_default::start_cost_read(cost_path);
-    const bool marker = load_default::marker_counts(kind, ram_mb, cost_mb);
+    const bool marker = load_default::marker_counts(kind, ram_mb, cost_mb, on_windows);
     // (the program_load setting, RX_VK_LOAD, as the switch's text: Auto none, Create "create", Start "start")
     const char* asked = setting_word(settings_start().program_load, {nullptr, "create", "start"});
     if (kind != load_default::Marker::kNone && !marker && !asked) {
@@ -441,11 +446,13 @@ void programs_load_decide(bool native_mesh) {
     }
     const load_default::Choice c = load_default::choose(asked, native_mesh, marker,
                                                         env_on("RX_VK_PROGRAM_CACHE_ZSTD"), precompile_wanted());
-    // (a start the marker took here says so first: one that dies before the title leaves this, and the next is create)
+    // (a start the marker took here says so first: one that dies before the title leaves this, and the next is create. Braked
+    // at the RAM's room, except the waits' marker's on Windows, whose memory spills into the page file: marker_counts)
     if (!c.create && marker && !asked) {
         load_default::start_cost_write(cost_path, 0);
         start_cost_found = cost_mb, start_open.store(true, std::memory_order_relaxed);
-        start_by_marker = ram_mb != 0, start_room_mb = mkwvk::ram_budget::plan(ram_mb, 0, false).room_mb;
+        start_by_marker = ram_mb != 0 && !(on_windows && kind == load_default::Marker::kWaits);
+        start_room_mb = mkwvk::ram_budget::plan(ram_mb, 0, false).room_mb;
     }
     load_mode.store(c.create ? 1 : 0, std::memory_order_release);
     logf("vk: programs are loaded %s: %s (program_load, RX_VK_LOAD=create or start, says which)",

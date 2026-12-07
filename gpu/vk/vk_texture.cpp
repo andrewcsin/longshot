@@ -3706,6 +3706,7 @@ std::atomic<bool> keep_gone{false};   // (given back under memory pressure, keep
 /// The memory kept at most, decided at the first eviction (its first call: keep_store; keep_give_back and keep_ahead_bytes
 /// wait for that), so Auto's quarter of the memory available is the memory available then
 uint64_t keep_cap() {
+    if (keep_gone.load(std::memory_order_acquire)) return 0;   // (pressure before the first eviction: not decided under it)
     static const uint64_t cap = [] {
         const int32_t setting = settings_start().texture_ram_cache;
         const uint64_t ram = system_ram_bytes(), avail = available_ram_bytes();
@@ -3896,10 +3897,17 @@ void keep_frame(uint64_t completed) {
 /// dropped and its memory given back once the GPU is done with them (keep_frame); nothing is kept again this run, as the
 /// capture arena's blocks given back (cap_arena_give_back)
 void keep_give_back() {
+    bool before_first;
     {   // (before the first eviction that could keep one: nothing taken, and keep_cap, decided then, is not decided here
-        // under pressure, when Auto's quarter of the memory available would be next to none)
+        // under pressure, when Auto's quarter of the memory available would be next to none. Nothing is kept this run either:
+        // that pressure lowers the textures' budget, whose evictions in the same frame would take the whole cache's memory)
         std::lock_guard lk(keep_mu);
-        if (!kept_bc.cap_bytes()) return;
+        before_first = !kept_bc.cap_bytes();
+    }
+    if (before_first) {
+        if (!keep_gone.exchange(true))
+            logf("vk: Texture RAM cache: memory pressure before any image was kept; none kept this run");
+        return;
     }
     if (!keep_cap() || keep_gone.exchange(true)) return;   // (Off, or given back already: nothing to give, no line)
     std::vector<KeptBc> dropped;

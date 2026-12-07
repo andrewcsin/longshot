@@ -20,6 +20,12 @@ pub(crate) const CURVES_FN: u64 = 0x814f_0620;
 pub(crate) const WORLD_FN: u64 = 0x8150_1180;
 /// The bone matrices: `animation.bones`'.
 pub(crate) const BONES_FN: u64 = 0x814f_9460;
+/// The world matrices' only caller, which ends in a tail branch to them.
+pub(crate) const WORLD_CALLER_FN: u64 = 0x8150_0960;
+/// The bone matrices' thunk, which tail-branches to them.
+pub(crate) const BONES_THUNK_FN: u64 = 0x802c_8380;
+/// Main's import stub for `sqrtf`, which the bone matrices call.
+pub(crate) const SQRTF_STUB: u64 = 0x83c6_1d40;
 /// The routine the palette's loops are in (`animation.palette` at its +0x30, the loops' way out at +0x330).
 pub(crate) const PALETTE_FN: u64 = 0x8150_0200;
 
@@ -28,9 +34,10 @@ pub(crate) const PALETTE_FN: u64 = 0x8150_0200;
 // Each span runs from a routine's entry to the next function's entry in the lift's function table of this build
 // (`functions.txt` of the lift's `gen/`, a line a function: entry, instructions, unit), so it holds every instruction
 // the table gives the routine (the count in each comment, times 4 bytes) and the padding after them. The routines
-// are the piece's own and the ones its kernel computes itself instead of calling (the curves' key searches and
-// evaluators); the code before and after the palette's loops is in its span too, as the hook's answer rests on what
-// that code leaves and reads (the loops are 0x81500230 to 0x81500530 of it).
+// are the piece's own, the ones its kernel computes itself instead of calling (the curves' key searches and
+// evaluators, the bone matrices' `sqrtf` stub) and the callers the kits' port notes name (the world matrices' caller,
+// the bone matrices' thunk); the code before and after the palette's loops is in its span too, as the hook's answer
+// rests on what that code leaves and reads (the loops are 0x81500230 to 0x81500530 of it).
 
 /// `f_814f5430` (195 instructions).
 pub(crate) static ROT_ROWS_CODE: native_hook::Stock = native_hook::Stock::new(&[(ROT_ROWS_FN, 0x310)]);
@@ -54,10 +61,20 @@ pub(crate) static CURVES_CODE: native_hook::Stock = native_hook::Stock::new(&[
 ]);
 /// `f_81500200` (215 instructions), the palette's loops and the code around them.
 pub(crate) static PALETTE_CODE: native_hook::Stock = native_hook::Stock::new(&[(PALETTE_FN, 0x360)]);
-/// `f_81501180` (156 instructions; a leaf).
-pub(crate) static WORLD_CODE: native_hook::Stock = native_hook::Stock::new(&[(WORLD_FN, 0x280)]);
-/// `f_814f9460` (267 instructions).
-pub(crate) static BONES_CODE: native_hook::Stock = native_hook::Stock::new(&[(BONES_FN, 0x430)]);
+/// `f_81501180` (156 instructions; a leaf), then its only caller `f_81500960` (65 instructions), which ends in the tail
+/// branch to it and calls it only with `first` 1 and `end` above it: the kit's port notes (world PORT.md, "A code mod
+/// that patches f_81501180 (or f_81500960, which ends in it) makes the site stand aside").
+pub(crate) static WORLD_CODE: native_hook::Stock =
+    native_hook::Stock::new(&[(WORLD_FN, 0x280), (WORLD_CALLER_FN, 0x120)]);
+/// `f_814f9460` (267 instructions), then its thunk `f_802c8380` (2 instructions; the kit's port notes, bones PORT.md:
+/// "A code mod that patches `f_814f9460` (or its thunk) makes the site stand aside"), then `f_83c61d40` (4
+/// instructions), main's import stub the routine calls for `sqrtf`: the stubs of main's PLT follow its `.rela.plt`
+/// entries in order, and this one is the 14th, `sqrtf` (the 11th's stub, `f_83c61d10`, is `powf`, the blends' power
+/// function). `sqrtf` itself is the SDK's, which no patch can write: `game_files::patches` makes a file that writes
+/// outside main unsupported, and `game_files::modules::REPLACED` never loads a mod's sdk; nor can a patch write the
+/// stub's slot, a pointer the dynamic linker binds (unsupported too).
+pub(crate) static BONES_CODE: native_hook::Stock =
+    native_hook::Stock::new(&[(BONES_FN, 0x430), (BONES_THUNK_FN, 0x10), (SQRTF_STUB, 0x10)]);
 
 /// Every wired piece's code (the tests forget each answer between cases).
 #[cfg(test)]

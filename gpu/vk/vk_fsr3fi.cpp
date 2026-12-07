@@ -998,9 +998,10 @@ uint32_t generate(VkCommandBuffer cmd, const Inputs& in, const float* times, uin
     // the game drew on it)
     k.hudless_attached_factor = hudless ? 1 : 0;
     k.distortion_field_size[0] = 1, k.distortion_field_size[1] = 1;
-    // GetOpticalFlowSize() in the GLSL reads this back as (1 / scale) / block size, so the scale is
-    // the reciprocal of the optical flow luma size (uw x uh full-res, or uw/2 x uh/2 half-res); it
-    // is also what turns a flow vector in luma pixels into the UV motion the vector field packs.
+    // GetOpticalFlowSize() in the GLSL reads this back as ceil((1.0 / scale) / block_size - 1e-4),
+    // rounding up partial 8x8 blocks so half-res sizes like 960x540 produce 120x68 matching
+    // g.flow_width[0] x g.flow_height[0]; it is also what turns a flow vector in luma pixels into
+    // the UV motion the vector field packs.
     k.optical_flow_scale[0] = 1.0f / (float)g.of_width, k.optical_flow_scale[1] = 1.0f / (float)g.of_height;
     k.optical_flow_block_size = (int32_t)kOfBlockSize;
     // (no debug view, no debug bar; the HUD kept where it is: marked in the colour's alpha, or else guessed)

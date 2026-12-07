@@ -185,6 +185,18 @@ def main():
     ):
         if needle not in gen:
             raise SystemExit(f"vk_fsr3fi.cpp generate() missing: {needle}")
+
+    recipes = (ROOT / "gpu/vk/shaders/recipes.toml").read_text(encoding="utf-8")
+    if 'file = "ffx_frameinterpolation_callbacks_glsl.h"' not in recipes or "ceil((1.0 / cbFI.opticalFlowScale)" not in recipes:
+        raise SystemExit("recipes.toml missing GetOpticalFlowSize() partial-block ceil patch")
+
+    import math, struct
+    def f32(x): return struct.unpack("f", struct.pack("f", x))[0]
+    for of_w, of_h in ((960, 540), (1920, 1080), (1440, 900), (1280, 720)):
+        got_w = int(math.ceil(f32(f32(1.0 / f32(1.0 / of_w)) / 8.0) - 1e-4))
+        got_h = int(math.ceil(f32(f32(1.0 / f32(1.0 / of_h)) / 8.0) - 1e-4))
+        assert (got_w, got_h) == ((of_w + 7) // 8, (of_h + 7) // 8), f"mismatch for {of_w}x{of_h}: {(got_w, got_h)}"
+
     print("PASS: FSR 3.1 half-resolution optical flow mode verified")
 
 

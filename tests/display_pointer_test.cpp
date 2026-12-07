@@ -714,8 +714,13 @@ int main() {
         CHECK(!sdl::mouse_captured && sdl::hos_mouse_screen_buttons(&sdown) && sdown==0 && sdl::gm_shown==0);
         sdl::hos_mouse_game_menu();sdl::game_menu_take();   // (each frame it runs: no change)
         CHECK(!sdl::mouse_captured);
-        sdl::hos_mouse_game_menu();sdl::hos_mouse_game_menu();   // (steady frames: nothing told the window's thread)
+        // (steady frames: nothing more told the window's thread, as before; and the flag only read: a value put in it
+        //  stays, where a write each frame, as the time's exchange was, would replace it)
+        sdl::hos_mouse_game_menu();sdl::hos_mouse_game_menu();
         CHECK(sdl::game_menu_asked == -1);
+        sdl::game_screen_in_front = 7;sdl::hos_mouse_game_menu();
+        CHECK(sdl::game_screen_in_front == 7 && sdl::game_menu_asked == -1);
+        sdl::game_screen_in_front = 1;
         sdl::down(400,300);   // (the left button on the screen, away from the window: its control)
         CHECK(!sdl::mouse_captured && sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_LEFT);
         CHECK(!sdl::hos_mouse_pointer(&out) || !out.pressed);   // (not the UI's)

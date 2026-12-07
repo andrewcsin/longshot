@@ -29,6 +29,7 @@
 
 #include "vk_internal.h"
 #include "vk_direct_ctx.h"   // (TLS_OBJECT, STREAM_OBJECT: this file's state of the stream being translated, MemCtx and MemStream)
+#include "engine_list.h"
 #include "setting_text.h"   // (writeback_max_kb as RX_VK_WB_MAX_KB's text, for wb_learn::max_bytes)
 #ifdef TRACY_ENABLE
 #include "../../host/hos_tracy.h"   // (LONGSHOT_TRACY: the profiler's zones; nothing in any other build)
@@ -1260,6 +1261,10 @@ int memory_gpu_written(uint64_t gpu, uint64_t size) {
 }
 void memory_stamp_gpu(uint64_t guest, uint64_t size) {
     if (!size) return;
+    if (engine::EngList* el = engine::engine_list_of_ctx()) {
+        el->marks.push_back({engine::kEngMarkMemoryStampGpu, guest, size});
+        return;
+    }
     memory_gpu_writes_note(guest, size);
     memory_stamp(guest, size);
     if (mem_check_on()) mem_check_gpu_wrote(guest, size);   // (RX_VK_MEM_CHECK: the page's newest GPU write)

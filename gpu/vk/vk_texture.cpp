@@ -41,6 +41,7 @@
 
 #include "vk_texture.h"
 #include "vk_direct_ctx.h"   // (TLS_OBJECT, STREAM_OBJECT: this file's state of the recording being made, TexCtx and TexStream, and vk_work.h's WorkMarks)
+#include "engine_list.h"
 #include "setting_text.h"   // (target_reuse_memory and target_pool_idle_presents as their old switches' text, for target_pool's rules)
 #include "vk_new.h"
 #include "cube_compat.h"
@@ -6913,6 +6914,11 @@ static void note_drawn_storage(Texture* tex) {
 }
 void texture_written(Texture* tex, const char* why) {
     if (!tex) return;
+    if (engine::EngList* el = engine::engine_list_of_ctx()) {
+        el->marks.push_back({engine::kEngMarkTextureWritten, reinterpret_cast<uint64_t>(tex),
+                             reinterpret_cast<uint64_t>(why)});
+        return;
+    }
     std::lock_guard tk(tex->mu);   // (M1 3d: its contents' state, shared by the threads that draw)
     vw_note(*tex);
     tex->only_cleared = false;

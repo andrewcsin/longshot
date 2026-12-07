@@ -70,6 +70,7 @@
 #include "vk_internal.h"
 #include "ubo_ssbo_fast.h"
 #include "vk_direct_ctx.h"   // (TLS_OBJECT, STREAM_OBJECT: this file's state of the stream being replayed, ReplayCtx and ReplayStream)
+#include "engine_list.h"
 #ifndef LONGSHOT_ENV_H   // (env_on: the switches' one rule)
 #include "longshot_env.h"
 #endif
@@ -2874,6 +2875,7 @@ struct CapturedSubmit {
     std::vector<uint64_t> handles;
     uint64_t value = 0;
     TurfActorSnapshot turf_actor;
+    void* eng = nullptr;
 };
 std::vector<CapturedSubmit> frame_submits;
 uint64_t frame_first_value = 0;
@@ -3052,11 +3054,19 @@ struct QueueRun {   // (a queue stopped at a wait)
     const uint8_t* p = nullptr;
     uint64_t value = 0;
     TurfActorSnapshot turf_actor;   // (the stopped submission's original snapshot)
+    void* eng = nullptr;             // (an engine list stopped at a wait, instead of handles/cb)
+    uint8_t eng_wait_op[8 + sizeof(nvn_p_wait_event)]{};   // (p points here when eng != nullptr)
     std::deque<CapturedSubmit> later;   // (its queue's submits since)
     uint64_t ahead_upto = 0;         // (longshot: its submissions up to this value walked by occ_visible_ahead already)
     bool blocked() const { return waiting || !later.empty(); }
     uint64_t oldest() const { return waiting ? value : later.front().value; }
 };
+void make_eng_wait_op(uint8_t* dst, uint64_t gpu, uint32_t mode, uint32_t value) {
+    const nvn_op_hdr h{NOP_WAIT_EVENT, (uint32_t)(8 + sizeof(nvn_p_wait_event))};
+    const nvn_p_wait_event w{gpu, mode, value};
+    std::memcpy(dst, &h, sizeof h);
+    std::memcpy(dst + 8, &w, sizeof w);
+}
 std::unordered_map<uint64_t, QueueRun> qruns;
 std::atomic<int> blocked_n{0};                      // (queues stopped, for the other threads)
 std::chrono::steady_clock::time_point blocked_since;
@@ -3379,11 +3389,161 @@ void do_submit(const uint64_t* handles, int n, const TurfActorSnapshot& turf_act
     run_submit(handles, n, ++q_values, 0, true, turf_actor);
 }
 
+/// An engine list (engine::EngList*) run in queue order on the replay/submitting thread: checks its wait events
+/// (stopping in qruns[queue] if unmet and may_stop), cuts any open replay part, submits l->cmd with the queue's
+/// timeline value, signals its signal events, replays its deferred marks, resets replay state memos, and deletes l.
+bool run_engine_submit(engine::EngList* l, uint64_t value, uint64_t queue, bool may_stop) {
+    ev_cpu_apply();
+    std::vector<std::pair<uint64_t, uint32_t>> local_ev;
+    auto local_get = [&](uint64_t gpu, uint32_t& out) -> bool {
+        for (auto it = local_ev.rbegin(); it != local_ev.rend(); ++it) {
+            if (it->first == gpu) {
+                out = it->second;
+                return true;
+            }
+        }
+        return false;
+    };
+    for (const engine::EngEvent& ev : l->events) {
+        const uint64_t gpu = engine::resolve_event_gpu(ev.e.address);
+        if (ev.kind == engine::kEngEventSignal) {
+            uint32_t old = 0;
+            if (!local_get(gpu, old)) old = event_value_in(ev_values, gpu);
+            const uint32_t v = ev.e.mode == NVN_EVENT_SIGNAL_MODE_ADD ? old + ev.e.value : ev.e.value;
+            local_ev.emplace_back(gpu, v);
+        } else if (ev.kind == engine::kEngEventWait) {
+            uint32_t have = 0;
+            if (!local_get(gpu, have)) have = event_value_in(ev_values, gpu);
+            if (!event_wait_met(have, ev.e.mode, ev.e.value)) {
+                if (may_stop) {
+                    QueueRun& q = qruns[queue];
+                    q.waiting = true;
+                    q.eng = l;
+                    q.value = value;
+                    make_eng_wait_op(q.eng_wait_op, gpu, ev.e.mode, ev.e.value);
+                    q.p = q.eng_wait_op;
+                    if (st_stops++ < 12)
+                        logf("vk: engine submission %llu (queue %#llx) stopped at wait for event %#llx %s %u (has %u)",
+                             (unsigned long long)value, (unsigned long long)queue, (unsigned long long)gpu,
+                             ev.e.mode == 0 ? "==" : ">=", ev.e.value, have);
+                    if (st_stops % 6000 == 0) log_order_stats();
+                    return false;
+                }
+                const int64_t unmet = st_waits_unmet.fetch_add(1, std::memory_order_relaxed) + 1;
+                static std::atomic<int> logged{0};
+                if ((logged.load(std::memory_order_relaxed) < 20 && logged.fetch_add(1, std::memory_order_relaxed) < 20) ||
+                    unmet % 5000 == 0)
+                    logf("vk: engine wait not met in replay order: event %#llx wants %s %u, has %u (submit %llu)",
+                         (unsigned long long)gpu, ev.e.mode == 0 ? "==" : ">=", ev.e.value, have,
+                         (unsigned long long)st_submits);
+            } else {
+                st_waits_met++;
+            }
+        }
+    }
+
+    std::lock_guard lk(replay_mu);
+    ReplayPin pin;
+    SlowWatch slow("engine_submit");
+    PROF(PROF_SUBMIT);
+    // Cut any open NVN part before clearing qruns[queue] so finish_recording cannot signal >= value early.
+    if (rec_cur) rb_span_close(), finish_recording(burst_open ? burst_value : value);
+    if (auto it = qruns.find(queue); it != qruns.end()) {
+        QueueRun& q = it->second;
+        if (q.waiting && q.eng == l) {
+            q.waiting = false;
+            q.eng = nullptr;
+            q.p = nullptr;
+        } else if (!q.later.empty() && q.later.front().eng == l) {
+            q.later.pop_front();
+        }
+    }
+    memory_recording_value(value, completed());
+    memory_gpu_writes_begin();
+
+    done_max = std::max(done_max, value);
+    const uint64_t oldest = oldest_unfinished();
+    const uint64_t at = oldest == UINT64_MAX ? done_max : std::min(done_max, oldest - 1);
+    const bool signal = at > signaled;
+    if (signal) signaled = at;
+
+    VkSemaphoreSubmitInfo signals[2] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO},
+                                        {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
+    uint32_t nsig = 0;
+    if (signal) {
+        signals[nsig].semaphore = timeline;
+        signals[nsig].value = at;
+        signals[nsig].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        nsig++;
+    }
+    uint64_t seq = 0;
+    if (rec_timeline) {
+        seq = ++rec_seq;
+        signals[nsig].semaphore = rec_timeline;
+        signals[nsig].value = seq;
+        signals[nsig].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        nsig++;
+    }
+    VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+    cbi.commandBuffer = l->cmd;
+    VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    si.commandBufferInfoCount = 1;
+    si.pCommandBufferInfos = &cbi;
+    si.signalSemaphoreInfoCount = nsig;
+    si.pSignalSemaphoreInfos = nsig ? signals : nullptr;
+    {
+        std::lock_guard plk(dev.present_mu);
+        queue_flush_locked();
+        PROF(PROF_QSUBMIT);
+        si.pNext = reflex_submit_id(nullptr);
+        VkSemaphoreSubmitInfo sparse_wait;
+        if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
+        const VkResult res = submit_or_retry(si, VK_NULL_HANDLE);
+        static int failures;
+        if (res != VK_SUCCESS && failures++ < 8)
+            logf("vk: engine submit %llu failed (%d)", (unsigned long long)value, (int)res);
+        if (res == VK_ERROR_DEVICE_LOST) device_lost();
+        if (res == VK_SUCCESS && signal) note_timeline_sent(at);
+    }
+    if (seq) {
+        {
+            std::lock_guard mk(rec_map_mu);
+            auto it = value_rec.find(value);
+            if (it == value_rec.end()) value_rec.emplace(value, seq);
+            else if (it->second < seq) it->second = seq;
+            while (value_rec.size() > 8192) value_rec.erase(value_rec.begin());
+            rec_map_cv.notify_all();
+        }
+        note_seq_sent(seq);
+    }
+
+    ev_cpu_apply();
+    for (const engine::EngEvent& ev : l->events) {
+        if (ev.kind != engine::kEngEventSignal) continue;
+        const uint64_t gpu = engine::resolve_event_gpu(ev.e.address);
+        auto it = ev_values.find(gpu);
+        uint32_t old = it != ev_values.end() ? it->second : 0;
+        if (it == ev_values.end() && host && host->gpu_read) host->gpu_read(gpu, &old, 4);
+        ev_values[gpu] = ev.e.mode == NVN_EVENT_SIGNAL_MODE_ADD ? old + ev.e.value : ev.e.value;
+    }
+    engine::apply_marks(*l);
+    draw_state_disturbed();
+    if (pushed.load() < value) pushed = value;
+    st_submits++;
+    delete l;
+    return true;
+}
+
 /// A stopped queue on (forced: past the wait it stopped at), then its later submits, as far as their waits allow
 void resume_queue(uint64_t queue, bool forced) {
     QueueRun& q = qruns[queue];
     for (;;) {
         if (q.waiting) {
+            if (q.eng) {
+                (forced ? st_forced_waits : st_resumed)++;
+                if (!run_engine_submit(static_cast<engine::EngList*>(q.eng), q.value, queue, !forced)) return;
+                continue;
+            }
             // (longshot) a wait for an event the CPU signals, met: the game wrote what this work reads after it submitted it,
             // up to the signal (the game's presentation queue waits for its frame's data this way, 1 frame in 12 here). The
             // console's GPU reads memory after its wait; the capture taken at the submit had the frame before's: the fog and
@@ -3412,6 +3572,15 @@ void resume_queue(uint64_t queue, bool forced) {
             continue;
         }
         if (q.later.empty()) return;
+        if (q.later.front().eng) {
+            auto* eng = static_cast<engine::EngList*>(q.later.front().eng);
+            const uint64_t val = q.later.front().value;
+            if (!run_engine_submit(eng, val, queue, true)) {
+                q.later.pop_front();
+                return;
+            }
+            continue;
+        }
         CapturedSubmit s = std::move(q.later.front());
         q.later.pop_front();
         if (!run_submit(s.handles.data(), (int)s.handles.size(), s.value, queue, false, s.turf_actor, 0, nullptr, true)) return;
@@ -3662,6 +3831,23 @@ void submit_job(std::vector<uint64_t>& handles, uint64_t value, uint64_t queue, 
     if (may_stop) burst_begin(value);   // (its piece and what it lets on: one recording)
     run_submit(handles.data(), (int)handles.size(), value, queue, true, turf_actor, 0, nullptr, may_stop);
     schedule();   // (what it signalled may let the stopped ones on)
+    burst_end();
+}
+void submit_engine_job(engine::EngList* l, uint64_t value, uint64_t queue) {
+    l->frame_value = value;
+    const bool may_stop = !dump_on();
+    if (!may_stop) drain(2);
+    auto it = qruns.find(queue);
+    if (it != qruns.end() && it->second.blocked()) {
+        CapturedSubmit cs;
+        cs.value = value;
+        cs.eng = l;
+        it->second.later.push_back(std::move(cs));
+        return;
+    }
+    if (may_stop) burst_begin(value);
+    run_engine_submit(l, value, queue, may_stop);
+    schedule();
     burst_end();
 }
 uint64_t get_replayed() {
@@ -8422,6 +8608,7 @@ struct Job {
     int64_t game_at = 0;        // (a present: when the game's thread presented it, bh_now: frame generation's timeline,
                                 // vk_dlssg.cpp dlssg_hold)
     int64_t game_wait = 0;      // (and how long it was held there, until the job was in the queue: below its cap, long)
+    void* eng = nullptr;
 };
 std::mutex q_mu;
 std::condition_variable q_cv, q_space, q_idle;
@@ -9429,6 +9616,10 @@ void replay_thread_main() {
         else if (j.kind == JOB_TEXTURE_RELEASED || j.kind == JOB_PROGRAM_RELEASED) fa_window.releases++;
         switch (j.kind) {
         case JOB_SUBMIT:
+            if (j.eng) {
+                submit_engine_job(static_cast<engine::EngList*>(j.eng), j.value, j.queue);
+                break;
+            }
             memory_check_expect_capture(j.cap_seq);   // (RX_VK_MEM_CHECK: its take is of the capture its submit made)
             submit_job(j.handles, j.value, j.queue, j.turf_actor);
             break;
@@ -9893,6 +10084,48 @@ uint64_t get_pushed() { return fence(); }
 
 
 } // namespace
+
+namespace engine {
+
+uint64_t replay_engine_submit_q(EngList* l, uint64_t queue_object) {
+    if (queue_object && host && host->guest_base && host->guest_size) {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(host->guest_base());
+        const uint64_t sz = host->guest_size();
+        if (base && sz && queue_object < sz && (queue_object < base || queue_object >= base + sz))
+            queue_object = base + queue_object;
+    }
+    if (!async_on()) {
+        std::lock_guard order(sync_order_mu);
+        ReplayPin pin;
+        const uint64_t value = ++q_values;
+        l->frame_value = value;
+        if (sync_waits_on()) {
+            gf_note_value(value);
+            if (queue_object) {
+                q_last[queue_object] = value;
+                value_queue[value] = queue_object;
+                while (value_queue.size() > 8192) value_queue.erase(value_queue.begin());
+            }
+            submit_engine_job(l, value, queue_object);
+            update_blocked();
+            return value;
+        }
+        run_engine_submit(l, value, queue_object, false);
+        return value;
+    }
+    std::lock_guard lk(submit_order_mu);
+    Job j{JOB_SUBMIT};
+    j.eng = l;
+    j.queue = queue_object;
+    enqueue(std::move(j));
+    return j.value;
+}
+
+int replay_engine_wait(uint64_t value, uint64_t timeout_ns) {
+    return mkwvk::wait(value, timeout_ns);
+}
+
+} // namespace engine
 
 /// (frame overlap, vk_internal.h; vk_draw.cpp push_constants) A draw or a dispatch is recorded now; follows: a dispatch, or a
 /// draw whose program follows pointers into the game's memory: its recording reads that memory at the GPU's time

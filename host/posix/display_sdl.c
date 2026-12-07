@@ -655,17 +655,22 @@ static void game_menu_mouse(int open) {
     }
     screen_buttons_tell();
 }
-/* (game-core's menus.rs, the game's thread) one of the game's screens ran this frame; frames go on with none of them in
-   front: told to the window's thread at its next turn (game_menu_asked), once a change */
+/* (game-core's menus.rs, the game's thread) one of the game's screens is in front this frame, told each frame it is;
+   frames go on with none of them in front: told to the window's thread at its next turn (game_menu_asked), once a
+   change. game_screen_in_front is whether one is: a frame that changes nothing reads it and writes nothing (no time is kept
+   here, unlike Windows' host/display.c, whose 300 ms fallback reads its time) */
 static volatile int game_menu_asked = -1;
-static volatile int64_t game_menu_seen_ns;
+static volatile int game_screen_in_front;
 void hos_mouse_game_menu(void) {
-    const int64_t before = __atomic_exchange_n(&game_menu_seen_ns, hos_now_ns(), __ATOMIC_ACQ_REL);
-    if (!before) __atomic_store_n(&game_menu_asked, 1, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&game_screen_in_front, __ATOMIC_RELAXED)) return;   /* (a steady frame) */
+    int was = 0;
+    if (__atomic_compare_exchange_n(&game_screen_in_front, &was, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+        __atomic_store_n(&game_menu_asked, 1, __ATOMIC_RELEASE);
 }
 void hos_mouse_game_menu_gone(void) {
-    int64_t seen = __atomic_load_n(&game_menu_seen_ns, __ATOMIC_ACQUIRE);
-    if (seen && __atomic_compare_exchange_n(&game_menu_seen_ns, &seen, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    if (!__atomic_load_n(&game_screen_in_front, __ATOMIC_RELAXED)) return;   /* (none up: a steady frame) */
+    int was = 1;
+    if (__atomic_compare_exchange_n(&game_screen_in_front, &was, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
         __atomic_store_n(&game_menu_asked, 0, __ATOMIC_RELEASE);
 }
 /* (the window's thread, each turn) a screen opened or the screens closed, as the game's thread told it */

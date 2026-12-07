@@ -227,7 +227,8 @@ static int menu_open=1, renderer;
 [[maybe_unused]] static uint32_t screen_down;
 [[maybe_unused]] static volatile uint32_t screen_buttons;
 [[maybe_unused]] static volatile int game_menu_asked = -1;
-[[maybe_unused]] static volatile int64_t game_menu_seen_ns;
+[[maybe_unused]] static volatile int game_screen_in_front;
+[[maybe_unused]] static volatile int64_t game_menu_seen_ns;   // (an earlier head's: its time, not read)
 static void mouse_capture(int on){mouse_captured=on;}
 [[maybe_unused]] static void gm_mouse_used() {}   // (a click shows the cursor: tests/test_cursor_hidden_linux.py)
 [[maybe_unused]] static int64_t now_ns = 100000000;
@@ -713,6 +714,8 @@ int main() {
         CHECK(!sdl::mouse_captured && sdl::hos_mouse_screen_buttons(&sdown) && sdown==0 && sdl::gm_shown==0);
         sdl::hos_mouse_game_menu();sdl::game_menu_take();   // (each frame it runs: no change)
         CHECK(!sdl::mouse_captured);
+        sdl::hos_mouse_game_menu();sdl::hos_mouse_game_menu();   // (steady frames: nothing told the window's thread)
+        CHECK(sdl::game_menu_asked == -1);
         sdl::down(400,300);   // (the left button on the screen, away from the window: its control)
         CHECK(!sdl::mouse_captured && sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_LEFT);
         CHECK(!sdl::hos_mouse_pointer(&out) || !out.pressed);   // (not the UI's)

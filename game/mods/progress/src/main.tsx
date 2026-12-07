@@ -404,7 +404,8 @@ function closeWindow(): void {
   cornerUnderWindow(false);
 }
 export function toggleWindow(): void {
-  if (win)
+  // (a root the game let go of by itself leaves a dead handle: the key opens the window again then)
+  if (win?.isMounted)
     closeWindow();
   else {
     // (the corner panel off first: it would show through the window's card)

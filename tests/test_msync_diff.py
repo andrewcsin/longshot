@@ -172,6 +172,9 @@ static bool known_page(Pool& p) {   // (a page synced into the pool's state, the
 }
 int main() {
     CHECK(!msd_hash_wanted(true));   // (no pool has synced by blocks yet: nothing to hash for)
+    Pool w;
+    w.gpu_written = true;
+    CHECK(!msync_diff_pool(w) && !msd_hash_wanted(true));   // (a pool that does not sync by blocks starts no hashing)
     Pool p;
     CHECK(msync_diff_pool(p) && p.msd.made_for(p.lo, p.hi, p.mirror));
     CHECK(msd_hash_wanted(true) && !msd_hash_wanted(false));   // (a hash only where it costs nothing: the capture's cached or staged pages)

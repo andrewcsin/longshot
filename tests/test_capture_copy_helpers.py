@@ -184,10 +184,7 @@ int main() {
             }
         }
         unreadable = nullptr;
-        Capture plain;   // (no capture to hash into: nothing made)
         std::vector<uint8_t> out(n * 4096), ok(n);
-        copy_pages(pages.data(), n, out.data(), ok.data());
-        CHECK(plain.bh.empty() && plain.bh_ok.empty());
         Capture empty;   // (a vector too short grows)
         copy_pages(pages.data(), n, out.data(), ok.data(), nullptr, nullptr, &empty);
         CHECK(empty.bh.size() == (size_t)n * msync_diff::kBlocks);

@@ -130,7 +130,7 @@ int main(int argc, char** argv) {
         slow.join();
     }
     {   // (the window's close saves XeSS's own cache, xess_close, while a build does not end, a compute build in Intel's
-        // compiler: the save gives up within its bound, the close goes on; it waited for the build, 5 s here, minutes on an Arc)
+        // compiler: the save gives up within its bound, the close goes on; it waited for the build, 5 s here, minutes on Intel: 389 s measured on a UHD Graphics)
         std::atomic<bool> held{false}, done{false};
         std::thread stuck([&] {
             PcacheUse u(cache);

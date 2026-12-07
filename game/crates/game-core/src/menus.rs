@@ -2102,7 +2102,12 @@ mod tests {
         let upper = slot(SCREEN + 0x2000, items, "Pa_ItemIcon_17", (-1000.0, 0.0, 1.0), (-130.0, 130.0, -110.0, 110.0));
         let lower =
             slot(SCREEN + 0x2800, items, "Pa_ItemIcon_18", (-1000.0, -300.0, 1.0), (-130.0, 130.0, -110.0, 110.0));
-        let list = [head, five, upper, lower];
+        // (two slots not in the table, as a mod's: one whose hit box covers only the right of its picture, and one
+        // 300 below it)
+        let odd = slot(SCREEN + 0x3000, items, "Pa_ModIcon_00", (1000.0, 500.0, 1.0), (30.0, 130.0, -110.0, 110.0));
+        let odd_below =
+            slot(SCREEN + 0x3800, items, "Pa_ModIcon_01", (1000.0, 200.0, 1.0), (-130.0, 130.0, -110.0, 110.0));
+        let list = [head, five, upper, lower, odd, odd_below];
         for (i, b) in list.iter().enumerate() {
             let node = SCREEN + 0x200 + 0x40 * i as u64;
             if i == 0 {
@@ -2128,6 +2133,11 @@ mod tests {
         assert_eq!(at(-1000.0, -120.0), upper, "the upper square's frame, below its hit box");
         assert_eq!(at(-1000.0, -150.0), 0, "between the two squares: neither");
         assert_eq!(at(-1000.0, -180.0), lower);
+        // (a slot not in the table keeps the box the mouse took before: its hit box mirrored about its picture, and
+        // grown to meet the one below over the gap)
+        assert_eq!(at(1000.0 - 100.0, 500.0), odd, "an unlisted slot's hit box mirrored, as before");
+        assert_eq!(at(1000.0, 360.0), odd, "grown down over the gap, as before");
+        assert_eq!(at(1000.0, 340.0), odd_below, "... and the one below grown up to meet it");
     }
 
     /// The tests that read or write the process's menu state ([`MAP_PAGE`]) run one at a time.

@@ -1,0 +1,14 @@
+[package]
+name = "native-build"
+description = "What the native areas' build scripts share: their kernels built with clang, at the game's CPU level or the target's baseline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+cc.workspace = true
+
+[lints]
+workspace = true

@@ -22,6 +22,7 @@
 
 namespace mkwvk {
 struct EngDrawRes;
+struct Texture;
 }
 
 namespace mkwvk::engine {
@@ -47,6 +48,20 @@ struct MirrorWrite {
     VkBuffer mirror = VK_NULL_HANDLE;
 };
 
+struct EngTexUse {
+    Texture* tex = nullptr;
+    uint64_t gpu = 0;
+    VkImage image = VK_NULL_HANDLE;
+    bool for_sampling = false;
+    bool depth_sample = false;
+};
+
+struct EngCounter {
+    uint32_t type = 0;
+    uint64_t address = 0;
+    uint64_t samples_passed = 0;
+};
+
 enum EngEventKind : uint8_t { kEngEventSignal = 0, kEngEventWait = 1 };
 
 /// A memory or texture write mark recorded during an engine list's execution: texture written (a = const Texture*),
@@ -61,6 +76,7 @@ enum EngMarkKind : uint8_t {
     kEngMarkMemoryStampGpu = 1,
     kEngMarkDirectWrite = 2,
     kEngMarkTextureGpuWrote = 3,
+    kEngMarkNoteGpuWrite = 4,
 };
 
 /// A command list (MkwVkEngList, opaque to the game)
@@ -88,10 +104,23 @@ struct EngList {
     std::vector<Mark> marks;
     std::vector<MirrorBind> mirror_binds;
     std::vector<MirrorWrite> mirror_writes;
+    std::vector<EngTexUse> tex_uses;
+    std::vector<EngCounter> counters;
     void note_mirror_bind(uint64_t pool_lo, VkBuffer mirror) {
         for (const MirrorBind& b : mirror_binds)
             if (b.pool_lo == pool_lo && b.mirror == mirror) return;
         mirror_binds.push_back({pool_lo, mirror});
+    }
+    void note_tex_use(Texture* tex, uint64_t gpu, VkImage image, bool for_sampling, bool depth_sample) {
+        if (!tex) return;
+        for (EngTexUse& u : tex_uses) {
+            if (u.tex == tex && u.image == image) {
+                u.for_sampling = u.for_sampling || for_sampling;
+                u.depth_sample = u.depth_sample || depth_sample;
+                return;
+            }
+        }
+        tex_uses.push_back({tex, gpu, image, for_sampling, depth_sample});
     }
     EngDrawRes* draw_res = nullptr;
     uint64_t list_id = 0;

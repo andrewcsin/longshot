@@ -48,7 +48,7 @@ fn fetch_sub_u32(addr: u64, delta: u32) -> Option<u32> {
     GuestPtr::<u32>::new(addr).fetch_sub(delta).ok()
 }
 
-fn with_mgr_lock<R>(g: &mut GuestCtx<'_>, locs: &dyn Locations, mgr: u64, f: impl FnOnce(&mut GuestCtx<'_>) -> R) -> R {
+fn with_guest_mutex<R>(g: &mut GuestCtx<'_>, locs: &dyn Locations, mutex: u64, f: impl FnOnce(&mut GuestCtx<'_>) -> R) -> R {
     let lock_fn = locs
         .data("compute.lockMutexSlot")
         .and_then(|slot| mem::read_ptr(slot, 0))
@@ -59,13 +59,16 @@ fn with_mgr_lock<R>(g: &mut GuestCtx<'_>, locs: &dyn Locations, mgr: u64, f: imp
         .and_then(|slot| mem::read_ptr(slot, 0))
         .map(GameFn)
         .filter(|func| func.exists());
-    let mutex = mgr.wrapping_add(layout::MGR_MUTEX_OFFSET);
-    let locked = matches!((lock_fn, unlock_fn), (Some(l), Some(_)) if g.call(l, &[mutex]).is_ok());
+    let locked = mutex != 0 && matches!((lock_fn, unlock_fn), (Some(l), Some(_)) if g.call(l, &[mutex]).is_ok());
     let out = f(g);
     if locked && let Some(u) = unlock_fn {
         let _ = g.call(u, &[mutex]);
     }
     out
+}
+
+fn with_mgr_lock<R>(g: &mut GuestCtx<'_>, locs: &dyn Locations, mgr: u64, f: impl FnOnce(&mut GuestCtx<'_>) -> R) -> R {
+    with_guest_mutex(g, locs, mgr.wrapping_add(layout::MGR_MUTEX_OFFSET), f)
 }
 
 fn dl_entry_from_slot(mgr: u64, slot_off: i32) -> Option<u64> {
@@ -275,7 +278,7 @@ pub fn begin(g: &mut GuestCtx<'_>, b: &dyn Backend, locs: &dyn Locations) -> i32
     let _ = layout::ENTRY_CMD_POOL_OFF.write(dl_entry, cmd_pool_off);
     let _ = layout::ENTRY_CMD_POOL.write(dl_entry, cmd_pool);
     let _ = layout::ENTRY_CMD_CPU.write(dl_entry, cmd_cpu);
-    let _ = layout::ENTRY_CMD_CAP.write(dl_entry, if cmd_cpu != 0 { cmd_rem } else { 0 });
+    let _ = layout::ENTRY_CMD_CAP.write(dl_entry, if cmd_pool != 0 { cmd_rem } else { 0 });
     let _ = layout::ENTRY_CMD_USED.write(dl_entry, 0);
 
     let mut flags58 = layout::ENTRY_FLAGS.read(dl_entry).unwrap_or(0) & 0xfc;
@@ -460,25 +463,53 @@ fn finish_list(g: &mut GuestCtx<'_>, b: &dyn Backend, locs: &dyn Locations, args
     }
     objects::clear_list(g, end_cb);
 
-    if !valid {
+    if !valid && !immediate {
         b.list_discard(list_id);
         let _ = layout::ENTRY_HANDLE.write(dl_entry, 0);
     } else if immediate {
-        let q_slot = g_ptr.wrapping_add(u64::from(queue_idx) * layout::QUEUE_STRIDE);
-        let queue_obj = mem::read_ptr(q_slot, layout::QUEUE_OBJECT_OFF);
-        let q_flags = mem::read::<u16>(q_slot, layout::QUEUE_FLAGS_OFF).unwrap_or(0);
-        if let Some(q_obj) = queue_obj
-            && (q_flags >> 10 & 1) != 0
-        {
-            b.list_end(list_id);
-            let fence = b.list_submit(list_id, q_obj);
-            LISTS_SUBMITTED.fetch_add(1, Ordering::Relaxed);
-            let g_272 = layout::G_FLAGS_272.read(g_ptr).unwrap_or(0);
-            if (g_272 >> 9 & 1) == 0 && (q_flags >> 11 & 1) != 0 && (g_272 >> 13 & 1) != 0 && fence != 0 {
-                let _ = b.wait(fence, u64::MAX);
+        let mut submitted_fence: u64 = 0;
+        if valid {
+            let _ = layout::ENTRY_HANDLE.write(dl_entry, list_id.0);
+            let q_slot = g_ptr.wrapping_add(u64::from(queue_idx) * layout::QUEUE_STRIDE);
+            let queue_obj = mem::read_ptr(q_slot, layout::QUEUE_OBJECT_OFF);
+            let q_flags = mem::read::<u16>(q_slot, layout::QUEUE_FLAGS_OFF).unwrap_or(0);
+            if let Some(q_obj) = queue_obj
+                && (q_flags >> 10 & 1) != 0
+            {
+                b.list_end(list_id);
+                let q_mutex = mem::read_ptr(q_slot, layout::QUEUE_MUTEX_OFF).unwrap_or(0);
+                submitted_fence = with_guest_mutex(g, locs, q_mutex, |_| b.list_submit(list_id, q_obj));
+                LISTS_SUBMITTED.fetch_add(1, Ordering::Relaxed);
+            } else {
+                b.list_discard(list_id);
             }
         } else {
             b.list_discard(list_id);
+            let _ = layout::ENTRY_HANDLE.write(dl_entry, 0);
+        }
+        let g_272 = layout::G_FLAGS_272.read(g_ptr).unwrap_or(0);
+        if (g_272 >> 9 & 1) == 0 {
+            let sync_q = layout::DL_QUEUE.read(dl).map(u64::from).unwrap_or_else(|| u64::from(queue_idx));
+            let sync_q_slot = g_ptr.wrapping_add(sync_q * layout::QUEUE_STRIDE);
+            let sync_q_obj = mem::read_ptr(sync_q_slot, layout::QUEUE_OBJECT_OFF);
+            let sync_q_flags = mem::read::<u16>(sync_q_slot, layout::QUEUE_FLAGS_OFF).unwrap_or(0);
+            if sync_q_obj.is_some() && (sync_q_flags >> 11 & 1) != 0 {
+                let sync_addr = g_ptr.wrapping_add(sync_q * layout::G_SYNC_STRIDE + layout::G_SYNC_BASE);
+                let _ = mem::write(sync_addr, layout::NVN_SYNC_FENCED_OFF, 1u32);
+                if submitted_fence != 0 {
+                    let _ = mem::write(sync_addr, layout::NVN_SYNC_FENCE_OFF, submitted_fence);
+                }
+                if (g_272 >> 13 & 1) != 0 {
+                    let wait_fence = if submitted_fence != 0 {
+                        submitted_fence
+                    } else {
+                        mem::read::<u64>(sync_addr, layout::NVN_SYNC_FENCE_OFF).unwrap_or(0)
+                    };
+                    if wait_fence != 0 {
+                        let _ = b.wait(wait_fence, u64::MAX);
+                    }
+                }
+            }
         }
     } else {
         b.list_end(list_id);

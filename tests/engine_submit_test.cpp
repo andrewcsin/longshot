@@ -481,6 +481,8 @@ void memory_stamp_gpu(uint64_t guest, uint64_t size) {
 }
 
 void memory_eng_direct_write(uint64_t, uint64_t) {}
+void memory_note_gpu_write(uint64_t, uint64_t) {}
+void report_counter_write(uint64_t, uint64_t, uint64_t, uint64_t[2]) {}
 void memory_capture_submit() {}
 uint64_t memory_check_capture_seq() { return 0; }
 void memory_check_expect_capture(uint64_t) {}

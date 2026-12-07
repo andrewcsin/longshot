@@ -4578,6 +4578,48 @@ static std::unique_ptr<Texture> probe_texture_metadata() {
     return std::unique_ptr<Texture>(new (std::nothrow) Texture);
 }
 
+void texture_emit_init_locked(Texture& x) {
+    const bool depth = (x.aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0;
+    // into GENERAL (or TRANSFER_DST_OPTIMAL -> DEPTH_STENCIL_ATTACHMENT_OPTIMAL for depth), and cleared
+    // (a target the game renders into before writing it all reads zeros, not garbage)
+    VkCommandBuffer cmd = upload_cmd();
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout = depth ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = x.image;
+    b.subresourceRange = {x.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1;
+    di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &di);
+    if (depth) {
+        const VkClearDepthStencilValue z{0.0f, 0};
+        vkCmdClearDepthStencilImage(cmd, x.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &b.subresourceRange);
+    } else if (!is_bc(x.format) && !is_astc(x.format)) {
+        const VkClearColorValue z{};
+        vkCmdClearColorImage(cmd, x.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &b.subresourceRange);
+    }
+    if (!is_bc(x.format) && !is_astc(x.format)) {
+        // (the clear finished before anything after it in this command buffer writes the image: the upload of its contents
+        // comes right after, a copy into the same image. Two transfer writes with no barrier between them may run in either
+        // order; NVIDIA's ran in order, AMD's (a fast clear) landed last, so a texture uploaded in the recording that made it
+        // read zeros there. The menus' text is that case: the CPU writes each string's letters into a new R8 texture, which is
+        // drawn once into the string's label, so every menu and title text was blank on AMD cards)
+        b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        b.oldLayout = depth ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+        b.newLayout = depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+        vkCmdPipelineBarrier2(cmd, &di);
+    }
+    x.layout = depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+    x.needs_init = false;
+}
+
 Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw, int bh, int bpb, bool as_target,
                 OutputTrialBacking::Image* output_probe = nullptr) {
 #ifdef TRACY_ENABLE
@@ -4975,43 +5017,12 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     // MB held, and a budget of 4035 MB took 4300)
     if (!x.sparse) x.pad = std::max(x.bytes, allocation_size(x.allocation)) - x.bytes;
     total_bytes += x.bytes + x.pad;
-    // into GENERAL (or TRANSFER_DST_OPTIMAL -> DEPTH_STENCIL_ATTACHMENT_OPTIMAL for depth), and cleared
-    // (a target the game renders into before writing it all reads zeros, not garbage)
-    VkCommandBuffer cmd = upload_cmd();
-    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-    b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    b.newLayout = depth ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
-    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = x.image;
-    b.subresourceRange = {x.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-    di.imageMemoryBarrierCount = 1;
-    di.pImageMemoryBarriers = &b;
-    vkCmdPipelineBarrier2(cmd, &di);
-    if (depth) {
-        const VkClearDepthStencilValue z{0.0f, 0};
-        vkCmdClearDepthStencilImage(cmd, x.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &b.subresourceRange);
-    } else if (!is_bc(x.format) && !is_astc(x.format)) {
-        const VkClearColorValue z{};
-        vkCmdClearColorImage(cmd, x.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &b.subresourceRange);
+    if (engine::engine_list_of_ctx()) {
+        x.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        x.needs_init = true;
+    } else {
+        texture_emit_init_locked(x);
     }
-    if (!is_bc(x.format) && !is_astc(x.format)) {
-        // (the clear finished before anything after it in this command buffer writes the image: the upload of its contents
-        // comes right after, a copy into the same image. Two transfer writes with no barrier between them may run in either
-        // order; NVIDIA's ran in order, AMD's (a fast clear) landed last, so a texture uploaded in the recording that made it
-        // read zeros there. The menus' text is that case: the CPU writes each string's letters into a new R8 texture, which is
-        // drawn once into the string's label, so every menu and title text was blank on AMD cards)
-        b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-        b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-        b.oldLayout = depth ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
-        b.newLayout = depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
-        vkCmdPipelineBarrier2(cmd, &di);
-    }
-    x.layout = depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
     Texture* p = tex.get();
     static std::atomic<uint32_t> ids{0};   // (M1 3d: textures are made on any thread that draws)
     p->id = ++ids;
@@ -5219,6 +5230,11 @@ bool texture_uploads_recorded() {
 
 void texture_transition_layout(VkCommandBuffer cmd, Texture* tex, VkImageLayout target, bool discard) {
     if (!is_depth_texture(tex) || !tex->image) return;
+    if (engine::engine_list_of_ctx()) return;
+    if (tex->needs_init) {
+        std::lock_guard tk(tex->mu);
+        if (tex->needs_init) texture_emit_init_locked(*tex);
+    }
     const TexCtx& tc = tcx();
     if (cmd != tc.up_cmd && tex->layout_cmd_rec != tc.up_rec_id) {
         tex->layout_cmd_rec = tc.up_rec_id;
@@ -5314,7 +5330,9 @@ void burst_frame_close() {
 
 namespace {
 inline bool texture_touch_quick_inline(Texture* tex, bool for_sampling) {
+    if (engine::engine_list_of_ctx()) return false;
     std::lock_guard tk(tex->mu);   // (M1 3d: its contents' state, shared by the threads that draw)
+    if (tex->needs_init) return false;
     if (tex->freed_listed || tex->reuse_retire) return false;   // (texture_touch takes it out of the reuse list)
     sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);   // (the same values whichever thread stores them)
     tex->last_value = std::max(tex->last_value, tstream().rec_value);
@@ -5733,6 +5751,12 @@ void rewrites_frame() {   // (once a texture frame)
 #define gpu_owned_since gpu_owned_since_active
 Texture* texture_touch(Texture* tex, bool for_sampling) {
     std::lock_guard tk(tex->mu);   // (M1 3d: its contents' state, shared by the threads that draw)
+    if (engine::EngList* el = engine::engine_list_of_ctx()) {
+        sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);
+        el->note_tex_use(tex, tex->gpu, tex->image, for_sampling, false);
+        return tex;
+    }
+    if (tex->needs_init) texture_emit_init_locked(*tex);
     sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);
     tex->last_value = std::max(tex->last_value, tstream().rec_value);
     if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);
@@ -6980,6 +7004,13 @@ void texture_written(Texture* tex, const char* why) {
 
 bool texture_touch_quick(Texture* tex, bool for_sampling) {
     return texture_touch_quick_inline(tex, for_sampling);
+}
+void texture_eng_prepare_use(Texture* tex, uint64_t gpu, VkImage image, bool for_sampling, bool depth_sample) {
+    if (!tex || !texture_alive(gpu, tex, image)) return;
+    texture_touch(tex, for_sampling);
+    if (depth_sample && is_depth_texture(tex)) {
+        texture_transition_layout(upload_command_buffer(), tex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    }
 }
 void texture_gpu_wrote(uint64_t gpu, uint64_t size) {
     if (!gpu || !size) return;

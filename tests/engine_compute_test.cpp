@@ -481,6 +481,14 @@ void same_calls_as_replay() {
     e.report_counter(h, NVN_COUNTER_TYPE_TIMESTAMP, 0x3000);
     e.list_end(h);
 
+    check(l.counters.size() == 1, "report_counter deferred until list submission");
+    uint8_t zero_counter[16]{};
+    check(std::memcmp(fake_guest + 0x3000, zero_counter, 16) == 0, "counter bytes not written before submit");
+    for (const EngCounter& c : l.counters) {
+        uint64_t rec[2];
+        report_counter_write(c.type, c.address, c.samples_passed, rec);
+    }
+
     check(call_log.size() == replay_log.size(), "same number of renderer calls as replay");
     for (size_t i = 0; i < replay_log.size(); i++) {
         const CallEntry& a = replay_log[i];

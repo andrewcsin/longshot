@@ -439,3 +439,38 @@ fn begin_initializes_cb_header_and_detects_nvn_leak() {
     assert_eq!(call_end(&t, DST_DL), 1);
     assert!(life::stats().1 > fallbacks_before, "non-zero nvn_cmd::slot at finish must record fallback");
 }
+
+#[test]
+fn immediate_submit_updates_nvn_sync_and_entry_handle() {
+    let (_guard, t) = setup_world();
+    assert_eq!(call_begin(&t, DST_DL, SRC_DL, 3, 0, -1), 1);
+    let dl_entry = layout::DL_ENTRY_178.read(DST_DL).unwrap();
+    let sync_addr = G + 3 * layout::G_SYNC_STRIDE + layout::G_SYNC_BASE;
+    assert!(mem::write(sync_addr, layout::NVN_SYNC_FENCED_OFF, 0u32));
+    assert!(mem::write(sync_addr, layout::NVN_SYNC_FENCE_OFF, 0u64));
+
+    // Bit 13 off: no b.wait call, yet nvn_sync is still fenced and ENTRY_HANDLE updated.
+    assert!(layout::G_FLAGS_272.write(G, 0));
+    assert_eq!(call_end(&t, DST_DL), 1);
+
+    assert_eq!(layout::ENTRY_HANDLE.read(dl_entry), Some(1));
+    assert_eq!(mem::read::<u32>(sync_addr, layout::NVN_SYNC_FENCED_OFF), Some(1));
+    assert_eq!(mem::read::<u64>(sync_addr, layout::NVN_SYNC_FENCE_OFF), Some(1));
+    assert!(!t.calls().iter().any(|c| matches!(c, Call::Wait { .. })));
+}
+
+#[test]
+fn begin_checks_cmd_pool_for_cmd_cap() {
+    let (_guard, t) = setup_world();
+    assert!(layout::CMD_SUB_CPU.write(CMD_SUB, 0));
+    assert_eq!(call_begin(&t, DST_DL, SRC_DL, 1, 0, -1), 1);
+    let dl_entry = layout::DL_ENTRY_178.read(DST_DL).unwrap();
+    assert_eq!(layout::ENTRY_CMD_CAP.read(dl_entry), Some(CMD_TOTAL - INITIAL_CMD_CURSOR));
+    assert_eq!(call_end(&t, DST_DL), 1);
+
+    assert!(layout::CMD_SUB_POOL.write(CMD_SUB, 0));
+    assert!(layout::CMD_SUB_CPU.write(CMD_SUB, 0x8901_0000));
+    assert_eq!(call_begin(&t, DST_DL, SRC_DL, 1, 0, -1), 1);
+    let dl_entry2 = layout::DL_ENTRY_178.read(DST_DL).unwrap();
+    assert_eq!(layout::ENTRY_CMD_CAP.read(dl_entry2), Some(0));
+}

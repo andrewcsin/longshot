@@ -15822,9 +15822,14 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     dx.ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
     build_descriptors(s, p);
     dx.ub_prog_key = 0;
-    if (engine::engine_list_of_ctx() && texture_eng_take_uploaded()) dx.work_since_barrier = true;
-    for (const auto& ds : dw().depth_samples)
-        texture_transition_layout(cmd, ds.tex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    if (engine::EngList* el = engine::engine_list_of_ctx()) {
+        if (texture_eng_take_uploaded()) dx.work_since_barrier = true;
+        for (const auto& ds : dw().depth_samples)
+            if (ds.tex) el->note_tex_use(ds.tex, ds.tex->gpu, ds.tex->image, true, true);
+    } else {
+        for (const auto& ds : dw().depth_samples)
+            texture_transition_layout(cmd, ds.tex, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    }
     dx.grid_patch_want = false;
     dclock.t_desc = slow_dispatch_timing() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (dump_on())

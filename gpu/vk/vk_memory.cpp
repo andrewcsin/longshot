@@ -5860,6 +5860,10 @@ void memory_note_readback(uint64_t guest, uint64_t size) {
 }
 void memory_note_gpu_write(uint64_t gpu, uint64_t size) {
     if (!size) return;
+    if (engine::EngList* el = engine::engine_list_of_ctx()) {
+        el->marks.push_back({engine::kEngMarkNoteGpuWrite, gpu, size});
+        return;
+    }
     uint64_t guest = gpu;
     if (gpu >= (1ull << 40)) {   // (as gpu_buffer_bind)
         uint64_t avail = 0;

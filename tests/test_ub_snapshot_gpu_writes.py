@@ -244,11 +244,11 @@ def main():
         raise SystemExit("FAIL: split_part no longer runs memory_begin_submission: update this check")
     if begin_call in split:
         raise SystemExit("FAIL: split_part begins the guard's notes again: a part's GPU writes are forgotten at the next part")
-    for f in ("bool run_submit(", "void bench_replay(", "void do_present("):
+    for f in ("void submit_engine_with_mirrors(", "bool run_engine_submit(", "bool run_submit(", "void bench_replay(", "void do_present("):
         if begin_call not in code_only(block(replay, f)):
             raise SystemExit("FAIL: %s does not begin the guard's notes at a submission's start" % f.split("(")[0])
-    if code_only(replay).count(begin_call) != 3:
-        raise SystemExit("FAIL: the guard's notes are begun elsewhere than the three submission starts")
+    if code_only(replay).count(begin_call) != 5:
+        raise SystemExit("FAIL: the guard's notes are begun elsewhere than the five submission starts")
     burst = code_only(block(replay, "    if (burst_open && rec_cur) {"))
     if begin_call in burst:
         raise SystemExit("FAIL: a burst's next submit (the same recording) begins the guard's notes again")

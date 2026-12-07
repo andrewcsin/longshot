@@ -42,7 +42,13 @@ void apply_marks(const EngList& l) {
             memory_eng_direct_write(m.a, m.b);
         } else if (m.kind == kEngMarkTextureGpuWrote) {
             texture_gpu_wrote(m.a, m.b);
+        } else if (m.kind == kEngMarkNoteGpuWrite) {
+            memory_note_gpu_write(m.a, m.b);
         }
+    }
+    for (const EngCounter& c : l.counters) {
+        uint64_t rec[2];
+        report_counter_write(c.type, c.address, c.samples_passed, rec);
     }
 }
 

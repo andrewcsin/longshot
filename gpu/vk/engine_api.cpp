@@ -350,8 +350,7 @@ void report_counter(MkwVkEngList* h, uint32_t type, uint64_t address) {
     EngList& l = *eng_list(h);
     EngBind bind(l);
     next_op_pos();
-    uint64_t rec[2];
-    report_counter_write(type, address, l.state.samples_passed, rec);
+    l.counters.push_back({type, address, l.state.samples_passed});
 }
 
 void copy_texture(MkwVkEngList* h, uint64_t src_object, uint64_t dst_object, const void* regions, uint32_t region_bytes) {

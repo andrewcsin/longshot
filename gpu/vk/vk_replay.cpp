@@ -1529,6 +1529,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
     if (res != VK_SUCCESS && r.upload_idx > 0) vkQueueWaitIdle(dev.queue);
     if (res == VK_SUCCESS && signal_value) note_timeline_sent(signal.value);
 }
+void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n);
 void submit_engine_with_mirrors(engine::EngList* l, uint64_t value, bool signal, uint64_t at) {
     ReplayStream& rs = rstream();
     rs.rec_value_now = value;
@@ -1537,6 +1538,18 @@ void submit_engine_with_mirrors(engine::EngList* l, uint64_t value, bool signal,
     memory_begin_submission();
     memory_gpu_writes_begin();
     memory_eng_sync_mirrors(l->mirror_binds);
+    for (const engine::EngTexUse& tu : l->tex_uses)
+        texture_eng_prepare_use(tu.tex, tu.gpu, tu.image, tu.for_sampling, tu.depth_sample);
+    for (const engine::EngEvent& ev : l->events) {
+        if (ev.kind != engine::kEngEventSignal || ev.e.mode != NVN_EVENT_SIGNAL_MODE_ADD) continue;
+        const uint64_t gpu = engine::resolve_event_gpu(ev.e.address);
+        if (!gpu) continue;
+        uint32_t old = 0;
+        if (host && host->gpu_read) host->gpu_read(gpu, &old, 4);
+        const uint32_t v = old + ev.e.value;
+        full_barrier(r.cmd, "barrier (engine event add)");
+        gpu_write(r.cmd, gpu, &v, 4);
+    }
     const bool uploads = texture_uploads_recorded();
     memory_eng_queue_writebacks(l->mirror_writes, r.cmd);
     engine::apply_marks(*l);
@@ -3589,7 +3602,15 @@ bool run_engine_submit(engine::EngList* l, uint64_t value, uint64_t queue, bool 
     const bool signal = at > signaled;
     if (signal) signaled = at;
 
-    if (!l->mirror_binds.empty() || !l->mirror_writes.empty()) {
+    bool has_add_event = false;
+    for (const engine::EngEvent& ev : l->events) {
+        if (ev.kind == engine::kEngEventSignal && ev.e.mode == NVN_EVENT_SIGNAL_MODE_ADD) {
+            has_add_event = true;
+            break;
+        }
+    }
+    const bool has_tex_binds = !l->mirror_binds.empty() || !l->mirror_writes.empty() || !l->tex_uses.empty() || has_add_event;
+    if (has_tex_binds) {
         submit_engine_with_mirrors(l, value, signal, at);
     } else {
         memory_recording_value(value, completed());

@@ -62,6 +62,7 @@ struct Texture {
     int nvn_format = 0;       // the format it was made for
     // contents
     bool uploaded = false;    // from guest memory, as of upload_gen
+    bool needs_init = false;  // created under an engine list: initial layout/clear deferred to replay thread
     uint64_t upload_gen = 0;
     uint64_t retry_frame = 0;   // (longshot) an image whose upload failed: tried again from this frame (vk_texture.cpp)
     uint64_t map_sig = 0;     // (a texture in a virtual pool: its pages' mapping when last uploaded)
@@ -139,6 +140,9 @@ void texture_eng_swap(VkCommandBuffer cmd, uint64_t value, VkCommandBuffer* prev
 void texture_eng_restore(VkCommandBuffer prev_cmd, uint64_t prev_value);
 /// Flushes any pending BC3 group encodes and returns whether an upload was recorded into the engine list's command buffer.
 bool texture_eng_take_uploaded();
+/// Replay-thread preparation of a texture used by an engine list: initializes new images, uploads dirty CPU data,
+/// and transitions sampled depth textures into DEPTH_STENCIL_READ_ONLY_OPTIMAL in r.upload before l->cmd runs.
+void texture_eng_prepare_use(Texture* tex, uint64_t gpu, VkImage image, bool for_sampling, bool depth_sample);
 /// true when anything was recorded into the upload command buffer since texture_begin_recording
 bool texture_uploads_recorded();
 /// (longshot) Before an upload command buffer ends mid-recording (replay_flush_upload): the texel route's pending BC3 group is

@@ -153,6 +153,8 @@ pub const ENTRY_COUNTER_2: Field<u64> = Field::new(0x90);
 pub const QUEUE_STRIDE: u64 = 0x60;
 /// `NVNqueue*` in `g + queue_idx * 0x60 + 0x30` (`ev_4c36105f...`).
 pub const QUEUE_OBJECT_OFF: u64 = 0x30;
+/// `nn::os::MutexType*` in `g + queue_idx * 0x60 + 0x38` (`ev_4c36105f...`).
+pub const QUEUE_MUTEX_OFF: u64 = 0x38;
 /// Deferred queue array base offset (`+0x40` count, `+0x44` cap, `+0x48` array pointer) for `g + q*0x60 + slot*0x10`.
 pub const QUEUE_DEFERRED_SLOT_STRIDE: u64 = 0x10;
 /// Deferred array count (`ev_4c36105f...` `+0x40`).
@@ -165,6 +167,15 @@ pub const QUEUE_DEF_ARR_OFF: u64 = 0x48;
 pub const QUEUE_FLAGS_OFF: u64 = 0x88;
 /// Queue sequence counter (`u32`, `ldadd 1`; `ev_df830df9...` `+0x8c`).
 pub const QUEUE_SEQ_OFF: u64 = 0x8c;
+
+/// Base offset of per-queue `nvn_sync` array in `g` (`g + q * 0x40 + 0x2e8`; `ev_4c36105f...`).
+pub const G_SYNC_BASE: u64 = 0x2e8;
+/// Stride of each `nvn_sync` slot (`0x40` bytes; `ev_4c36105f...`).
+pub const G_SYNC_STRIDE: u64 = 0x40;
+/// `nvn_sync::fenced` (`u32`, `gpu/render/rx_nvn.h:109`).
+pub const NVN_SYNC_FENCED_OFF: u64 = 4;
+/// `nvn_sync::fence` (`u64`, `gpu/render/rx_nvn.h:109`).
+pub const NVN_SYNC_FENCE_OFF: u64 = 8;
 
 /// Renderer flags word 0 (`u16`, bit 0 compute recording enabled, bit 2/3 overlap; `ev_df830df9...` `g + 0x270`).
 pub const G_FLAGS_270: Field<u16> = Field::new(0x270);

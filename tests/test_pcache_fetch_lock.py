@@ -8,6 +8,12 @@ a fetch inside a fetch on the same thread and a build inside one do not lock the
 is held. The source is checked for the lock held around vkGetPipelineCacheData alone: never across play_cache_save, whose
 wait for a generation's users would wait for a build that waits for the lock (tests/test_pipeline_play_cache.py lock-users
 runs that save against such a build).
+
+The own caches' save (own_pipeline_cache_save, XeSS's and FSR 4's, which xess_close runs at the window's close) is cut out
+too, with play_file_write and stand-ins for the driver and the file: with the lock on and a build that does not end it gives
+up within kFetchQueueMs, shortened here, rather than hold the close until the build ends; with no build it writes the file.
+
+python -I -B tests/test_pcache_fetch_lock.py [--cxx g++]
 """
 import argparse
 import os
@@ -36,7 +42,30 @@ bool env_on(const char* name) { const char* v = std::getenv(name); return v && s
 // driver and their switches, and tests/test_device_policy.py checks that. Here the lock is as the run's
 // RX_VK_PCACHE_FETCH_LOCK says, the two ways main() is run, and the builds are not serial)
 struct Policy { bool pcache_fetch_lock, compute_builds_serial; };
-struct Dev { Policy policy; } dev{{env_on("RX_VK_PCACHE_FETCH_LOCK"), false}};
+struct Dev { Policy policy; void* device; } dev{{env_on("RX_VK_PCACHE_FETCH_LOCK"), false}, nullptr};
+'''
+
+# (own_pipeline_cache_save and play_file_write's driver and file: a cache of 64 bytes, its data fetches and files written counted)
+SAVE_HEAD = r'''
+#include <vector>
+typedef int VkResult;
+enum { VK_SUCCESS = 0 };
+int data_calls = 0, files_published = 0;
+VkResult vkGetPipelineCacheData(void*, VkPipelineCache, size_t* n, void* data) {
+    data_calls++;
+    if (data) std::memset(data, 1, *n);
+    else *n = 64;
+    return VK_SUCCESS;
+}
+struct PipelineCacheFile {
+    std::vector<char> bytes;
+    static PipelineCacheFile writable(const std::string&, size_t n) { return {std::vector<char>(n)}; }
+    bool empty() const { return bytes.empty(); }
+    char* data() { return bytes.data(); }
+    bool publish(size_t) { return ++files_published, true; }
+};
+std::string cache_path(const char* name) { return name; }
+bool pcache_load_off() { return false; }
 '''
 
 MAIN = r'''
@@ -48,6 +77,8 @@ int main(int argc, char** argv) {
         PcacheUse use(cache);
         PcacheFetch fetch(kFetchPollMs, false);
         CHECK(fetch.held());
+        size_t saved = 0;
+        CHECK(own_pipeline_cache_save(cache, "own.bin", &saved) && saved == 64 && files_published == 1);
         return 0;
     }
     std::atomic<int> stage{0};
@@ -98,6 +129,27 @@ int main(int argc, char** argv) {
         }
         slow.join();
     }
+    {   // (the window's close saves XeSS's own cache, xess_close, while a build does not end, a compute build in Intel's
+        // compiler: the save gives up within its bound, the close goes on; it waited for the build, 5 s here, minutes on an Arc)
+        std::atomic<bool> held{false}, done{false};
+        std::thread stuck([&] {
+            PcacheUse u(cache);
+            held = true;
+            for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                 !done.load() && std::chrono::steady_clock::now() < until;)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        });
+        while (!held.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        size_t saved = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool wrote = own_pipeline_cache_save(cache, "own.bin", &saved);
+        const auto waited = std::chrono::steady_clock::now() - t0;
+        done = true;
+        stuck.join();
+        CHECK(waited < std::chrono::milliseconds(3000));   // (the bound, not the build's end)
+        CHECK(!wrote && !saved && !data_calls && !files_published);   // (no fetch alongside the build)
+        CHECK(own_pipeline_cache_save(cache, "own.bin", &saved) && saved == 64 && files_published == 1);   // (no build: written)
+    }
     std::printf("ok\n");
     return 0;
 }
@@ -142,9 +194,17 @@ def main():
     assert "if (serial) jobs_push_serial(std::move(build), failed, true);" in draw, "the game's dispatches are not built first"
     assert "create_cached(guarded_graphics_held, ci, pl)" in draw and "create_cached(guarded_compute_held, ci, pl)" in draw
     assert "guarded_compute(pcache," not in draw, "a build with pcache that does not hold it from a fetch"
+    xess = (ROOT / "gpu/vk/vk_xess.cpp").read_text(encoding="utf-8")
+    assert "own_pipeline_cache_save(own_cache_handle" in cut(xess, "void xess_close() {", "\n}\n"), \
+        "xess_close does not save XeSS's cache through own_pipeline_cache_save, whose bound this checks"
+    # (the close's bound, kFetchQueueMs, shortened: the program runs in a second, not in 10)
+    queue_ms = "constexpr int kFetchQueueMs = 10000;"
+    assert queue_ms in lock, "kFetchQueueMs changed: update the shortened copy below"
+    lock = lock.replace(queue_ms, "constexpr int kFetchQueueMs = 300;")
+    own_save = cut(draw, "bool own_pipeline_cache_save(", "\n}\n") + "\n}\n"
     with tempfile.TemporaryDirectory(prefix="pcache-fetch-") as tmp:
         source, exe = Path(tmp) / "check.cpp", Path(tmp) / "check.exe"
-        source.write_text(HEAD + lock + MAIN, encoding="utf-8")
+        source.write_text(HEAD + lock + SAVE_HEAD + write + "\n}\n" + own_save + MAIN, encoding="utf-8")
         subprocess.run([args.cxx, "-std=c++17", "-O1", "-pthread", str(source), "-o", str(exe)], check=True)
         for mode, env in (("on", {"RX_VK_PCACHE_FETCH_LOCK": "1"}), ("off", {"RX_VK_PCACHE_FETCH_LOCK": "0"})):
             subprocess.run([str(exe), mode], check=True, timeout=60, env={**os.environ, **env})

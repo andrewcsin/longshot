@@ -1431,25 +1431,6 @@ void use_queue_state(uint64_t queue) {
 /// copy at the type's size into one call of memcpy with a chosen size (clang 23 does, at -O2)
 [[gnu::noinline, gnu::cold]] void payload_short(void* v, const uint8_t* a, uint32_t bytes) { std::memcpy(v, a, bytes); }
 
-/// (longshot) RX_VK_PROG_CHECK=1 (diagnostic: it reads the game's memory at the replay): a program bind's copy from the bind
-/// (HOS_NVN_PROG_COPY) against the program object as the replay finds it. A difference is a draw that, without the copy, would use
-/// what the game set later (nvnProgramSetShaders, or a finalized object). Counted and logged: 40 lines, then every 1000th
-void prog_check(const nvn_prog& at, const nvn_prog* now) {
-    static const bool on = env_on("RX_VK_PROG_CHECK");
-    if (!on) return;
-    static std::atomic<int64_t> binds{0}, differ{0};
-    const int64_t k = ++binds;
-    if (now->nstage == at.nstage && now->serial == at.serial && std::memcmp(now->sd, at.sd, sizeof at.sd) == 0) {
-        if (k % 100000 == 0) logf("vk: program binds checked: %lld, %lld differ from the object now (RX_VK_PROG_CHECK)", (long long)k,
-                                  (long long)differ.load());
-        return;
-    }
-    const int64_t d = ++differ;
-    if (d <= 40 || d % 1000 == 0)
-        logf("vk: program bind %p: the bind's copy is serial %llx (%u stages), the object now serial %llx (%u stages): without the "
-             "copy this replay would draw with the object's (RX_VK_PROG_CHECK, %lld of %lld binds)", (const void*)now,
-             (unsigned long long)at.serial, at.nstage, (unsigned long long)now->serial, now->nstage, (long long)d, (long long)k);
-}
 /// (longshot) A released program (nvnProgramSetShaders, nvnProgramFinalize) whose code the replay may read again: a bind's copy
 /// names it (a recording made before the release, submitted after it), or a queue's state still has it bound at the release (its
 /// later draws need no bind). The release let the code go (program_released, in submit order) and such a draw makes it again; no
@@ -2295,7 +2276,6 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             const nvn_prog* prog = b.prog;
             if (prog && avail >= sizeof(nvn_p_bind_program_at)) {
                 std::memcpy(&at, a + offsetof(nvn_p_bind_program_at, prog), sizeof at);
-                prog_check(at, prog);
                 note_rebound(at);
                 prog = &at;
             }

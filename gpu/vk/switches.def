@@ -614,7 +614,6 @@ SW(RX_VK_PROBE_UBO_HEX, diag, bool, "off", "Adds the probed uniform buffers' wor
 SW(RX_VK_PROF_ALL, diag, bool, "off: one draw in eight is timed", "Times every profiling scope instead of sampling, making the phase breakdown exact.")
 SW(RX_VK_PROF_FINE, diag, bool, "off", "1 times the draw path's sections and counts what each draw does, finer than the frame line's phases.")
 SW(RX_VK_PROGRAM_CACHE_ZSTD, attempt, bool, "off", "Stores program cache records zstd-compressed in a separate file (longshot_programs.zst.bin).")
-SW(RX_VK_PROG_CHECK, diag, bool, "off", "=1 compares each program bind's copy (HOS_NVN_PROG_COPY) with the program object as the replay finds it (it reads the game's memory at the replay) and logs the binds that differ: draws that would use a program set after the bind without the copy. Diagnostic runs only: a program whose memory the game frees between the bind and the replay faults the read.")
 SW(RX_VK_PROTECT_BARE, attempt, bool, "off", "1 keeps the GPU's version of pages a shader writes through a bare table pointer when the CPU also wrote them.")
 SW(RX_VK_PTR_DIAG, diag, bool, "off: no lines", "Logs a line for each program whose global memory accesses are not all plain constant buffer pointers.")
 SW(RX_VK_PUSH_ALL, kill, bool, "off: only changed bindings are pushed", "Pushes every descriptor binding at every draw, as before.")

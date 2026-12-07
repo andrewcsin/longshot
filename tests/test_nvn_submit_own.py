@@ -2,10 +2,10 @@
 of it still waits for the replay, and a program the game sets again after its bind.
 
 Two pieces of the real source, linked into one program: host/nvn_native.c's submit (nvnQueueSubmitCommands, resolve_deferred,
-submit_handle, submitted, the held submits, flatten and the dead copies' list), the recording (BeginRecording, the deferred
+submit_handle, submitted, the held submits, flatten, the dead copies' list and release_copies), the recording (BeginRecording, the deferred
 texture and uniform buffer binds as the build records them, short records, nvnCommandBufferBindProgram, inline_recording)
 with the command buffer's allocator, compiled as C (--cc); gpu/vk/vk_replay.cpp's NOP_BIND_PROGRAM and NOP_BIND_TEX cases (with
-payload, prog_check and handles_unchanged), compiled as C++ (--cxx). The back end is the fixture's: a submit is queued, and the
+payload and handles_unchanged), compiled as C++ (--cxx). The back end is the fixture's: a submit is queued, and the
 fixture replays the queue when a case says, as the render thread does behind the game. Cases, one child process each:
 
   - resubmit: a recording with deferred texture and buffer binds is submitted, the game rewrites the arrays, and submits the
@@ -30,6 +30,15 @@ fixture replays the queue when a case says, as the render thread does behind the
     AddControlMemory or the sweep). HOS_NVN_DEFER_COPY=0 must fail: the other rewrites the recording in place.
   - concurrent-same: the same with the arrays unchanged: the other still replays a copy (the first holds the recording, and
     marked by the other, whose push came first, its mark would be passed while the first waits).
+  - concurrent-write: two threads. One submit resolves the recording in place (the replay passed its last submission, the
+    arrays changed) and stops inside that write, between the texture and the buffer binds (the fixture's guest read). Another
+    thread's submit of the recording must wait for it (resolve_lock), not compare or copy the half-written binds, and each
+    replays its own.
+  - release-held: held; the game releases the recording (AddControlMemory over its control memory) after its submit, and
+    another push (a present) comes before the flush. The recording is let go once the replay passed its held submission,
+    which the flush pushed after the present, not at what was pushed and held at the release.
+  - release-submitting: the release comes from another thread between a submission's resolve and its push (the fixture's
+    hos_vcore_away): the recording is let go once the replay passed that submission, not at once.
   - copied: a submission that replays a copy leaves the recording alone once copied: between the copy and the mark (the
     fixture's hos_vcore_away) the recording's block is used again and holds bytes that read as this submission's token, which
     a mark of the recording would overwrite (the game may release a recording while another thread submits it).
@@ -41,7 +50,7 @@ fixture replays the queue when a case says, as the render thread does behind the
     change: no copy, no line, each submission its own binds, with the switch on or off.
   - program: a program is bound, the game sets the object's shaders again (a new serial and code), then the replay: the draw
     must use the program as it was at the bind, and the bind's size for GetCommandMemoryUsed stays the pointer record's.
-    RX_VK_PROG_CHECK=1 logs the difference. HOS_NVN_PROG_COPY=0 (the old path, the pointer alone) must fail.
+    HOS_NVN_PROG_COPY=0 (the old path, the pointer alone) must fail.
   - program-same (negative control): nothing set again: the same program either way, no line.
   - program-released: the game sets the shaders again before the submission's replay, its release first (as
     nvnProgramSetShaders): the draw makes the old program's code again, so a present lets it go again, once, with a line; not
@@ -54,7 +63,8 @@ fixture replays the queue when a case says, as the render thread does behind the
     pointer record to GetCommandMemoryUsed, as the bind did, with the switch on or off.
 
 Broken builds, one per change, each must fail its case: a recording another submission holds taken over
-(concurrent-same); the copies not let go at a submission that makes one (concurrent); the inlined bind charged its
+(concurrent-same); the submit's lock left out (concurrent-write); a game's recording let go at its release's after alone
+(release-held, release-submitting); the copies not let go at a submission that makes one (concurrent); the inlined bind charged its
 whole record (inline); a first submit's binds not resolved (first); every handle's recording marked, a copy's too (settle); a copy's submission marking its recording (copied); a held mark read as outstanding while anything is held (held-settle) or as the last flush's (held-behind); the bind after a release not noted, let go while still
 bound, or kept after a null bind (program-released); a program bound at its release not noted, or a null bind not recorded
 (program); a program bound on a game queue's state not counted (program-queue). The present's call of release_rebound is checked in the source.
@@ -86,15 +96,29 @@ HOST = r'''#include <stdarg.h>
 #include <windows.h>   /* (Linux: host/posix's) */
 #include "rx_nvn.h"
 #include "longshot_env.h"
-#ifndef _WIN32   /* (host/posix/win32_posix.c's: the one function of it the cut code calls, not inline in its windows.h) */
-@POSIX@
-#endif
 
 typedef struct { uint64_t x[32]; } Ctx;
 #define WINDOW 0x100000ull
 uint8_t *fx_mem;
 #define A64_MEM fx_mem
-static void *hos_guest_range(uint64_t a, uint64_t n) { return a < WINDOW && n <= WINDOW - a ? fx_mem + a : NULL; }
+#define CMD_G 0x1000ull    /* (the command buffer object) */
+#define QUEUE_G 0x2000ull  /* (the queue) */
+#define LIST_G 0x3000ull   /* (the submit's handle array) */
+#define TEX_G 0x4000ull    /* (the deferred binds' arrays) */
+#define BUFS_G 0x5000ull
+#define PROG_G 0x6000ull   /* (the program object) */
+#define CTL_G 0x8000ull    /* (the recording's control memory: AddControlMemory over it releases the recording) */
+_Thread_local int fx_pause_here;   /* (a case's writer thread: its next read of the buffer array waits for fx_go) */
+volatile int fx_paused, fx_go;
+void fx_yield(void);
+static void *hos_guest_range(uint64_t a, uint64_t n) {
+    if (fx_pause_here && a == BUFS_G) {   /* (in resolve_deferred: the texture binds written, the buffers not yet) */
+        fx_pause_here = 0;
+        __atomic_store_n(&fx_paused, 1, __ATOMIC_SEQ_CST);
+        while (!__atomic_load_n(&fx_go, __ATOMIC_SEQ_CST)) fx_yield();
+    }
+    return a < WINDOW && n <= WINDOW - a ? fx_mem + a : NULL;
+}
 static void die(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -113,26 +137,43 @@ static void hos_log(const char *fmt, ...) {
     va_end(ap);
 }
 static void *hos_xrealloc(void *p, size_t n, const char *what) { (void)what; p = realloc(p, n); if (!p) exit(4); return p; }
+static void *hos_xcalloc(size_t n, size_t m, const char *what) { (void)what; void *p = calloc(n, m); if (!p) exit(4); return p; }
+static void *hos_xmalloc(size_t n, const char *what) { (void)what; void *p = malloc(n); if (!p) exit(4); return p; }
+/* (a case's: the takes of one lock, resolve_lock, that had to wait, counted) */
+static SRWLOCK *fx_watched;
+volatile LONG fx_waits;
+static void fx_take(SRWLOCK *l) {
+    if (l != fx_watched) {
+        AcquireSRWLockExclusive(l);
+    } else if (!TryAcquireSRWLockExclusive(l)) {
+        __atomic_add_fetch(&fx_waits, 1, __ATOMIC_SEQ_CST);
+        AcquireSRWLockExclusive(l);
+    }
+}
+#define AcquireSRWLockExclusive fx_take
 
 /* ---- the back end: submits queued; the fixture replays them when a case says (the render thread behind the game) ---- */
 typedef struct { int n; uint64_t h[64]; } fx_job_t;
 static fx_job_t fx_jobs[64];
 uint64_t fx_pushed, fx_replayed;
+static SRWLOCK fx_push_lock = SRWLOCK_INIT;   /* (two threads' submits in a case) */
 void rx_nvn_submit(const uint64_t *h, int n) {
+    AcquireSRWLockExclusive(&fx_push_lock);
     if (fx_pushed == 64) exit(4);
     fx_jobs[fx_pushed].n = n;
     memcpy(fx_jobs[fx_pushed].h, h, 8 * (size_t)n);
-    fx_pushed++;
+    __atomic_store_n(&fx_pushed, fx_pushed + 1, __ATOMIC_RELEASE);
+    ReleaseSRWLockExclusive(&fx_push_lock);
 }
 void rx_nvn_submit_q(const uint64_t *h, int n, uint64_t queue) { (void)queue; rx_nvn_submit(h, n); }
-uint64_t rx_nvn_pushed(void) { return fx_pushed; }
+uint64_t rx_nvn_pushed(void) { return __atomic_load_n(&fx_pushed, __ATOMIC_ACQUIRE); }
 uint64_t rx_nvn_replayed(void) { return fx_replayed; }
 void (*fx_away)(void);   /* (a case's, once: another thread's submit, between a submission's resolve and its push) */
 static int hos_vcore_away(void) { void (*f)(void) = fx_away; fx_away = NULL; if (f) f(); return 0; }
 static void hos_vcore_back(void) {}
 void hos_renderer_wait(void) {}
 
-/* ---- the pool: malloc'd blocks, frees counted ---- */
+/* ---- the pool: malloc'd blocks, frees counted (not freed: a block a broken build lets go early stays readable) ---- */
 #define POOL_MAX 26
 int fx_frees;
 static volatile LONG64 seg_bytes, seg_count;
@@ -145,7 +186,8 @@ static void *pool_get(size_t n, unsigned *cls, const char *what) {
     if (!b) exit(4);
     return b;
 }
-static void pool_put(void *b, unsigned cls) { (void)cls; fx_frees++; free(b); }
+static void pool_put(void *b, unsigned cls) { (void)b, (void)cls; fx_frees++; }
+static uint64_t held_count(void);   /* (the held submits come after the copies in this file) */
 @TYPES@
 static cmd_rec host_rec;
 static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; return &host_rec; }
@@ -155,15 +197,10 @@ static void check_handle(uint64_t h) {
 }
 
 /* ---- for the replay's side ---- */
-#define CMD_G 0x1000ull    /* (the command buffer object) */
-#define QUEUE_G 0x2000ull  /* (the queue) */
-#define LIST_G 0x3000ull   /* (the submit's handle array) */
-#define TEX_G 0x4000ull    /* (the deferred binds' arrays) */
-#define BUFS_G 0x5000ull
-#define PROG_G 0x6000ull   /* (the program object) */
 void fx_open(void) {
     fx_mem = (uint8_t *)calloc(1, WINDOW);
     if (!fx_mem) exit(4);
+    fx_watched = &resolve_lock;
 }
 nvn_prog *fx_prog(void) { return (nvn_prog *)(fx_mem + PROG_G); }
 void fx_arrays(uint64_t k) {   /* (the game fills its arrays: two handles and two ranges, of the value k) */
@@ -222,6 +259,23 @@ void fx_free_dead(void) {
 uint64_t fx_token_now(void) { return SUBMIT_MARK | (uint64_t)submit_tokens; }   /* (the last submission's token) */
 void fx_token_on(uint64_t h) { ((copy_prefix *)(uintptr_t)h - 1)->queued = fx_token_now(); }
 uint64_t fx_mark(uint64_t h) { return ((const copy_prefix *)(uintptr_t)h - 1)->queued; }
+void fx_release(uint64_t h) {   /* (EndRecording's entry of the recording at its control memory, then AddControlMemory over it) */
+    AcquireSRWLockExclusive(&copy_lock);
+    if (!rec_buckets) rec_buckets = (rec_node **)calloc(REC_BUCKETS, sizeof *rec_buckets);
+    rec_node *n = (rec_node *)calloc(1, sizeof *n);
+    if (!rec_buckets || !n) exit(4);
+    const unsigned b = rec_bucket(CTL_G);
+    n->ctl = CTL_G, n->copy = (uint8_t *)(uintptr_t)h, n->next = rec_buckets[b], rec_buckets[b] = n;
+    ncopies++;
+    live_handle_add(h);
+    ReleaseSRWLockExclusive(&copy_lock);
+    release_copies(CTL_G, CTL_G + 64);
+}
+size_t fx_live_copies(void) { return ncopies; }   /* (the live set's count, as release_copies keeps it) */
+void fx_pause_next_read(void) { fx_pause_here = 1; }
+int fx_paused_now(void) { return __atomic_load_n(&fx_paused, __ATOMIC_SEQ_CST); }
+void fx_go_on(void) { __atomic_store_n(&fx_go, 1, __ATOMIC_SEQ_CST); }
+long fx_lock_waits(void) { return __atomic_load_n(&fx_waits, __ATOMIC_SEQ_CST); }
 int fx_live(uint64_t h) { return ((const copy_prefix *)(uintptr_t)h - 1)->magic == COPY_MAGIC; }
 const uint8_t *fx_bind_program(uint64_t *hw, int null_prog) {   /* (the game's nvnCommandBufferBindProgram: the record, its size) */
     Ctx c;
@@ -247,7 +301,9 @@ REPLAY = r'''#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <chrono>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include "rx_nvn.h"
@@ -268,6 +324,12 @@ extern void (*fx_away)(void);
 uint64_t fx_token_now(void);
 void fx_token_on(uint64_t h);
 uint64_t fx_mark(uint64_t h);
+void fx_release(uint64_t h);
+void fx_pause_next_read(void);
+int fx_paused_now(void);
+void fx_go_on(void);
+long fx_lock_waits(void);
+void fx_yield(void) { std::this_thread::yield(); }
 void fx_present(void);
 uint64_t fx_inline_hw(void);
 extern uint64_t fx_pushed, fx_replayed;
@@ -378,6 +440,61 @@ int main(int argc, char **argv) {
         CHECK(fx_frees == (copied ? 1 : 0), "FAIL: %d blocks let go after the replay, %d wanted", fx_frees, copied ? 1 : 0);
         CHECK(fx_live(r), "FAIL: the game's recording was let go");
         if (!fails) std::printf("PASS: %s: each submission replays its own submit's binds%s\n", k, copied ? " (the second from a copy, let go after it)" : "");
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "concurrent-write")) {   // (two threads: one resolves the recording in place, paused inside the write)
+        static uint64_t r;
+        static std::atomic<bool> other_done{false};
+        fx_arrays(1);
+        r = fx_recording();
+        fx_submit(r);
+        own(replay_job(0), 1, "the first submission");
+        fx_arrays(2);   // (the replay passed it: the next submit resolves the recording in place)
+        std::thread writer([] { fx_pause_next_read(); fx_submit(r); });
+        for (int t = 0; t < 20000 && !fx_paused_now(); t++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(fx_paused_now(), "FAIL: the writer's submit did not reach its resolve's buffer read");
+        std::thread other([] { fx_submit(r); other_done = true; });
+        for (int t = 0; t < 20000 && !other_done && !fx_lock_waits(); t++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(!other_done, "FAIL: own: the other thread's submit read the recording's deferred binds while the first wrote them in "
+              "place (its resolve stopped between the texture and the buffer binds)");
+        CHECK(other_done || fx_lock_waits(), "FAIL: the other thread's submit neither waited nor finished");
+        fx_go_on();
+        writer.join();
+        other.join();
+        CHECK(fx_pushed == 3, "FAIL: %llu submissions pushed, not 3", (unsigned long long)fx_pushed);
+        if (fails) return 1;
+        for (uint64_t i = 1; i < 3; i++) own(replay_job(i), 2, "a submission of the two threads");
+        if (!fails) std::printf("PASS: %s: a submit waits while another writes the recording's deferred binds\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "release-held") || !std::strcmp(k, "release-submitting")) {
+        static uint64_t r;
+        fx_arrays(1);
+        r = fx_recording();
+        if (!std::strcmp(k, "release-held")) {   // (HOS_NVN_HOLD=1)
+            fx_submit(r);   // (held: its mark names the next flush)
+            fx_release(r);   // (AddControlMemory over its control memory: after, what is pushed and held now)
+            fx_present();   // (another thread's push before the flush: the held submission comes after it)
+            fx_flush();
+            CHECK(fx_pushed == 2, "FAIL: %llu submissions pushed, not 2", (unsigned long long)fx_pushed);
+            replay_job(0);
+            fx_free_dead();
+            CHECK(fx_frees == 0, "FAIL: own: the released recording was let go once the replay passed the present, before its "
+                  "held submission (the second)");
+        } else {
+            fx_away = [] { fx_release(r); fx_free_dead(); };   // (another thread's AddControlMemory, between resolve and push)
+            fx_submit(r);
+            CHECK(fx_pushed == 1, "FAIL: %llu submissions pushed, not 1", (unsigned long long)fx_pushed);
+            CHECK(fx_frees == 0, "FAIL: own: the released recording was let go while a submission between its resolve and its "
+                  "push names it");
+            fx_free_dead();
+            CHECK(fx_frees == 0, "FAIL: own: the released recording was let go before the replay passed its submission");
+        }
+        if (fails) return 1;
+        own(replay_job(fx_pushed - 1), 1, "the recording's submission");
+        fx_free_dead();
+        CHECK(fx_frees == 1, "FAIL: %d blocks let go after the replay passed the recording's submission, 1 wanted", fx_frees);
+        if (!fails) std::printf("PASS: %s: a released recording is let go once the replay passed its own submission\n", k);
         return fails ? 1 : 0;
     }
     if (!std::strcmp(k, "copied")) {
@@ -611,10 +728,10 @@ CASES = [
     ("replayed", {"HOS_NVN_DEFER_COPY": "0"}, True, None, "submitted again"),
     ("same", {}, True, None, "submitted again"),
     ("same", {"HOS_NVN_DEFER_COPY": "0"}, True, None, "submitted again"),
-    ("program", {"RX_VK_PROG_CHECK": "1"}, True, "vk: program bind", "bound after its release"),
+    ("program", {}, True, None, "bound after its release"),
     ("program", {"HOS_NVN_PROG_COPY": "0"}, False, "FAIL: own program", None),
-    ("program-same", {"RX_VK_PROG_CHECK": "1"}, True, None, "vk: program bind"),
-    ("program-same", {"HOS_NVN_PROG_COPY": "0"}, True, None, "vk: program bind"),
+    ("program-same", {}, True, None, None),
+    ("program-same", {"HOS_NVN_PROG_COPY": "0"}, True, None, None),
     ("program-released", {}, True, "bound after its release", None),
     ("program-queue", {}, True, None, "bound after its release"),
     ("settle", {}, True, "submitted again", None),
@@ -628,14 +745,22 @@ CASES = [
     ("concurrent", {}, True, "submitted again", None),
     ("concurrent", {"HOS_NVN_DEFER_COPY": "0"}, False, "submitted again", None),
     ("concurrent-same", {}, True, "submitted again", None),
+    ("concurrent-write", {}, True, None, None),
+    ("release-held", {"HOS_NVN_HOLD": "1"}, True, None, None),
+    ("release-submitting", {}, True, None, None),
     ("inline", {}, True, None, None),
     ("inline", {"HOS_NVN_PROG_COPY": "0"}, True, None, None),
 ]
-SWITCHES = ("HOS_NVN_DEFER_COPY", "HOS_NVN_HOLD", "HOS_NVN_PROG_COPY", "RX_VK_PROG_CHECK")
+SWITCHES = ("HOS_NVN_DEFER_COPY", "HOS_NVN_HOLD", "HOS_NVN_PROG_COPY")
 # (the broken builds, one per change: an anchor of the cut sources, the host's or the replay's, what replaces it, and the cases
 # that must fail on that build)
 BROKEN = [
     ("if (o & SUBMIT_MARK) break;", "if (0) break;", ["concurrent-same"]),
+    ("    AcquireSRWLockExclusive(&resolve_lock);\n    const uint64_t r = submit_resolve(h, tok, made, why, sizeof why);\n"
+     "    ReleaseSRWLockExclusive(&resolve_lock);\n", "    const uint64_t r = submit_resolve(h, tok, made, why, sizeof why);\n",
+     ["concurrent-write"]),
+    ("const uint64_t at = mark > dead[i].after ? mark : dead[i].after;", "const uint64_t at = dead[i].after;",
+     ["release-held", "release-submitting"]),
     ("        if (made[i]) continue;   /* (a copy's: its recording is not read again once copied) */\n", "", ["copied"]),
     ("    free_dead_copies(1);\n", "", ["concurrent"]),
     ("if (hd.op == NOP_BIND_PROGRAM) hw -=", "if (0) hw -=", ["inline"]),
@@ -644,7 +769,7 @@ BROKEN = [
      "   /* (a recording twice here after the first, a HOS_NVN_DEFER_COPY=0 one: not tok) */\n"
      "        __atomic_compare_exchange_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);",
      "        __atomic_store_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, to, __ATOMIC_RELEASE);", ["settle"]),
-    ("queued = g < done ?", "queued = 0 ?", ["held-settle"]),
+    ("return g < done ?", "return 0 ?", ["held-settle"]),
     ("const uint64_t at = done - g > HELD_RING ? done - HELD_RING : g;", "const uint64_t at = done - 1;", ["held-behind"]),
     ("note_rebound(at);", "(void)at;", ["program-released"]),
     ("if (bound_now(it->first)) ++it;", "if (0) ++it;", ["program-released"]),
@@ -667,8 +792,8 @@ def sources():
         between(nvn, "#define P(i) ", "#define BOOL(i)"),   # (P, PN, I, U32, U64)
         between(nvn, "#define CB(p) ", "\n"),
         # (the copies: their lock, prefix and the dead list; flatten; the held submits)
-        between(nvn, "static SRWLOCK copy_lock", "/* (longshot) The live handles"),
-        between(nvn, "static uint64_t dead_first", "static void release_copies("),   # (free_dead_copies, dead_copy_add)
+        # (the recordings by control memory, the live set, free_dead_copies, dead_copy_add, release_copies)
+        between(nvn, "typedef struct rec_node", "/* Copies whose control memory the game reused"),
         block(nvn, "static void put_hdr("),
         block(nvn, "static void cmd_reserve_rec("),
         block(nvn, "static uint8_t *cmd_alloc("),
@@ -690,9 +815,7 @@ def sources():
         between(nvn, "NV(nvnCommandBufferBindSeparateTexturesDeferred)", "\n"),
         between(nvn, "/* ---- submit ---- */", "/* ---- window ---- */"),   # (resolve_deferred to nvnQueueSubmitCommands)
     ]
-    posix = (ROOT / "host" / "posix" / "win32_posix.c").read_text(encoding="utf-8")
-    host = (HOST.replace("@TYPES@", types).replace("@NVN@", "\n".join(parts))
-            .replace("@POSIX@", block(posix, "void InitializeCriticalSection(CRITICAL_SECTION *cs) {")))
+    host = HOST.replace("@TYPES@", types).replace("@NVN@", "\n".join(parts))
     # (the present lets the programs go that binds named after their release: the source, as the behaviour is release_rebound's)
     present = block(vk, "void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation = 0) {")
     # (the plain block that takes replay_mu, its lines in this order at one indent: a condition, a line between, an #if fails)
@@ -756,7 +879,7 @@ def main():
             objs = ([cc("broken%d.c" % i, host.replace(old, new)), replay_o] if old in host
                     else [host_o, cc("broken%d.cpp" % i, replay.replace(old, new))])
             exes[name] = link("broken%d" % i, objs)
-            runs += [(c, {"HOS_NVN_HOLD": "1"} if c.startswith("held") else {}, False, None, None, name) for c in cases]
+            runs += [(c, {"HOS_NVN_HOLD": "1"} if "held" in c.split("-") else {}, False, None, None, name) for c in cases]
         for case, env_set, passes, need, never, build in runs:
             env = {k: v for k, v in os.environ.items() if k not in SWITCHES}
             env.update(env_set)

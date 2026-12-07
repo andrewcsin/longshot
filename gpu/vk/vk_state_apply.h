@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "engine_api.h"
 #include "vk_state.h"
 
 namespace mkwvk {
@@ -49,6 +50,18 @@ void op_apply_bind_bufs(NvnState& s, const nvn_p_bind_bufs& p);            // NO
 void op_apply_bind_buf(NvnState& s, bool ssbo, const nvn_p_bind_buf& p);   // NOP_BIND_UBO, NOP_BIND_SSBO
 /// NOP_BIND_TEX, NOP_BIND_SAMP or NOP_BIND_IMG (`op`): the handles into the stage's textures, samplers or images
 void op_apply_bind_handles(NvnState& s, uint32_t op, const nvn_p_bind_handles& p);
+
+/// n buffer ranges bound to a stage's uniform (kind MKWVK_ENG_UNIFORM) or storage (MKWVK_ENG_STORAGE) slots from first, as
+/// NOP_BIND_UBO, NOP_BIND_SSBO and NOP_BIND_BUFS bind them (their bodies): a slot below 0 or past 15, a stage outside 0-7 or
+/// another kind binds nothing. ubo_gen: the state's uniform generations (an engine list's own); null: ubo_gen_for(s), asked
+/// only when a uniform binding changes
+void apply_bind_buffers(NvnState& s, uint32_t kind, int32_t stage, int32_t first, int32_t n, const MkwVkEngRange* r,
+                        uint64_t* ubo_gen = nullptr);
+/// n handles bound to a stage's textures (MKWVK_ENG_TEXTURE), images (MKWVK_ENG_IMAGE) or samplers (MKWVK_ENG_SAMPLER) from
+/// first, as NOP_BIND_TEX, NOP_BIND_IMG and NOP_BIND_SAMP bind them (their body): the slots up to the kind's length (128, images
+/// 32); a first below 0, a stage outside 0-7 or another kind binds nothing
+void apply_bind_handles(NvnState& s, uint32_t kind, int32_t stage, int32_t first, int32_t n, const uint64_t* h);
+
 void op_apply_stencil(NvnState& s, const nvn_p_stencil& p);                // NOP_STENCIL
 void op_apply_poly_offset(NvnState& s, const nvn_p_poly_offset& p);        // NOP_POLY_OFFSET
 void op_apply_blend_color(NvnState& s, const nvn_p_blend_color& p);        // NOP_BLEND_COLOR

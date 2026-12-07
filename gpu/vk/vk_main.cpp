@@ -33,6 +33,7 @@
 #include "vk_new.h"
 #include "cxx_escape.h"
 #include "renderer_guard.h"
+#include "engine_list.h"   // (engine_table: MkwVkRenderer.engine with RX_VK_ENGINE)
 #include "gpu_choice.h"
 #include "settings/options.h"
 #include "../../host/fullscreen_style.h"   // (the Fullscreen mode row's Exclusive: the fullscreen window told from a window)
@@ -2536,7 +2537,8 @@ static const MkwVkRenderer* init_body(const MkwVkHost* h) {
     table.resize = resize;
     table.describe = describe;
     fill_replay_table(table);
-    table.engine = nullptr;   // (version 99: the engine API, none yet; RX_VK_ENGINE's table comes with the engine's entries)
+    // (version 99: the engine API, only with RX_VK_ENGINE: unset, the game takes main's path and is handed no table)
+    table.engine = env_int("RX_VK_ENGINE", 0) ? mkwvk::engine::engine_table() : nullptr;
     guard_renderer(table);   // (each function's exceptions said and stopped on, not left to the host's C: renderer_guard.h)
     return &table;
 }

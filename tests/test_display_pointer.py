@@ -123,6 +123,10 @@ def main():
                                 + ("[[maybe_unused]] void wheel_ev_at(float notches, float x, float y) { HosSdlEvent e{};e.wheel=notches;e.x=x;e.y=y;e.at=1;wheel_ev_with(e); }"
                                  if "int at;" in sdl_h else   # (an event with no point of its own: the wheel as it comes there)
                                  "[[maybe_unused]] void wheel_ev_at(float notches, float, float) { wheel_ev(notches); }"))
+    # (the mouse's motion, its case whole: the camera's while it has the mouse, the free pointer's otherwise)
+    start = sdl.index("                case HOS_SDL_EV_MOUSE_MOTION:")
+    end = sdl.index("                case HOS_SDL_EV_", start + 40)
+    template = template.replace("/* ACTUAL_SDL_MOTION */", "void motion(float x, float y, float dx, float dy) { HosSdlEvent e{};e.x=x;e.y=y;e.dx=dx;e.dy=dy; switch((int)HOS_SDL_EV_MOUSE_MOTION) {" + sdl[start:end] + "} }")
     # (the window losing the focus, its case whole: what a game screen's presses become then)
     start = sdl.index("                case HOS_SDL_EV_FOCUS_LOST:")
     end = sdl.index("                case HOS_SDL_EV_", start + 40)

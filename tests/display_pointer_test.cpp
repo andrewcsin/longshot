@@ -257,6 +257,9 @@ static void request_menu(bool open, bool escape) {
 /* ACTUAL_DOWN */
 /* ACTUAL_UP */
 /* ACTUAL_SDL_WHEEL */
+[[maybe_unused]] static volatile LONG mouse_dx, mouse_dy;   // (display_sdl.c's: the camera's motion, the motion case's)
+[[maybe_unused]] static void gm_mouse_moved(float, float) {}
+/* ACTUAL_SDL_MOTION */
 [[maybe_unused]] static void gm_focus_changed(int) {}
 [[maybe_unused]] static void hos_background_focus_changed() {}
 /* ACTUAL_SDL_FOCUS_LOST */
@@ -764,6 +767,40 @@ int main() {
         sdl::down(400,300);
         CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_LEFT);
         sdl::up(400,300);sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();
+        CHECK(sdl::mouse_captured);
+        // (the click that took the camera's capture, still held as a screen opens: nobody's control in play (nn_hid.c
+        //  arms it out), so not the screen's either; a press made with the camera's mouse is, as above)
+        sdl::mouse_capture(0);sdl::ptr_held=0;
+        sdl::down(400,300);   // (the scene clicked: the camera takes the mouse)
+        CHECK(sdl::mouse_captured);
+        sdl::hos_mouse_game_menu();sdl::game_menu_take();
+        CHECK(!sdl::mouse_captured && sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        sdl::up(400,300);sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();
+        CHECK(sdl::mouse_captured && !sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        // (a screen's press still held as the screens close: named on till its own up, so the input tells it from a
+        //  later press of the same button)
+        sdl::hos_mouse_game_menu();sdl::game_menu_take();
+        sdl::down(400,300);
+        sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();
+        CHECK(sdl::mouse_captured && !sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_LEFT);
+        sdl::up(400,300);
+        CHECK(!sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        // (let go on the screen and pressed again on the mod window before the screens close: that press is never named,
+        //  on the screen or after it)
+        sdl::hos_mouse_game_menu();sdl::game_menu_take();
+        sdl::down(400,300);sdl::up(400,300);
+        sdl::down(40,50);
+        CHECK(sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT);
+        CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();
+        CHECK(sdl::mouse_captured && !sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        sdl::up(40,50);sdl::hos_display_ui_hits(UI_HITS_ARGS(drawn,1,1280,720,0));   // (answered)
+        // (a screen's opening told while the window's thread waited, a motion its first event: the free pointer's, not
+        //  the camera's)
+        sdl::mouse_dx=0;sdl::hos_mouse_game_menu();sdl::motion(410,310,25,0);
+        CHECK(!sdl::mouse_captured && sdl::mouse_dx==0);
+        sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();
+        CHECK(sdl::mouse_captured);
         hos_pointer_reset(&sdl::pointer);
     }
     sdl::mouse_capture(0);sdl::hos_display_ui_hits(UI_HITS_ARGS(nullptr,0,1280,720,0));sdl::menu_open=1;sdl::ptr_held=0;

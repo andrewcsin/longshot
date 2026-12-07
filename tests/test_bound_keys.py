@@ -187,6 +187,22 @@ int main(void) {
     CHECK(bound_down(HOS_SW_B, 1));
     mouse_buttons_arm_screen(0, 0, 1, 8, 1);   /* (and held again while it counts: nothing, till the input is free) */
     CHECK(!bound_down(HOS_SW_B, 1));
+    /* Y on the screen, still held as the screens close and the camera takes the mouse: Y on while the window names that
+       same press (it does till its up), off once it does not: let go and pressed again on a mod window between two
+       reads, the button down at both, is the UI's press */
+    release(), mouse_buttons_arm_screen(0, 0, 1, 0, 0);
+    held[VK_LBUTTON] = 1, mouse_buttons_arm_screen(0, 0, 1, 1, 0);
+    CHECK(bound_down(HOS_SW_Y, 1));
+    mouse_buttons_arm_screen(1, 0, 0, 1, 0);
+    CHECK(bound_down(HOS_SW_Y, 1));
+    mouse_buttons_arm_screen(1, 0, 0, 1, 0);
+    CHECK(bound_down(HOS_SW_Y, 1));
+    mouse_buttons_arm_screen(1, 0, 0, 0, 0);
+    CHECK(!bound_down(HOS_SW_Y, 1));
+    mouse_buttons_arm_screen(1, 0, 0, 0, 0);
+    CHECK(!bound_down(HOS_SW_Y, 1));
+    release(), mouse_buttons_arm(1, 0), held[VK_LBUTTON] = 1, mouse_buttons_arm(1, 0);
+    CHECK(bound_down(HOS_SW_Y, 1));   /* (let go: a press of the camera's mouse is Y as ever) */
     release(), mouse_buttons_arm(0, 0);
     /* Enter with Alt is fullscreen, not Plus */
     game_bind(HOS_BIND_KEY, HOS_SW_PLUS, 0, VK_RETURN);

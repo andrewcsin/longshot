@@ -411,6 +411,23 @@ static void screen_buttons_case(void) {
     held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
     held_keys[VK_LBUTTON] = 1; packet(y, 0, 0, 0);
     held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    /* a screen opening with a press the host already names at the input's first read of it: Y at once */
+    mouse_let_go = screen_on = 1, held_keys[VK_LBUTTON] = 1, screen_bits = 1; packet(y, 0, 0, 0);
+    /* then, between two reads: let go, pressed again on a mod window and the screens closed, the camera's mouse back.
+       The button is down at both reads, but the new press is the UI's: no Y till let go and pressed */
+    screen_bits = 0, screen_on = mouse_let_go = 0; packet(0, 0, 0, 0);
+    packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    /* Y on a screen and still held as the screens close: on while the host names that press, off at its up */
+    mouse_let_go = screen_on = 1; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1, screen_bits = 1; packet(y, 0, 0, 0);
+    screen_on = mouse_let_go = 0; packet(y, 0, 0, 0);
+    packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0, screen_bits = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
 }
 
 static void menu_side_case(void) {

@@ -75,6 +75,7 @@ def main():
     # the player's devices; any other mention of them still fails below)
     behind = behind.replace("memset(mouse_counts, 0, sizeof mouse_counts);", "")
     behind = behind.replace("memset(mouse_armed, 0, sizeof mouse_armed);", "")
+    behind = behind.replace("mouse_carried = 0;", "")   # (and a Linux screen's press carried past it: forgotten too)
     if "pads_in_background(" not in behind or "pads_read(" not in behind:
         raise SystemExit("behind another window the pads are never read")
     if "key(" in behind or "mouse" in behind:
@@ -183,7 +184,7 @@ static void game_menu_input(uint64_t buttons) { (void)buttons; }   /* (the panel
         block(hid, "void hos_hid_tap("), block(hid, "static void host_taps(void) {"), block(hid, "static void stick_max("), block(hid, "static void pads_stick_in("),
         block(hid, "static int pads_in_background("),
         # (the bound keys' helpers read_input calls: a mouse button counts from a press made while the mouse is captured)
-        block(hid, "static int mouse_vk_slot("), re.search(r"^static int mouse_armed\[5\], mouse_counts\[5\];", hid, re.M).group(0),
+        block(hid, "static int mouse_vk_slot("), re.search(r"^static int mouse_armed\[5\], mouse_counts\[5\];.*(\nstatic uint32_t mouse_carried;.*)?", hid, re.M).group(0),
         block(hid, "static void mouse_buttons_arm_screen("), block(hid, "static void mouse_buttons_arm("), block(hid, "static int bound_down("),
         block(hid, "static uint64_t hud_pad_mask("), block(hid, "static void hud_shortcut("),
         block(hid, "static void oc_notes("), block(hid, "static uint64_t oc_pad_word("),

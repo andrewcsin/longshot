@@ -75,8 +75,9 @@ int hos_mouse_in_game_menu(void) { return 0; }
 
 /* (nn_hid.c) one of the game's screens is in front with the mouse let go (game_menu_mouse), the Insert menu closed: the
    return. In `down`, the buttons pressed there and held that are the game's controls, from the window's own events: not
-   one the UI took (a click on a mod window), and not one held from before the screen (the input keeps counting that one
-   as it was). Bit 31 says the screen; the window's thread tells it */
+   one the UI took (a click on a mod window), nor the click that took the camera's capture. One held from play as the
+   screen opened is named too, and each stays named after the screen till its own up, so the input tells that press from
+   a later one of the same button (nn_hid.c mouse_carried). Bit 31 says the screen; the window's thread tells it */
 static volatile uint32_t screen_buttons;
 int hos_mouse_screen_buttons(uint32_t *down) {
     const uint32_t v = __atomic_load_n(&screen_buttons, __ATOMIC_ACQUIRE);
@@ -126,6 +127,8 @@ static SRWLOCK ui_hits_lock = SRWLOCK_INIT;
 static float (*ui_hits_rect)[4];   /* every one the UI gave: grown to fit, never shrunk */
 static uint32_t ui_hits_n, ui_hits_cap, ui_hits_w, ui_hits_h;
 static uint32_t ui_held;   /* the buttons whose press was the UI's: their release is its too (window-thread only) */
+static uint32_t capture_down;   /* the button whose press took the camera's capture, till its up: nobody's control
+                                   (nn_hid.c arms it out), so never a game screen's either (window-thread only) */
 static int ui_waiting;   /* the UI has not answered a press it read yet (ui_hits_lock: told with the rectangles that answer) */
 static int64_t ui_press_ns;   /* when the last press was given to the UI (hos_now_ns; window-thread only) */
 #define UI_ANSWER_NS 250000000LL   /* (a UI that has not answered in this long: a stalled one; clicks go on as before) */
@@ -601,8 +604,8 @@ void hos_window_quit(void) {
 static int game_menu_open;
 static uint32_t screen_down;
 static void screen_buttons_tell(void) {
-    if (!game_menu_open || menu_open) screen_down = 0;
-    const uint32_t v = game_menu_open && !menu_open ? 0x80000000u | screen_down : 0;
+    if (menu_open) screen_down = 0;   /* (the Insert menu takes them; a screen closing does not: each till its up) */
+    const uint32_t v = (game_menu_open && !menu_open ? 0x80000000u : 0) | screen_down;
     __atomic_store_n(&screen_buttons, v, __ATOMIC_RELEASE);
 }
 /* the menu opened: the mouse let go (its capture kept for later); closed: the capture back, if the window still has the focus.
@@ -640,8 +643,8 @@ static void game_menu_mouse(int open) {
             mouse_capture(0);
             gm_shown = 0;   /* (hidden till the mouse is used, at once, as on Windows: a pad's player sees no cursor) */
             /* (a press held from play is the game's: named for the screen till its up, so it goes on counting, as the
-               ocarina's song sheet needs of ZL; one the UI took is not) */
-            screen_down = ptr_held & ~ui_held;
+               ocarina's song sheet needs of ZL; one the UI took is not, nor the click that took the capture) */
+            screen_down = ptr_held & ~ui_held & ~capture_down;
         } else {
             if (captured_before_menu && hos_posix_window[0]) mouse_capture(1);
             captured_before_menu = 0;
@@ -1261,7 +1264,7 @@ void hos_display_loop(void) {
                     hos_background_focus_changed();
                     esc_had_capture = 0;
                     mouse_capture(0);
-                    ptr_in = 0, ptr_held = 0;
+                    ptr_in = 0, ptr_held = 0, capture_down = 0;
                     /* (a game screen's presses dropped with the focus: their up may come to another window, or none
                        at all; only a down in this window names one again) */
                     screen_down = 0, screen_buttons_tell();
@@ -1313,7 +1316,10 @@ void hos_display_loop(void) {
                     } else if (game_menu_open) {   /* (a game screen: the press its control, never the camera's capture) */
                         screen_down |= bit;
                         screen_buttons_tell();
-                    } else if (renderer && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) mouse_capture(1);
+                    } else if (renderer && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) {
+                        mouse_capture(1);
+                        if (__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) capture_down |= bit;
+                    }
                     break;
                 }
                 case HOS_SDL_EV_MOUSE_UP: {
@@ -1323,7 +1329,7 @@ void hos_display_loop(void) {
                     ptr_held &= ~bit;
                     /* (the release of a press the UI took, latched: a tap's press and release between two frames) */
                     if (menu_open || (ui_held & bit)) pointer_publish_with(e.x, e.y, 0, bit, 0);
-                    ui_held &= ~bit;
+                    ui_held &= ~bit, capture_down &= ~bit;
                     if (screen_down & bit) screen_down &= ~bit, screen_buttons_tell();
                     break;
                 }
@@ -1334,6 +1340,7 @@ void hos_display_loop(void) {
                     if (ui_owns(ptr_ev_x, ptr_ev_y, NULL)) pointer_publish_at(ptr_ev_x, ptr_ev_y, 0, (int)(e.wheel * 120));
                     break;
                 case HOS_SDL_EV_MOUSE_MOTION:
+                    game_menu_take();   /* (a screen opened since: its motion the pointer's, not the camera's) */
                     ptr_ev_x = e.x, ptr_ev_y = e.y;
                     if (!__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) ptr_in = 1, gm_mouse_moved(e.x, e.y);
                     else {   /* (SDL3's motion comes in fractions of a pixel: the remainders kept for the next) */

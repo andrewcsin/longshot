@@ -310,11 +310,11 @@ int main() {
         step(true, 20000);   // (the next load: its arrival evicted for the budget, so wanted)
         CHECK(r.n == 2 && r.wanted);
         CHECK(r.target(q, 2560 * MB) == 1100 * MB);   // (min(2560, 2000) less 900)
-        r.evicted(q, 5);   // (in the loading screen: not the arrival's)
+        r.evicted(q, 5), r.saw(q, 900 * MB);   // (in the loading screen: neither is the arrival's)
         step(false, 21000);
         CHECK(r.target(q, 2560 * MB) == 0);   // (in the arrival: none)
         step(false, 21000 + load_memory::kSettleMs);
-        CHECK(!r.last_evicted && r.learned == 900 * MB);   // (an arrival with no eviction, and nothing made)
+        CHECK(!r.last_evicted && r.last_low == 0 && r.learned == 900 * MB);   // (an arrival with no eviction, no budget seen, nothing made)
         step(true, 40000);
         CHECK(r.n == 3 && !r.wanted);   // (a discrete card with room, the last arrival calm: not wanted)
         step(false, 41000);

@@ -741,7 +741,10 @@ mod tests {
         assert_eq!(size_of::<FrameC>(), 24 + 9 * 8 + 10 * 4 + 8);
         assert_eq!(std::mem::offset_of!(FrameC, roots), 136);
         assert_eq!(size_of::<RootGroup>(), 88);
-        assert_eq!(size_of::<crate::input::InputC>(), 144);
+        assert_eq!(size_of::<crate::input::InputC>(), 160);
+        assert_eq!(std::mem::offset_of!(crate::input::InputC, repeat_keys), 136);
+        assert_eq!(std::mem::offset_of!(crate::input::InputC, wheel_at), 144);
+        assert_eq!(std::mem::offset_of!(crate::input::InputC, serial), 152);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, taken), 88);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, now_ns), 96);
         assert_eq!(std::mem::offset_of!(crate::input::InputC, popouts), 104);
@@ -753,7 +756,8 @@ mod tests {
         assert_eq!(size_of::<crate::input::PopoutAskC>(), 48);
         assert_eq!(std::mem::offset_of!(crate::input::PopoutAskC, title), 32);
         assert_eq!(std::mem::offset_of!(crate::input::PopoutAskC, flags), 44);
-        assert_eq!(size_of::<crate::input::OutputC>(), 96);
+        assert_eq!(size_of::<crate::input::OutputC>(), 104);
+        assert_eq!(std::mem::offset_of!(crate::input::OutputC, seen), 96);
         assert_eq!(std::mem::offset_of!(crate::input::OutputC, nhits), 84);
         assert_eq!(std::mem::offset_of!(crate::input::OutputC, hits), 88);
         assert_eq!(std::mem::offset_of!(crate::input::OutputC, popouts), 72);

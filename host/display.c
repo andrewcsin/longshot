@@ -133,7 +133,6 @@ static int gm_move_counts(int shown, LONG x, LONG y, LONG ax, LONG ay, LONG slac
     return shown ? dx || dy : dx > slack || dy > slack;
 }
 
-int hos_mouse_pointer(MkwVkPointer *out) { return hos_pointer_take(&pointer, out); }
 
 /* (longshot, MkwVkHost.ui_hits, version 99) where a click in the game's picture is the UI's: its windows open there and an
    open dropdown's options, as last drawn, in the pixels of a picture ui_hits_w x ui_hits_h. Each press and the wheel are
@@ -144,8 +143,12 @@ static SRWLOCK ui_hits_lock = SRWLOCK_INIT;
 static float (*ui_hits_rect)[4];   /* every one the UI gave: grown to fit, never shrunk */
 static uint32_t ui_hits_n, ui_hits_cap, ui_hits_w, ui_hits_h;
 static uint32_t ui_held;   /* the buttons whose press was the UI's: their release is its too */
-void hos_display_ui_hits(const float *rects, uint32_t n, uint32_t width, uint32_t height) {
+static volatile LONG ui_waiting;   /* the UI has not answered a press it read yet (the renderer's word; set at the read) */
+static int64_t ui_press_ns;   /* when the last press was given to the UI (hos_now_ns; window-thread only) */
+#define UI_ANSWER_NS 250000000LL   /* (a UI that has not answered in this long: a stalled one; clicks go on as before) */
+void hos_display_ui_hits(const float *rects, uint32_t n, uint32_t width, uint32_t height, uint32_t waiting) {
     if (!rects) n = 0;
+    InterlockedExchange(&ui_waiting, waiting != 0);
     AcquireSRWLockExclusive(&ui_hits_lock);
     if (n > ui_hits_cap) {   /* (all of them, however many windows the mods have open: none dropped) */
         void *grown = realloc(ui_hits_rect, (size_t)n * sizeof *ui_hits_rect);
@@ -169,6 +172,19 @@ static int ui_hit(POINT at, LONG cw, LONG ch) {
     }
     ReleaseSRWLockShared(&ui_hits_lock);
     return hit;
+}
+/* the renderer's read of the UI's pointer: a press it takes waits for the UI's answer */
+int hos_mouse_pointer(MkwVkPointer *out) {
+    const int active = hos_pointer_take(&pointer, out);
+    if (active && out->pressed) InterlockedExchange(&ui_waiting, 1);   /* (until the renderer says the UI answered it) */
+    return active;
+}
+/* a left click that misses the UI's rectangles is still its, not the camera's: a press it was given is waiting for its
+   answer (read, not yet ticked: a press on a window that takes the focus, whose rectangles come with the next frame) or
+   not read yet. A click that then takes the focus away again reaches it */
+static int ui_answer_due(void) {
+    return !mouse_captured && hos_now_ns() - ui_press_ns < UI_ANSWER_NS &&
+           (ui_waiting || hos_pointer_pending_press(&pointer));
 }
 /* the UI owns a press or the wheel at client point `at`: the Insert menu is open, or it is over one of its windows */
 static int ui_owns_at(HWND w, POINT at) {
@@ -583,6 +599,7 @@ static void menu_press(HWND w, LPARAM lp, LONG bit) {   /* (a click the UI owns 
     gm_mouse_used();   /* (the mouse used, as on Linux: a click that closes the menu leaves the cursor shown, its idle delay anew) */
     SetCapture(w);   /* a drag past the window edge still reaches it */
     ui_held |= (uint32_t)bit;   /* (its release is the UI's too) */
+    ui_press_ns = hos_now_ns();   /* (its answer due: ui_answer_due) */
     pointer_publish_to(w, at, (uint32_t)bit, 0, 0, 1);
 }
 /* a button let go: its release to the UI when the press was its (or the Insert menu is open), latched, so a press and its
@@ -909,6 +926,7 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN:   /* (the Insert menu's, a UI window's under the free pointer, a game menu's, else the camera's) */
         if (ui_owns(w, lp)) menu_press(w, lp, HOS_MOUSE_LEFT);
         else if (game_menu_open) game_menu_press(lp, HOS_MOUSE_LEFT);
+        else if (ui_answer_due()) menu_press(w, lp, HOS_MOUSE_LEFT);   /* (the UI's answer to its last click not in yet) */
         else if (renderer && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) mouse_capture(w, 1);
         return 0;
     case WM_KEYDOWN: {

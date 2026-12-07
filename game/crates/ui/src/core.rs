@@ -2671,6 +2671,7 @@ impl Core {
             popouts: self.pop_asks(),
             theme_resets: self.theme_resets,
             hits,
+            seen: input.serial,
         };
     }
 
@@ -3703,10 +3704,14 @@ impl Core {
         if inp.released & button::LEFT != 0 {
             self.left_release(p);
         }
+        // (the wheel scrolls what it turned over: a move or a press since, in this present or one the thread took with it,
+        //  does not carry it elsewhere)
+        let wp = inp.wheel_point();
+        let wheel_window = if wp == p { over_window } else { self.window_at(wp) };
         if inp.wheel[1] != 0.0
             && !took_wheel
-            && let Some(w) = over_window
-            && let Some(h) = self.top_hit(w, p, &|h| matches!(h.kind, Kind::Scroll | Kind::List))
+            && let Some(w) = wheel_window
+            && let Some(h) = self.top_hit(w, wp, &|h| matches!(h.kind, Kind::Scroll | Kind::List))
         {
             self.scroll_by((h.serial, h.id), -inp.wheel[1]);
         }
@@ -3867,7 +3872,16 @@ impl Core {
             }
         }
         let mut took = (false, false, false);
-        if inp.wheel[1] != 0.0 && inside(hit, p) {
+        // (the wheel where it turned, as the pointer's own place is tested above)
+        let wp = inp.wheel_point();
+        let wheel_hit = if wp == p {
+            hit
+        } else if self.window_at(wp).is_none_or(|w| self.shows(w, pk.key)) {
+            self.popup_hit_at().unwrap_or(r)
+        } else {
+            [0.0; 4]
+        };
+        if inp.wheel[1] != 0.0 && inside(wheel_hit, wp) {
             if let Some(pp) = self.widgets.popup.as_mut() {
                 // (as every Scroll's: a notch glides, a touchpad's fine delta follows 1:1)
                 let units = -inp.wheel[1];

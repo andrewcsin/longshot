@@ -10,7 +10,7 @@ typedef struct HosPointer {
     int active;
     MkwVkPointer press;   /* first pending click, in the geometry of its event */
     int64_t wheel;   /* 1/120 notches; a fractional notch survives a read */
-    MkwVkPointer wheel_at;   /* where the pending notch turned, in the geometry of its event */
+    MkwVkPointer wheel_at;   /* where the pending notch turned, in the geometry of its event: the read's wheel_* */
 } HosPointer;
 #define HOS_POINTER_INIT {SRWLOCK_INIT, {0}, 0, {0}, 0, {0}}
 
@@ -38,14 +38,22 @@ static inline int hos_pointer_take(HosPointer *p, MkwVkPointer *out) {
     if (active && out->pressed) {
         out->x = p->press.x, out->y = p->press.y;
         out->width = p->press.width, out->height = p->press.height;
-    } else if (active && out->wheel) {   /* (a read with a notch and no press: the point it turned at) */
-        out->x = p->wheel_at.x, out->y = p->wheel_at.y;
-        out->width = p->wheel_at.width, out->height = p->wheel_at.height;
     }
+    /* (the wheel's own point beside the pointer's: a press or a move in the same read leaves it where it turned) */
+    const MkwVkPointer *at = active && out->wheel ? &p->wheel_at : &p->point;
+    out->wheel_x = at->x, out->wheel_y = at->y, out->wheel_width = at->width, out->wheel_height = at->height;
     p->wheel %= 120;
     p->point.pressed = p->point.released = 0;
     ReleaseSRWLockExclusive(&p->lock);
     return active;
+}
+
+/* a press published and not read yet */
+static inline uint32_t hos_pointer_pending_press(HosPointer *p) {
+    AcquireSRWLockShared(&p->lock);
+    const uint32_t pressed = p->active ? p->point.pressed : 0;
+    ReleaseSRWLockShared(&p->lock);
+    return pressed;
 }
 
 static inline void hos_pointer_size(HosPointer *p, int *w, int *h) {

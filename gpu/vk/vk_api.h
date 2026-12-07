@@ -161,6 +161,9 @@ typedef struct MkwVkPointer {
     int32_t wheel;
     uint32_t released;   /* (version 99) the buttons let go since the last read, latched as `pressed` is: a press and its
                             release between two reads are both seen */
+    int32_t wheel_x, wheel_y, wheel_width, wheel_height;   /* (version 99) where `wheel` turned (its first notch's point, in
+                            that event's geometry), kept apart from x and y, which stay the pointer's (or its press's);
+                            the pointer's own when no wheel */
 } MkwVkPointer;
 
 
@@ -460,9 +463,11 @@ typedef struct MkwVkHost {
     /* (version 99, longshot) where a click in the game's picture is the UI's, as last drawn (MkwUiOutput.hits): `n`
        rectangles of 4 floats (left, top, right, bottom) in the pixels of a picture `width` x `height`, copied. The host
        tests each press and the wheel at its own point against them, once, as they come: there they are the UI's alone,
-       never the game menu's or the camera's while the mouse is free. Told when they change; the thread that presents.
-       host/display.c, host/posix/display_sdl.c */
-    void (*ui_hits)(const float *rects, uint32_t n, uint32_t width, uint32_t height);
+       never the game menu's or the camera's while the mouse is free. `waiting` 1: the UI has not answered a press it was
+       given yet (the frame it would change the rectangles in has not come), and a left click that misses them is the UI's
+       still, not the camera's, so one that takes a window's focus away is never lost. Told when they or `waiting`
+       change; the thread that presents. host/display.c, host/posix/display_sdl.c */
+    void (*ui_hits)(const float *rects, uint32_t n, uint32_t width, uint32_t height, uint32_t waiting);
 } MkwVkHost;
 
 /* One completed temporal-upscale sample; all zero while inactive. */

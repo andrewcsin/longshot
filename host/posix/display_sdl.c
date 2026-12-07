@@ -93,7 +93,6 @@ void hos_display_first_frame(void) {
     if (__atomic_load_n(&launcher_window, __ATOMIC_RELAXED) == hidden)
         __atomic_compare_exchange_n(&launcher_window, &hidden, 2, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
 }
-int hos_mouse_pointer(MkwVkPointer *out) { return hos_pointer_take(&pointer, out); }
 
 /* (longshot, tests) the control bridge's pointer (hos_display_pointer): while on, its point and buttons stand for the real
    mouse's in every sample, so a click lands where the test put it whatever the real cursor does; off again with its leave */
@@ -115,8 +114,12 @@ static SRWLOCK ui_hits_lock = SRWLOCK_INIT;
 static float (*ui_hits_rect)[4];   /* every one the UI gave: grown to fit, never shrunk */
 static uint32_t ui_hits_n, ui_hits_cap, ui_hits_w, ui_hits_h;
 static uint32_t ui_held;   /* the buttons whose press was the UI's: their release is its too (window-thread only) */
-void hos_display_ui_hits(const float *rects, uint32_t n, uint32_t width, uint32_t height) {
+static volatile LONG ui_waiting;   /* the UI has not answered a press it read yet (the renderer's word; set at the read) */
+static int64_t ui_press_ns;   /* when the last press was given to the UI (hos_now_ns; window-thread only) */
+#define UI_ANSWER_NS 250000000LL   /* (a UI that has not answered in this long: a stalled one; clicks go on as before) */
+void hos_display_ui_hits(const float *rects, uint32_t n, uint32_t width, uint32_t height, uint32_t waiting) {
     if (!rects) n = 0;
+    InterlockedExchange(&ui_waiting, waiting != 0);
     AcquireSRWLockExclusive(&ui_hits_lock);
     if (n > ui_hits_cap) {   /* (all of them, however many windows the mods have open: none dropped) */
         void *grown = realloc(ui_hits_rect, (size_t)n * sizeof *ui_hits_rect);
@@ -127,6 +130,18 @@ void hos_display_ui_hits(const float *rects, uint32_t n, uint32_t width, uint32_
         for (int j = 0; j < 4; j++) ui_hits_rect[i][j] = rects[i * 4 + j];
     ui_hits_n = n, ui_hits_w = width, ui_hits_h = height;
     ReleaseSRWLockExclusive(&ui_hits_lock);
+}
+/* the renderer's read of the UI's pointer: a press it takes waits for the UI's answer */
+int hos_mouse_pointer(MkwVkPointer *out) {
+    const int active = hos_pointer_take(&pointer, out);
+    if (active && out->pressed) InterlockedExchange(&ui_waiting, 1);   /* (until the renderer says the UI answered it) */
+    return active;
+}
+/* a left click that misses the UI's rectangles is still its, not the camera's, while its answer to a press is due (as on
+   Windows, host/display.c) */
+static int ui_answer_due(void) {
+    return !mouse_captured && hos_now_ns() - ui_press_ns < UI_ANSWER_NS &&
+           (ui_waiting || hos_pointer_pending_press(&pointer));
 }
 /* the UI owns a press or the wheel at the window's point (x, y) (SDL's window coordinates): the Insert menu is open, or it is
    over one of its windows with the mouse free */
@@ -1215,8 +1230,10 @@ void hos_display_loop(void) {
                     gm_mouse_used();
                     /* (the menu's click, or a UI window's at its point; the side buttons stay their controls' outside the
                        menu, as on Windows) */
-                    if (menu_open || (!(bit & (HOS_MOUSE_X1 | HOS_MOUSE_X2)) && ui_owns(e.x, e.y))) {
+                    if (menu_open || (!(bit & (HOS_MOUSE_X1 | HOS_MOUSE_X2)) && ui_owns(e.x, e.y)) ||
+                        (bit == HOS_MOUSE_LEFT && ui_answer_due())) {   /* (the UI's answer to its last click not in yet) */
                         ui_held |= bit;
+                        ui_press_ns = hos_now_ns();
                         pointer_publish_at(e.x, e.y, bit, 0);
                     } else if (renderer && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) mouse_capture(1);
                     break;

@@ -632,6 +632,64 @@ fn down_on_a_scrolling_page_reaches_the_controls_past_its_view_and_reveals_them(
     }
 }
 
+/// The wheel scrolls what it turned over: a press on a button elsewhere in the same present (a notch, a move and a
+/// click before the renderer read) leaves the list it turned over scrolling, and the button pressed.
+#[test]
+fn the_wheel_scrolls_the_list_it_turned_over_though_the_pointer_pressed_elsewhere_since() {
+    let build = || {
+        let mut u = Ui::new();
+        let mut b = vec![
+            json!(["create", 1, "Window", {"title": "W"}]),
+            json!(["style", 1, {"size": {"height": 60}, "flexShrink": 0}]),
+            json!(["style", 2, {"size": {"height": 130}}]),
+            json!(["create", 2, "Scroll", {"style": 2}]),
+            json!(["insert", 1, 2, 0]),
+            json!(["create", 40, "Pressable", {"onPress": true, "style": 1}]),
+            json!(["insert", 1, 40, 0]),
+        ];
+        for i in 0..6 {
+            b.push(json!(["create", 10 + i, "Pressable", {"style": 1}]));
+            b.push(json!(["insert", 2, 10 + i, 0]));
+        }
+        b.push(json!(["mount", 1, "window", null]));
+        u.commit(Value::Array(b));
+        u.tick(&Input::default());
+        u
+    };
+    let mut u = build();
+    let list = middle(u.core.hit((1, 2)).unwrap().rect);
+    let button = middle(u.core.hit((1, 40)).unwrap().rect);
+    assert!(list != button);
+    u.core.take_events();
+    let read = Input {
+        pointer: button,
+        pressed: button::LEFT,
+        buttons: button::LEFT,
+        wheel: [0.0, -1.0],
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    };
+    u.tick(&Input { wheel_at: Some(list), ..read.clone() });
+    u.tick(&Input { pointer: button, released: button::LEFT, flags: flag::POINTER_IN, ..Input::default() });
+    assert!(u.core.scroll_of((1, 2)).1 > 0.0, "the list scrolls: {:?}", u.core.scroll_of((1, 2)));
+    assert!(u.core.take_events().iter().any(|e| e.node == 40 && e.kind == Ev::Press), "the button pressed");
+    // (the same with no point of its own: at the pointer, over the button, which does not scroll)
+    let mut v = build();
+    v.tick(&read);
+    assert!(v.core.scroll_of((1, 2)).1 <= 0.0, "at the button: {:?}", v.core.scroll_of((1, 2)));
+}
+
+/// The output names the newest input it answers: the renderer knows a press it handed in was ticked.
+#[test]
+fn the_output_says_the_newest_input_it_answers() {
+    let mut u = Ui::new();
+    window(&mut u);
+    u.tick(&Input { serial: 7, ..Input::default() });
+    assert_eq!(u.core.output().seen, 7);
+    u.tick(&Input { serial: 9, pressed: button::LEFT, flags: flag::POINTER_IN, ..Input::default() });
+    assert_eq!(u.core.output().seen, 9);
+}
+
 #[test]
 fn a_canvas_is_told_the_pointers_moves_over_it_and_its_leaving() {
     let mut u = Ui::new();

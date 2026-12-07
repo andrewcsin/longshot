@@ -17,7 +17,8 @@ use crate::input::{Input, Output};
 #[derive(Default)]
 struct Shared {
     msgs: Vec<Msg>,
-    input: Option<(Input, u32, u32)>,
+    /// The presents not ticked yet: one as a rule (a later one absorbs it), two where both turned the wheel at two points.
+    input: std::collections::VecDeque<(Input, u32, u32)>,
     /// The newest finished frame, not yet taken.
     done: Option<Frame>,
     events: Vec<Event>,
@@ -117,15 +118,18 @@ impl Drop for UiThread {
 fn hand_in(g: &mut Shared, msgs: Vec<Msg>, input: Input, width: u32, height: u32) {
     g.msgs.extend(msgs);
     let mut input = input;
-    if let Some((earlier, _, _)) = g.input.take() {
+    // (wheels at two points are two ticks: each scrolls what it turned over)
+    if g.input.back().is_some_and(|(earlier, _, _)| !input.wheels_apart(earlier))
+        && let Some((earlier, _, _)) = g.input.pop_back()
+    {
         input.absorb(earlier);
     }
-    g.input = Some((input, width, height));
+    g.input.push_back((input, width, height));
 }
 
 /// What the thread ticks next: the messages so far and the newest input, taken together.
 fn take_work(g: &mut Shared) -> (Vec<Msg>, Option<(Input, u32, u32)>) {
-    (std::mem::take(&mut g.msgs), g.input.take())
+    (std::mem::take(&mut g.msgs), g.input.pop_front())
 }
 
 fn run(shared: &Arc<(Mutex<Shared>, Condvar)>) {
@@ -134,7 +138,7 @@ fn run(shared: &Arc<(Mutex<Shared>, Condvar)>) {
     loop {
         let (msgs, input) = {
             let mut g = lock(mx);
-            while !g.stop && g.msgs.is_empty() && g.input.is_none() {
+            while !g.stop && g.msgs.is_empty() && g.input.is_empty() {
                 g = cv.wait(g).unwrap_or_else(PoisonError::into_inner);
             }
             if g.stop {
@@ -363,6 +367,38 @@ mod tests {
         assert_eq!(later.pressed, 1);
         assert_eq!((later.keys.as_slice(), later.text.as_str()), (&[1u16, 2][..], "ab"), "in their order");
         assert_eq!((later.wheel, later.dt, later.pointer), ([0.0, 1.0], 0.75, [5.0, 6.0]), "the pointer the newest");
+    }
+
+    /// Two presents not taken yet that both turned the wheel at two points are two ticks, each scrolling what it turned
+    /// over; one that turned it with a later one that only moved is one, the wheel at its own point.
+    #[test]
+    fn wheels_at_two_points_are_never_taken_as_one() {
+        use crate::input::Input;
+        let mut g = Shared::default();
+        let wheel = |at: [f32; 2], serial: u64| Input {
+            wheel: [0.0, 1.0],
+            wheel_at: Some(at),
+            pointer: at,
+            serial,
+            ..Input::default()
+        };
+        hand_in(&mut g, Vec::new(), wheel([10.0, 10.0], 1), 1920, 1080);
+        hand_in(&mut g, Vec::new(), wheel([500.0, 10.0], 2), 1920, 1080);
+        assert_eq!(g.input.len(), 2, "two points: two ticks");
+        let (_, first) = take_work(&mut g);
+        assert_eq!(first.map(|(i, _, _)| (i.wheel_point(), i.serial)), Some(([10.0, 10.0], 1)));
+        let (_, second) = take_work(&mut g);
+        assert_eq!(second.map(|(i, _, _)| (i.wheel_point(), i.serial)), Some(([500.0, 10.0], 2)));
+        // (a wheel, then a move elsewhere: one tick, the wheel where it turned, the pointer the newest)
+        hand_in(&mut g, Vec::new(), wheel([10.0, 10.0], 3), 1920, 1080);
+        hand_in(&mut g, Vec::new(), Input { pointer: [800.0, 600.0], serial: 4, ..Input::default() }, 1920, 1080);
+        let (_, one) = take_work(&mut g);
+        let one = one.expect("one").0;
+        assert_eq!(
+            (one.wheel, one.wheel_point(), one.pointer, one.serial),
+            ([0.0, 1.0], [10.0, 10.0], [800.0, 600.0], 4)
+        );
+        assert!(take_work(&mut g).1.is_none());
     }
 
     /// The menu closed while the thread is behind: the frame's Gone, sent with the present that closes it, is applied

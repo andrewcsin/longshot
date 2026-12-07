@@ -185,7 +185,7 @@ impl Seeded {
 /// The renderer's cache files a runtime seeds, publishes and gives back (gpu/vk, `cache_path`'s): what a preparation or
 /// a run makes that any folder of the same [`CacheStamp`] and drivers can use. Besides them, the pipeline cache's play
 /// files (`longshot_vk_pipelines_play_<n>.bin`).
-const SHARED: [&str; 22] = [
+const SHARED: [&str; 23] = [
     "longshot_programs.bin",
     "longshot_programs.idx",
     "longshot_programs.zst.bin",
@@ -198,6 +198,7 @@ const SHARED: [&str; 22] = [
     "longshot_pipelines.bin.predicted",
     "longshot_pipelines.bin.predicted_keys",
     "longshot_pipelines.bin.built",
+    "longshot_pipelines_drawn.bin",
     "longshot_computes.bin",
     "longshot_compute_variants.bin",
     "longshot_pipeline_states.bin",

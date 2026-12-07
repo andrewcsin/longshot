@@ -2851,6 +2851,76 @@ void compute_note(uint64_t key) {
     if (compute_note_file && computes_noted.insert(key).second) fwrite(&key, 8, 1, compute_note_file), fflush(compute_note_file);
 }
 
+// ---- (longshot) The graphics pipelines this install's play drew, each key once, in longshot_pipelines_drawn.bin beside the
+// notes. The notes hold every pipeline the preparation's state list and play ever asked for (~39,000), and a start builds
+// them all before the title: alive, each holds ~28 KB of the driver's VRAM (RTX 5080: +1.1 GB), which the driver reuses when
+// one is destroyed at once and keeps when it goes a minute later. With this record a start keeps alive only those a session
+// drew before, and builds the others into the caches and lets them go at once (precompile_run). Written at a key's first
+// draw in any session, create or start. Keys only, no stamp: a key no note holds any more (another translator's) keeps
+// nothing alive ----
+constexpr char kDrawnMagic[8] = {'H', 'K', 'D', 'R', 'A', 'W', '1', 0};
+std::mutex drawn_mu;
+FILE* drawn_file = nullptr;
+bool drawn_tried = false;   // (drawn_mu: opened once a run, or not at all)
+std::unordered_set<uint64_t> drawn_noted;
+std::string drawn_path() { return cache_path("longshot_pipelines_drawn.bin"); }
+/// The keys play drew in the sessions before into keys; false when there is no record (a first session since it came)
+bool drawn_read(std::unordered_set<uint64_t>& keys) {
+    FILE* f = fopen(drawn_path().c_str(), "rb");
+    if (!f) return false;
+    char magic[8] = {};
+    const bool ok = fread(magic, 1, 8, f) == 8 && !memcmp(magic, kDrawnMagic, 8);
+    if (ok)
+        for (uint64_t k = 0; fread(&k, 8, 1, f) == 1;) keys.insert(k);
+    fclose(f);
+    return ok;
+}
+/// (drawn_mu) A write that failed (a full disk): the file closed, nothing more written this run, so no key lands after a
+/// part one
+static void drawn_failed_locked() {
+    fclose(drawn_file);
+    drawn_file = nullptr;
+    logf("vk: %s could not be written (a full disk?): no drawn pipeline is added to it this run", drawn_path().c_str());
+}
+/// The record opened to add to, its keys read, once a run: by precompile_run before play (after it read the record), or
+/// by the first draw (a session that runs no precompile). A file that is no record, or one a full disk left ending in
+/// part of a key, is written anew with what it held
+void pipelines_drawn_open() {
+    static const bool off = env_on("RX_VK_NO_PROGRAM_CACHE");
+    if (off) return;
+    std::lock_guard lk(drawn_mu);
+    if (drawn_tried) return;
+    drawn_tried = true;
+    const bool known = drawn_read(drawn_noted);
+    std::error_code ec;
+    const uintmax_t size = std::filesystem::file_size(drawn_path(), ec);
+    const bool whole = known && !ec && size >= 8 && (size - 8) % 8 == 0;
+    drawn_file = fopen(drawn_path().c_str(), whole ? "ab" : "wb");
+    if (drawn_file && !whole) {
+        bool ok = fwrite(kDrawnMagic, 1, 8, drawn_file) == 8;
+        for (const uint64_t k : drawn_noted) ok = ok && fwrite(&k, 8, 1, drawn_file) == 1;
+        if (!ok || fflush(drawn_file)) drawn_failed_locked();
+    }
+}
+/// A draw asked for key for the first time this session (graphics_pipeline): written once on this install
+void pipeline_drawn(uint64_t key) {
+    static const bool off = env_on("RX_VK_NO_PROGRAM_CACHE");
+    if (off) return;
+    pipelines_drawn_open();
+    std::lock_guard lk(drawn_mu);
+    if (drawn_file && drawn_noted.insert(key).second && (fwrite(&key, 8, 1, drawn_file) != 1 || fflush(drawn_file)))
+        drawn_failed_locked();
+}
+/// Whether a start keeps alive only the pipelines a session drew before, their keys read into drawn: a record there is
+/// with a key in it (none, or one a start opened and no draw came to: the first session since it came, or one closed
+/// before play, every one kept as before), not in a --prepare-shaders run, which draws nothing, where a draw can ask the
+/// caches alone for one let go (cache_control: pipelineCreationCacheControl), with the record kept (not
+/// RX_VK_NO_PROGRAM_CACHE), and RX_VK_START_KEEP_DRAWN not 0
+bool start_keeps_drawn_only(bool cache_control, std::unordered_set<uint64_t>& drawn) {
+    static const bool keep_drawn = env_on_or("RX_VK_START_KEEP_DRAWN", 1) && !env_on("RX_VK_NO_PROGRAM_CACHE");
+    return keep_drawn && !env_on("LONGSHOT_PREPARE_ONLY") && cache_control && drawn_read(drawn) && !drawn.empty();
+}
+
 // ---- (longshot) The variants of compute programs play dispatches, each once, in longshot_compute_variants.bin beside the
 // executable: a program's key and the variant's hash (Program::variant, the hash of its texture answers). A compute program
 // has up to 64 kept variants and which one a dispatch runs is only known from what is bound then; with RX_VK_LOAD=create the
@@ -3797,6 +3867,8 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     if (it != pipelines.end()) return remember(mine[key] = it->second.get());
     pcache_init();
     PipeEntry* e = pipelines.emplace(key, std::make_unique<PipeEntry>()).first->second.get();
+    // (its first draw this session: the next start keeps it alive, precompile_run. A lit variant's are not in the notes)
+    if (!p.rt_gi && !p.rt_refl) pipeline_drawn(key);
     if (kept_ready_n.load(std::memory_order_acquire)) {   // (made at its program's create call: ready, as one the precompile built)
         VkPipeline kept = VK_NULL_HANDLE;
         bool deferred = false, released = false;
@@ -14246,6 +14318,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         start_steps::begin(progress, then, then ? program_cache_fallback_steps() : 0);
         if (warms) precompile_warm(progress ? start_steps::warm : nullptr);
         if (precompile_covers_notes()) {
+            if (!env_on("LONGSHOT_PREPARE_ONLY")) pipelines_drawn_open();   // (for play's draws, off the recording thread)
             precompile_at_create(progress ? start_steps::create : nullptr);
             return start_steps::end();
         }
@@ -14342,10 +14415,19 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
         std::mutex mu, first_graphics;
         std::atomic<bool> graphics_begun{false};
         bool abandoned = false;
+        std::unordered_set<uint64_t> drawn;   // (the keys the sessions before drew, longshot_pipelines_drawn.bin)
+        bool drawn_only = false;   // (only those kept alive: each other one built into the caches and let go at once)
+        std::atomic<size_t> let_go{0};
     };
     const size_t graphics_n = notes.size(), computes_n = computes.size(), fallbacks_n = fallbacks.size();
     Pre* pre = new Pre;
     pre->notes = std::move(notes), pre->computes = std::move(computes), pre->fallbacks = std::move(fallbacks);
+    // (a start with a record of what play drew keeps alive only those; then the record is opened for play's draws, off the
+    // recording thread)
+    pre->drawn_only = start_keeps_drawn_only(dev.vk13.pipelineCreationCacheControl, pre->drawn);
+    if (!env_on("LONGSHOT_PREPARE_ONLY")) pipelines_drawn_open();
+    const bool drawn_only = pre->drawn_only;
+    const size_t drawn_n = pre->drawn.size();
     auto& next = pre->next;
     auto& done = pre->done;
     // (a start the marker took whose loads outgrew the RAM's room: no new pipeline from then on, programs_start_brake.
@@ -14410,16 +14492,25 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                     // (longshot) one made waits in kept_ready for the first draw of its key, which takes it, as a load's at a
                     // create call, and goes if none comes (pipelines_undrawn_tick_at). One not made is the table's, as before:
                     // its draws left out for the session
-                    std::lock_guard lk(note_mu);
-                    auto it = pipelines.find(n.key);
-                    if (it == pipelines.end() && made) {
-                        pipeline_keep_ready(n.key, made);
-                    } else if (it == pipelines.end()) {
-                        auto e = std::make_unique<PipeEntry>();
-                        e->pipeline = made;
-                        e->ready.store(true, std::memory_order_release);
-                        pipelines.emplace(n.key, std::move(e));
-                    } else if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (unpublished: play or another note already owns the entry)
+                    VkPipeline drop = VK_NULL_HANDLE;   // (let go at once: never published, destroyed outside the lock)
+                    {
+                        std::lock_guard lk(note_mu);
+                        auto it = pipelines.find(n.key);
+                        if (it == pipelines.end() && made && pre->drawn_only && !pre->drawn.count(n.key)) {
+                            // (no session drew it: in the caches now, and gone at once, its key deferred as one MC1 let go)
+                            pipeline_let_go(n.key);
+                            drop = made;
+                            pre->let_go++;
+                        } else if (it == pipelines.end() && made) {
+                            pipeline_keep_ready(n.key, made);
+                        } else if (it == pipelines.end()) {
+                            auto e = std::make_unique<PipeEntry>();
+                            e->pipeline = made;
+                            e->ready.store(true, std::memory_order_release);
+                            pipelines.emplace(n.key, std::move(e));
+                        } else if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (unpublished: play or another note already owns the entry)
+                    }
+                    if (drop) vkDestroyPipeline(dev.device, drop, nullptr);
                 }
             }
             pre->done++;
@@ -14464,9 +14555,10 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             }
         }
     }
-    size_t cs_cached = 0, cs_compiled = 0, cs_failed = 0;
+    size_t cs_cached = 0, cs_compiled = 0, cs_failed = 0, let_go = 0;
     const auto compute_counts = [&] {
         cs_cached = pre->computes_cached.load(), cs_compiled = pre->computes_compiled.load(), cs_failed = pre->computes_failed.load();
+        let_go = pre->let_go.load();
     };
     if (gone_on) {
         compute_counts();   // (as far as they got: the stragglers go on)
@@ -14481,6 +14573,10 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), read_ms);
     logf("vk: precompile: compute pipelines: %zu kept ready (%zu from the pipeline caches, %zu compiled now), %zu not made",
          cs_cached + cs_compiled, cs_cached, cs_compiled, cs_failed);
+    if (drawn_only)
+        logf("vk: precompile: graphics pipelines: %zu of %zu built into the caches and let go at once, never drawn in a session "
+             "before (%zu keys drawn, longshot_pipelines_drawn.bin); the rest kept ready (RX_VK_START_KEEP_DRAWN=0: all kept)",
+             let_go, graphics_n, drawn_n);
     if (const size_t moved = notes_key_moved.load())
         logf("vk: precompile: %zu notes passed over: their key is another translator's (play notes them again)", moved);
     if (braked) programs_start_brake();
@@ -15872,6 +15968,12 @@ void pipeline_defer(uint64_t key) {
     kept_ready.try_emplace(key, VK_NULL_HANDLE);
     kept_ready_n.store(kept_ready.size(), std::memory_order_release);
 }
+void pipeline_let_go(uint64_t key) {
+    std::lock_guard lk(kept_ready_mu);
+    const auto [it, inserted] = kept_ready.try_emplace(key, VK_NULL_HANDLE);
+    if (inserted || !it->second) kept_released.insert(key);
+    kept_ready_n.store(kept_ready.size(), std::memory_order_release);
+}
 bool pipeline_keep_ready(uint64_t key, VkPipeline pl) {
     if (!pl) return false;
     {
@@ -15907,6 +16009,17 @@ struct Undrawn {
 }   // namespace
 void pipelines_undrawn_tick_at(std::chrono::steady_clock::time_point now) {
     static const int period_s = env_on("LONGSHOT_PREPARE_ONLY") ? 0 : std::max(0, env_int("RX_VK_UNDRAWN_RELEASE_S", 60));
+    {   // (the keys let go, by the pass below or by a start's precompile at once (pipeline_let_go), that a draw came for
+        // later: said when the count moved, at most once every 30 s)
+        static int64_t said = 0;
+        static std::chrono::steady_clock::time_point say_at{};
+        const int64_t made = kept_rebuilt.load(), cold = kept_rebuilt_cold.load();
+        if (made + cold != said && now >= say_at) {
+            said = made + cold, say_at = now + std::chrono::seconds(30);
+            logf("vk: pipelines let go before their first draw, drawn since: %lld made again from the caches, %lld in none of "
+                 "them (left to play's build)", (long long)made, (long long)cold);
+        }
+    }
     if (period_s <= 0 || programs_load_at_create()) return;
     if (!undrawn.going.empty()) {
         const auto t0 = std::chrono::steady_clock::now();

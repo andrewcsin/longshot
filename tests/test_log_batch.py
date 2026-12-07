@@ -9,8 +9,11 @@ on neither lock; a way out flushing over and over while the writer takes its bat
 HOS_LOG_SYNC=1 leaves each line to its caller and starts no writer; a crash report (log_crash_begin, report_crash's first
 step) writes the queue and then each line straight to the handle at once, with no copy, no allocation and no wait on a
 writer stuck in its write past 2 s (on Linux report_crash is the signal handler: a malloc there can wait forever on a
-heap's lock), and a flush never asks the thread's id (on Linux that registers the thread). On Linux the same block over host/posix's SRW locks,
-condition variables and threads (win32_posix.c).
+heap's lock), and a flush never asks the thread's id (on Linux that registers the thread); the last flush (log_close)
+takes no line after its batch: a thread that logs while that batch is written writes its line itself, after it, and on
+Linux the shim's real ExitProcess writes the queue, then that line if its log call returned, and exits with its code
+(a child process, its stdout read here). On Linux the same block over host/posix's SRW locks, condition variables and
+threads (win32_posix.c).
 
 The cut does not depend on the block's platform guard, so --source can name an older hos_thread.c (main's, for one) to see
 what the fixes change there.
@@ -34,7 +37,10 @@ RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 # (each case's HOS_LOG_BATCH_MS; the batch case on a 1 s wait: its 120 ms of lines and checks stay well inside it on a busy runner)
 CASES = {"batch": "1000", "default": None, "off": "0", "burst": "2000", "flush": "2000", "order": "0", "race": "0",
-         "sync": "2000", "crash": "2000"}
+         "sync": "2000", "crash": "2000", "close": "2000"}
+if os.name != "nt":   # (the shim's ExitProcess, which ends with _exit; Windows' writes no queue)
+    CASES["exit"] = "2000"
+LINES = "".join("[hos test] line %d\n" % i for i in range(10))
 ENV = {"sync": {"HOS_LOG_SYNC": "1"}}
 
 
@@ -53,7 +59,8 @@ def main():
     block = log_block(a.source.read_text(encoding="utf-8"))
     fixture = template.replace("/* ACTUAL_LOG */", block)
     # (what an older hos_thread.c lacks: its case fails as such rather than the fixture not building)
-    features = ["-DLOG_CRASH=%d" % ("static void log_crash_begin(" in block)]
+    features = ["-DLOG_CRASH=%d" % ("static void log_crash_begin(" in block),
+                "-DLOG_CLOSE=%d" % ("static void log_close(" in block)]
     failed = []
     with tempfile.TemporaryDirectory(prefix="longshot-log-batch-") as temp:
         c_file, exe = Path(temp) / "fixture.c", Path(temp) / "fixture.exe"
@@ -82,6 +89,13 @@ def main():
             env.update(ENV.get(case, {}))
             # (each case a fresh process: the queue starts once)
             run = subprocess.run([str(exe), case], capture_output=True, text=True, timeout=30, env=env)
+            if case == "exit":   # (the queued lines, then the late line if its log call returned, and the exit code)
+                late = LINES + "[hos test] late\n"
+                ok = run.returncode == 7 and (run.stdout == late if "taken" in run.stderr else run.stdout in (LINES, late))
+                print("PASS: exit" if ok else "FAIL: exit: code %d, stdout %r, stderr %r" % (run.returncode, run.stdout, run.stderr))
+                if not ok:
+                    failed.append(case)
+                continue
             sys.stdout.write(run.stdout)
             if run.returncode:
                 sys.stdout.write(run.stderr)

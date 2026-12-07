@@ -256,7 +256,7 @@ int hos_thread_priority(HosThread *t, int set, int value) {
 static SRWLOCK log_lock = SRWLOCK_INIT, log_write_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE log_cv = CONDITION_VARIABLE_INIT;
 static char *log_q[2048];
-static int log_head, log_count;
+static int log_head, log_count, log_closed;   /* (log_closed: log_close, the process ending; under log_lock) */
 /* (both read outside the locks, by any thread: atomic, set once with release, read with acquire. log_crash: a crash report
    is being written, log_crash_begin) */
 static LONG log_async = -1, log_crash;
@@ -357,18 +357,23 @@ static void log_drain_raw(void) {
     ReleaseSRWLockExclusive(&log_lock);
 }
 
-static void log_flush(void) {
+static void log_out(int close) {
     if (log_async_now() <= 0) return;
     /* (a crash report: no lock a stuck writer could hold; or the writer's own, in its write: it holds log_write_lock) */
     if (log_crash_now() || log_on_writer) { log_drain_raw(); return; }
     static char *batch[2048];
     AcquireSRWLockExclusive(&log_write_lock);
     AcquireSRWLockExclusive(&log_lock);
+    if (close) log_closed = 1;
     const int n = log_take_locked(batch);
     ReleaseSRWLockExclusive(&log_lock);
     log_write(batch, n);
     ReleaseSRWLockExclusive(&log_write_lock);
 }
+static void log_flush(void) { log_out(0); }
+/* (longshot) the process's last flush (Linux's ExitProcess, which ends with _exit): the queue takes no line after its last
+   batch. A line logged after it is written by its own thread, after that batch (log_queue), until the process ends */
+static void log_close(void) { log_out(1); }
 
 /* (longshot) A crash report from here on: the queue, then every line, straight to the handle, with no allocation and no
    lock that is waited for. On Linux report_crash runs in the signal handler, SIGABRT included: glibc aborts on a heap it
@@ -400,10 +405,10 @@ static LONG WINAPI log_crash_filter(EXCEPTION_POINTERS *e) {
 /* Lines are written by log_main, not by the thread that logs: a write that blocks (a console; the log file while the
    disk is busy: the render thread was seen held 140-310 ms in one line's write) holds no game thread. Nothing queued is
    lost when the game ends or crashes: hos_fatal, report_crash/report_fatal (mkw_glue.c: log_crash_begin), Windows'
-   log_crash_filter, svcExitProcess, the window's close and the process's exit (atexit; on Linux ExitProcess, which ends with _exit) write
-   the queue first. Linux and the Steam Deck too: there each line was written and flushed by the thread that logged it,
-   the render thread's own lines included. HOS_LOG_SYNC=1: each line written by the thread that logs it, as files and
-   pipes were before */
+   log_crash_filter, svcExitProcess, the window's close and the process's exit (the CRT's atexit; on Linux ExitProcess,
+   which ends with _exit, closes the queue: log_close) write the queue first. Linux and the Steam Deck too: there each
+   line was written and flushed by the thread that logged it, the render thread's own lines included. HOS_LOG_SYNC=1:
+   each line written by the thread that logs it, as files and pipes were before */
 static int log_queue(const char *line) {
     if (log_crash_now()) {   /* (a crash report: as log_drain_raw, nothing copied, no stream lock) */
         DWORD written;
@@ -429,15 +434,23 @@ static int log_queue(const char *line) {
     char *s = _strdup(line);
     if (!s) return 0;
     AcquireSRWLockExclusive(&log_lock);
-    if (log_count < 2048) {
+    if (!log_closed && log_count < 2048) {
         log_q[(log_head + log_count) % 2048] = s;
         log_count++;
         ReleaseSRWLockExclusive(&log_lock);
         WakeConditionVariable(&log_cv);
         return 1;
     }
+    const int closed = log_closed;
     ReleaseSRWLockExclusive(&log_lock);
     free(s);
+    if (closed) {   /* (after the last batch, not before it: its write holds log_write_lock) */
+        AcquireSRWLockExclusive(&log_write_lock);
+        fputs(line, stderr);
+        fflush(stderr);
+        ReleaseSRWLockExclusive(&log_write_lock);
+        return 1;
+    }
     log_flush();
     return 0;
 }
@@ -445,9 +458,11 @@ static int log_queue(const char *line) {
 static int log_queue(const char *line) { (void)line; return 0; }
 static void log_flush(void) {}
 static void log_crash_begin(void) {}
+static void log_close(void) {}
 #endif
 
 void hos_log_flush(void) { log_flush(); }
+void hos_log_close(void) { log_close(); }
 void hos_log_crash_begin(void) { log_crash_begin(); }
 
 /* (longshot) A line's level as the log writes it: none for info, so the lines most of the log is stay as they were; "[trace] "

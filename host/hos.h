@@ -166,6 +166,8 @@ void hos_log_at(int level, const char *fmt, ...);
 void hos_log_flush(void);
 /* (a crash report from here on: every line straight to stderr, no allocation, no lock waited for; report_crash) */
 void hos_log_crash_begin(void);
+/* (the last flush: the queue takes no line after it; Linux's ExitProcess, host/posix) */
+void hos_log_close(void);
 /* (longshot) the slow-frame recorder (host/slow_frames.c, HOS_SLOW_FRAMES): its path (NULL: off), the sampler's interval, a
    present (rx_nvn_present), a sample and a sweep's end (the all-thread samplers) */
 const char *hos_slow_frames_path(void);

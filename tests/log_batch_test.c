@@ -13,11 +13,21 @@ static char out[1 << 20];
 static size_t out_len;
 static int writes, spy_overflow;   /* (under spy_lock, with out_len) */
 
+/* (the close and exit cases: the last batch's write lets a thread log a line then, and waits 300 ms for its log call to
+   return. The exit case's output also goes to stdout, for the parent: the process ends in ExitProcess) */
+static LONG close_gate, producer_go, producer_done, passthrough;
 static void spy_append(const void *p, size_t n) {
+    if (__atomic_exchange_n(&close_gate, 0, __ATOMIC_ACQ_REL)) {
+        __atomic_store_n(&producer_go, 1, __ATOMIC_RELEASE);
+        for (const ULONGLONG until = GetTickCount64() + 300; !__atomic_load_n(&producer_done, __ATOMIC_ACQUIRE) &&
+                                                             GetTickCount64() < until;)
+            Sleep(1);
+    }
     AcquireSRWLockExclusive(&spy_lock);
     if (out_len + n <= sizeof out) memcpy(out + out_len, p, n), out_len += n;
     else spy_overflow = 1;   /* (output past the buffer: a check of it would pass on what it never saw) */
     writes++;
+    if (__atomic_load_n(&passthrough, __ATOMIC_ACQUIRE) && write(1, p, n) != (ssize_t)n) spy_overflow = 1;
     ReleaseSRWLockExclusive(&spy_lock);
 }
 __attribute__((unused)) static int spy_fputs(const char *s, FILE *f) {
@@ -174,6 +184,25 @@ __attribute__((unused)) static DWORD WINAPI stuck_writer(void *p) {
     return 0;
 }
 
+/* (the close and exit cases: a thread that logs while the last batch is written; it says when its line was taken) */
+static DWORD WINAPI late_producer(void *p) {
+    (void)p;
+    while (!__atomic_load_n(&producer_go, __ATOMIC_ACQUIRE)) Sleep(1);
+    char line[] = "[hos test] late\n";
+    const int taken = log_queue(line);
+    if (taken && __atomic_load_n(&passthrough, __ATOMIC_ACQUIRE) && write(2, "taken\n", 6) != 6) return 1;
+    __atomic_store_n(&producer_done, taken ? 1 : 2, __ATOMIC_RELEASE);
+    return 0;
+}
+#ifndef _WIN32   /* (the shim's ExitProcess calls the host's, weak there) */
+void hos_log_flush(void);
+void hos_log_flush(void) { log_flush(); }
+#if LOG_CLOSE
+void hos_log_close(void);
+void hos_log_close(void) { log_close(); }
+#endif
+#endif
+
 /* (the race case: a way out flushing over and over while the writer takes its batches) */
 static LONG race_stop;
 static DWORD WINAPI race_flusher(void *p) {
@@ -285,6 +314,30 @@ static int run(const char *name) {
 #else
         CHECK(!"this hos_thread.c has no crash report mode (log_crash_begin)");
 #endif
+    } else if (!strcmp(name, "close")) {   /* (HOS_LOG_BATCH_MS=2000: the last flush, a thread logging as its batch is written) */
+#if LOG_CLOSE
+        for (int i = 0; i < 10; i++) CHECK(queue(i));
+        HANDLE late = CreateThread(NULL, 0, late_producer, NULL, 0, NULL);
+        CHECK(late);
+        memcpy(expect + expect_len, "[hos test] late\n", 16), expect_len += 16;
+        __atomic_store_n(&close_gate, 1, __ATOMIC_RELEASE);
+        log_close();
+        CHECK(WaitForSingleObject(late, INFINITE) == WAIT_OBJECT_0);
+        CloseHandle(late);
+        AcquireSRWLockExclusive(&log_lock);
+        const int left = log_count;
+        ReleaseSRWLockExclusive(&log_lock);
+        CHECK(__atomic_load_n(&producer_done, __ATOMIC_ACQUIRE) == 1);   /* (its line taken) */
+        CHECK(left == 0 && same());   /* (and out, after the batch: none left in a queue no one writes any more) */
+#else
+        CHECK(!"this hos_thread.c has no last flush that closes the queue (log_close)");
+#endif
+    } else if (!strcmp(name, "exit")) {   /* (Linux, HOS_LOG_BATCH_MS=2000: the shim's ExitProcess; the parent reads stdout) */
+        __atomic_store_n(&passthrough, 1, __ATOMIC_RELEASE);
+        for (int i = 0; i < 10; i++) CHECK(queue(i));
+        CHECK(CreateThread(NULL, 0, late_producer, NULL, 0, NULL));
+        __atomic_store_n(&close_gate, 1, __ATOMIC_RELEASE);
+        ExitProcess(7);
     } else if (!strcmp(name, "sync")) {   /* (HOS_LOG_SYNC=1: the caller writes its line at once, and no writer starts) */
         char line[] = "[hos test] line 0\n";
         CHECK(!log_queue(line));

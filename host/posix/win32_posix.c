@@ -531,11 +531,13 @@ void ExitThread(DWORD code) {
     thread_finish(code);
     pthread_exit(NULL);
 }
-__attribute__((weak)) void hos_log_flush(void);   /* (host/hos_thread.c; absent from a check that links this file alone) */
+__attribute__((weak)) void hos_log_close(void);   /* (host/hos_thread.c; absent from a check that links this file alone) */
 void ExitProcess(UINT code) {
     /* (at once, as Windows ends the other threads first: exit() would run static destructors under running threads. The
-       log's queued lines first, as Windows' ExitProcess runs the atexit that writes them) */
-    if (hos_log_flush) hos_log_flush();
+       log's queued lines first, the queue closed so no thread's line is left in it: _exit runs no atexit. On Windows
+       ExitProcess writes no queue: the host's ways out flush it before calling it (hos_close_finish, svcExitProcess), and
+       the CRT's atexit does on a return from main or exit()) */
+    if (hos_log_close) hos_log_close();
     fflush(NULL);
     _exit((int)code);
 }

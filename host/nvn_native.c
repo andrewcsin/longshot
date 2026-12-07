@@ -2754,9 +2754,10 @@ static int resolve_deferred(uint8_t *p, int write) {
 }
 /* The handle the submission tok replays: h with its deferred binds read now, held by tok (on its mark) until submitted marks
    it, or (*made 1) a copy of its recording when an earlier submission of h may still wait for the replay and the arrays changed
-   since, or another submission holds h (*made 2, HOS_NVN_DEFER_COPY=0: h rewritten in place, not held, so not marked). A copy is a handle of the host's alone (not in the live set); copies_after lets it go
-   once the replay passes this submit. (resolve_lock held; the line for the log into why. done: how far the replay is, ~0 not
-   read yet: 0 is returned, nothing changed, when it is needed) */
+   since, or another submission holds h (*made 2, HOS_NVN_DEFER_COPY=0: h rewritten in place without the token; mark_held
+   marks it only when held). A copy is a handle of the host's alone (not in the live set); copies_after lets it go once the
+   replay passes this submit. (resolve_lock held; the line for the log into why. done: how far the replay is, ~0 not read yet:
+   0 is returned, nothing changed, when it is needed) */
 static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, uint64_t done, char *why, size_t cap) {
     uint8_t *p = (uint8_t *)(uintptr_t)h;
     copy_prefix *pre = (copy_prefix *)p - 1;
@@ -2790,7 +2791,7 @@ static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, uint64_t don
                  "this submission replays a copy" : "rewritten in place, HOS_NVN_DEFER_COPY=0: the earlier one replays these binds",
                  (long long)k);
     }
-    if (!defer_copy_on) {   /* (not held: this submission does not mark it) */
+    if (!defer_copy_on) {   /* (no token: mark_held marks its flush when held) */
         resolve_deferred(p, 1);
         *made = 2;
         return h;
@@ -2831,15 +2832,24 @@ static void copies_after(const uint64_t *h, const int *made, int n, uint64_t aft
 /* The mark of each recording the submission tok holds (to: its push, or its flush's), so another submission sees whether the
    replay passed it. Not a copy's recording: it holds the binds of the last submission that replays it, and once the replay
    passed that one a submit resolves it in place again (marked by every submission, it would be copied at every submit while
-   one waits) */
+   one waits). A HOS_NVN_DEFER_COPY=0 one, rewritten in place without the token: held, its flush is marked too (a release may
+   read the pushes before that flush and the held count after it), never over a submission's token (that one marks it itself,
+   later: the held marks are written under held_lock, in flush order); not held, it is pushed already */
 static void mark_held(const uint64_t *own, const int *made, int n, uint64_t tok, uint64_t to) {
     for (int i = 0; i < n; i++) {
         int first = 1;   /* (a recording twice here is marked at its first only: once marked, a release may let it go) */
         for (int j = 0; j < i; j++) first &= made[j] || own[j] != own[i];
         if (!first) continue;
-        if (made[i]) continue;   /* (a copy's, or not held: its recording is not read again after the push) */
-        uint64_t o = tok;   /* (a HOS_NVN_DEFER_COPY=0 one: not tok) */
-        __atomic_compare_exchange_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+        if (made[i] == 1) continue;   /* (a copy's: its recording is not read again after the push) */
+        volatile uint64_t *q = &((copy_prefix *)(uintptr_t)own[i] - 1)->queued;
+        if (made[i]) {
+            if (!(to & HELD_MARK)) continue;
+            for (uint64_t o = __atomic_load_n(q, __ATOMIC_ACQUIRE); !(o & SUBMIT_MARK) && o != to;)
+                if (__atomic_compare_exchange_n(q, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) break;
+            continue;
+        }
+        uint64_t o = tok;
+        __atomic_compare_exchange_n(q, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
     }
 }
 /* After the push, inside the game's submit (its recordings are live until it returns): the marks, and the copies, let go once

@@ -50,6 +50,14 @@ fixture replays the queue when a case says, as the render thread does behind the
   - unheld-twice: HOS_NVN_DEFER_COPY=0, the arrays rewritten while the first submission waits, then one submission names the
     recording twice: the first rewrites it in place without holding it, the second then finds the arrays it has and holds it.
     The submission marks it at that second one, so no token stays on it (a released recording would be kept forever).
+  - held-inplace: HOS_NVN_HOLD=1 and HOS_NVN_DEFER_COPY=0; the first submission is held, the arrays change, and the second
+    rewrites the recording in place without its token; another thread's flush pushes the first between the second's resolve
+    and its hold. The recording's mark, which a release reads with the pushes and the held count it read, must name the
+    second's flush, not settle at the first: a release that read the pushes before the second flush and the held count after
+    it would let the recording go once the replay passed the first.
+  - held-inplace-token: the same, but the second comes between the first's resolve (its token on the recording) and its
+    hold (the fixture runs it before the first takes held_lock), and a flush pushes it: it must not put its mark over the
+    first's token, which then marks the recording with its own later flush.
   - twice: one submission names the recording twice; right after its push the replay passes it and the game releases the
     recording. The submission marks the recording at its first only: a second compare-and-swap of its mark, which then holds no
     token (counted by the fixture), could come after a walk of the dead list had let it go.
@@ -80,7 +88,9 @@ Broken builds, one per change, each must fail its case: a recording another subm
 (concurrent-same); the submit's lock left out (concurrent-write); how far the replay is read under that lock (resubmit); a
 game's recording let go at its release's after alone (release-held, release-submitting, release-pushed); a dead recording whose
 mark had not settled looked at again only once the replay moves (release-pushed); a recording twice in a submission marked at
-both (twice); a recording rewritten in place without its token marked, or let go as a copy (unheld); an earlier occurrence rewritten in place
+both (twice); a recording rewritten in place without its token marked, or let go as a copy (unheld); held and rewritten in place without
+its token, not marked with its flush (held-inplace) or marked over another submission's token (held-inplace-token); an earlier
+occurrence rewritten in place
 without its token taken for the marked one (unheld-twice); the copies not let go at a submission that makes one (concurrent); the inlined bind charged its
 whole record (inline); a first submit's binds not resolved (first); every handle's recording marked, a copy's too (settle); a copy's submission marking its recording (copied); a held mark read as outstanding while anything is held (held-settle) or as the last flush's (held-behind); the bind after a release not noted, let go while still
 bound, or kept after a null bind (program-released); a program bound at its release not noted, or a null bind not recorded
@@ -159,7 +169,11 @@ static void *hos_xmalloc(size_t n, const char *what) { (void)what; void *p = mal
 /* (a case's: the takes of one lock, resolve_lock, that had to wait, counted) */
 static SRWLOCK *fx_watched;
 volatile LONG fx_waits;
+static SRWLOCK *fx_take_at;   /* (a case's, once: fx_take_then runs right before the next take of this lock) */
+static void (*fx_take_then)(void);
 static void fx_take(SRWLOCK *l) {
+    if (l == __atomic_load_n(&fx_take_at, __ATOMIC_SEQ_CST) && __atomic_exchange_n(&fx_take_at, (SRWLOCK *)0, __ATOMIC_SEQ_CST))
+        fx_take_then();
     if (l != fx_watched) {
         AcquireSRWLockExclusive(l);
     } else if (!TryAcquireSRWLockExclusive(l)) {
@@ -308,6 +322,11 @@ void fx_free_dead(void) {
 uint64_t fx_token_now(void) { return SUBMIT_MARK | (uint64_t)submit_tokens; }   /* (the last submission's token) */
 void fx_token_on(uint64_t h) { ((copy_prefix *)(uintptr_t)h - 1)->queued = fx_token_now(); }
 uint64_t fx_mark(uint64_t h) { return ((const copy_prefix *)(uintptr_t)h - 1)->queued; }
+uint64_t fx_mark_position(uint64_t h) { return mark_position(fx_mark(h)); }   /* (as a release's walk reads it) */
+void fx_before_hold(void (*f)(void)) {   /* (f, once, right before the next take of held_lock: a submission's hold, a flush) */
+    fx_take_then = f;
+    __atomic_store_n(&fx_take_at, &held_lock, __ATOMIC_SEQ_CST);
+}
 void fx_release(uint64_t h) {   /* (EndRecording's entry of the recording at its control memory, then AddControlMemory over it) */
     AcquireSRWLockExclusive(&copy_lock);
     if (!rec_buckets) rec_buckets = (rec_node **)calloc(REC_BUCKETS, sizeof *rec_buckets);
@@ -378,6 +397,8 @@ long fx_replayed_in_lock(void);
 uint64_t fx_token_now(void);
 void fx_token_on(uint64_t h);
 uint64_t fx_mark(uint64_t h);
+uint64_t fx_mark_position(uint64_t h);
+void fx_before_hold(void (*f)(void));
 void fx_release(uint64_t h);
 void fx_pause_next_read(void);
 int fx_paused_now(void);
@@ -592,6 +613,37 @@ int main(int argc, char **argv) {
         CHECK(fx_frees == 0, "FAIL: own: the game's recording, rewritten in place without its token, was let go as a copy once the "
               "replay passed it (%d let go)", fx_frees);
         if (!fails) std::printf("PASS: %s: a recording rewritten in place without its token is not read after the push, nor let go\n", k);
+        return fails ? 1 : 0;
+    }
+    if (!std::strcmp(k, "held-inplace") || !std::strcmp(k, "held-inplace-token")) {   // (HOS_NVN_HOLD=1, HOS_NVN_DEFER_COPY=0)
+        static uint64_t r;
+        fx_arrays(1);
+        r = fx_recording();
+        if (!std::strcmp(k, "held-inplace")) {
+            fx_submit(r);   // (held: its mark names the first flush)
+            fx_arrays(2);
+            fx_before_hold([] { fx_flush(); });   // (another thread's flush, between the second's resolve and its hold)
+            fx_submit(r);   // (rewritten in place without the token, the first waiting; held for the second flush)
+        } else {
+            fx_before_hold([] {   // (between the first's resolve, its token on the recording, and its hold: another thread)
+                fx_arrays(2);
+                fx_submit(r);   // (rewritten in place without the token: the first holds it)
+                fx_flush();
+            });
+            fx_submit(r);
+        }
+        CHECK(fx_pushed == 1, "FAIL: %llu submissions pushed, not 1", (unsigned long long)fx_pushed);
+        CHECK(fx_mark_position(r) == ~0ull, "FAIL: own: the recording's mark settled at the first flush's pushes (%llu) while a "
+              "submission of it is still held: a release that read the pushes before the next flush and the held count after it "
+              "lets it go once the replay passes the first", (unsigned long long)fx_mark_position(r));
+        if (fails) return 1;
+        fx_flush();
+        CHECK(fx_pushed == 2, "FAIL: %llu submissions pushed, not 2", (unsigned long long)fx_pushed);
+        int n = 0;
+        CHECK(fx_job(0, &n)[0] == r && fx_job(1, &n)[0] == r, "FAIL: a submission replays a copy, though HOS_NVN_DEFER_COPY=0");
+        CHECK(fx_mark_position(r) == 2, "FAIL: own: the recording's mark is at %llu after the last flush, not its pushes (2)",
+              (unsigned long long)fx_mark_position(r));
+        if (!fails) std::printf("PASS: %s: a recording rewritten in place while held waits for the flush of its last submission\n", k);
         return fails ? 1 : 0;
     }
     if (!std::strcmp(k, "unheld-twice")) {   // (HOS_NVN_DEFER_COPY=0: twice in one submission, the first not held)
@@ -881,6 +933,8 @@ CASES = [
     ("twice", {}, True, None, None),
     ("unheld", {"HOS_NVN_DEFER_COPY": "0"}, True, "submitted again", None),
     ("unheld-twice", {"HOS_NVN_DEFER_COPY": "0"}, True, "submitted again", None),
+    ("held-inplace", {"HOS_NVN_HOLD": "1", "HOS_NVN_DEFER_COPY": "0"}, True, "submitted again", None),
+    ("held-inplace-token", {"HOS_NVN_HOLD": "1", "HOS_NVN_DEFER_COPY": "0"}, True, "submitted again", None),
     ("inline", {}, True, None, None),
     ("inline", {"HOS_NVN_PROG_COPY": "0"}, True, None, None),
 ]
@@ -903,15 +957,19 @@ BROKEN = [
      "    for (int i = 0; i < n; i++)\n        if (made[i] == 1) dead_copy_add",
      "any |= made[i];\n    if (!any) return;\n    AcquireSRWLockExclusive(&copy_lock);\n    free_dead_copies(1);\n"
      "    for (int i = 0; i < n; i++)\n        if (made[i]) dead_copy_add", ["unheld"]),
-    ("        if (made[i]) continue;   /* (a copy's, or not held: its recording is not read again after the push) */\n", "",
-     ["copied", "unheld"]),
+    ("        if (made[i] == 1) continue;   /* (a copy's: its recording is not read again after the push) */\n"
+     "        volatile uint64_t *q = &((copy_prefix *)(uintptr_t)own[i] - 1)->queued;\n        if (made[i]) {",
+     "        volatile uint64_t *q = &((copy_prefix *)(uintptr_t)own[i] - 1)->queued;\n        if (0) {", ["copied", "unheld"]),
+    ("            for (uint64_t o = __atomic_load_n(q, __ATOMIC_ACQUIRE); !(o & SUBMIT_MARK) && o != to;)\n"
+     "                if (__atomic_compare_exchange_n(q, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) break;\n", "",
+     ["held-inplace"]),
+    ("!(o & SUBMIT_MARK) && o != to;)", "o != to;)", ["held-inplace-token"]),
     ("    free_dead_copies(1);\n", "", ["concurrent"]),
     ("if (hd.op == NOP_BIND_PROGRAM) hw -=", "if (0) hw -=", ["inline"]),
     ("const int same = queued && !resolve_deferred(p, 0);", "const int same = !queued || !resolve_deferred(p, 0);", ["first"]),
-    ("        if (made[i]) continue;   /* (a copy's, or not held: its recording is not read again after the push) */\n        uint64_t o = tok;"
-     "   /* (a HOS_NVN_DEFER_COPY=0 one: not tok) */\n"
-     "        __atomic_compare_exchange_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);",
-     "        __atomic_store_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, to, __ATOMIC_RELEASE);", ["settle"]),
+    ("        if (made[i] == 1) continue;   /* (a copy's: its recording is not read again after the push) */\n",
+     "        __atomic_store_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, to, __ATOMIC_RELEASE);\n        continue;\n",
+     ["settle"]),
     ("return g < done ?", "return 0 ?", ["held-settle"]),
     ("const uint64_t at = done - g > HELD_RING ? done - HELD_RING : g;", "const uint64_t at = done - 1;", ["held-behind"]),
     ("note_rebound(at);", "(void)at;", ["program-released"]),

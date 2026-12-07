@@ -12,7 +12,7 @@
 > Mods that replace the game's files work today: see [Using mods](../user/using-mods.md).
 
 <!-- generated:version -->
-This guide describes API **0.1** (schema sha256 `7d657a5ed94c2f84`).
+This guide describes API **0.1** (schema sha256 `3e1134ece43533ee`).
 <!-- /generated:version -->
 The tables marked *from the schema* below are written by the API's generator, as are the [reference](reference.md)
 and the [permission table](permissions.md), so they always say what the API really has.
@@ -499,7 +499,8 @@ kept this way, by the game's own actor names: `PlayerStatus.EquipHeadArmor` is t
 `PlayerStatus.EquipBoot` the boots on its down, `PlayerStatus.EquipOcarina` the ocarina on its left, and
 `PlayerStatus.EquipWeapon`, `PlayerStatus.EquipShield` and `PlayerStatus.EquipArmor`, by their names his sword,
 shield and tunic (only the mask's has been seen set in a game run; a new game reads `""` for these three, its Kokiri
-tunic included). An empty string is none. A mask is on the
+tunic included). An empty string means the flag holds no text; for `PlayerStatus.EquipHeadArmor` that is no mask on
+D-pad up. A mask is on the
 D-pad once the player equips it on the pause menu's Equipment page (a mask given goes to the pouch only), and stays
 there while D-pad up takes it off and puts it on again: whether he wears it now is the switch
 `PlayerStatus.IsActiveHeadArmor`, which `get` reads.

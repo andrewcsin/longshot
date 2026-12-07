@@ -45,7 +45,12 @@ struct Mark {
     uint64_t a = 0, b = 0;
 };
 
-enum EngMarkKind : uint8_t { kEngMarkTextureWritten = 0, kEngMarkMemoryStampGpu = 1 };
+enum EngMarkKind : uint8_t {
+    kEngMarkTextureWritten = 0,
+    kEngMarkMemoryStampGpu = 1,
+    kEngMarkDirectWrite = 2,
+    kEngMarkTextureGpuWrote = 3,
+};
 
 /// A command list (MkwVkEngList, opaque to the game)
 struct EngList {

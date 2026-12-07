@@ -3524,7 +3524,9 @@ bool run_engine_submit(engine::EngList* l, uint64_t value, uint64_t queue, bool 
     si.pCommandBufferInfos = &cbi;
     si.signalSemaphoreInfoCount = nsig;
     si.pSignalSemaphoreInfos = nsig ? signals : nullptr;
+    rec::boundary(rec::B_vkQueueSubmit2);
     {
+        rec::Settled settled;
         std::lock_guard plk(dev.present_mu);
         queue_flush_locked();
         PROF(PROF_QSUBMIT);

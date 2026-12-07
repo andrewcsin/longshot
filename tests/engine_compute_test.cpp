@@ -223,6 +223,7 @@ void eng_draw_res_reset(EngDrawRes*) {}
 EngDrawPrev eng_draw_enter(EngDrawRes*, VkCommandBuffer, uint64_t, uint64_t, bool*) { return {}; }
 void eng_draw_leave(const EngDrawPrev&) {}
 void eng_draw_finish_cmd(VkCommandBuffer, EngDrawRes*, bool) {}
+void eng_draw_event_signal(VkCommandBuffer, uint64_t, uint32_t, uint32_t) {}
 
 } // namespace mkwvk
 

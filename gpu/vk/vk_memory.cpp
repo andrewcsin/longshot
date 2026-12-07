@@ -1275,6 +1275,20 @@ void memory_stamp_gpu(uint64_t guest, uint64_t size) {
     for (uint64_t p = p0; p <= p1; p++) gpu_pages[(uint32_t)p] = gen_now;
     if (gpu_pages.size() > 2000000) gpu_pages.clear();
 }
+void memory_eng_direct_write(uint64_t guest, uint64_t size) {
+    if (!size) return;
+    {
+        std::lock_guard lk(pools_mu);
+        Pool* p = pool_of(mcx(), guest, size);
+        if (p) {
+            const uint64_t off = guest - p->lo;
+            note_direct_write(*p, off, size, mstream().mem_rec_value);
+            shadow_forget(*p, off, std::min(size, p->hi - p->lo - off));
+        }
+    }
+    // Mark guest pages dirty so any mirrored pool copies the engine list's direct GPU writes into VRAM on next mirror_sync.
+    memory_stamp(guest, size);
+}
 bool gpu_page(uint64_t page) {
     if (!gpu_pages_on()) return false;
     std::lock_guard lk(gpu_pages_mu);
@@ -6371,11 +6385,17 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     __atomic_fetch_add(&p->heat, Pool::heat_of(size), __ATOMIC_RELAXED);   // (longshot: mirrors_by_heat)
     const uint64_t off = guest - p->lo;
     if (!mirror_on() || !ms.mirror_upload || p->mstate == Pool::MIRROR_REFUSED) {
-        if (written) note_direct_write(*p, off, size, ms.mem_rec_value);
+        if (written) {
+            if (engine::EngList* el = engine::engine_list_of_ctx()) {
+                el->marks.push_back({engine::kEngMarkDirectWrite, guest, size});
+            } else {
+                note_direct_write(*p, off, size, ms.mem_rec_value);
+                // (longshot) written by the GPU in guest memory itself, past the mirror (bound outside a recording's uploads): the
+                // write-back diff's shadow no longer knows those pages, and reads them again at its next write-back, after this write
+                shadow_forget(*p, off, std::min(size, p->hi - p->lo - off));
+            }
+        }
         if (mirror_on()) { auto& e = direct_by_pool[p->lo]; e.first++, e.second = ms.mirror_upload ? (int)p->mstate : 9; direct_bytes_by_pool[p->lo] += size; }
-        // (longshot) written by the GPU in guest memory itself, past the mirror (bound outside a recording's uploads): the
-        // write-back diff's shadow no longer knows those pages, and reads them again at its next write-back, after this write
-        if (written) shadow_forget(*p, off, std::min(size, p->hi - p->lo - off));
         if (!written) maybe_populate_read_span(*p, gpu, off, size, p->buffer, ms, false);
         note_in_place_read(!ms.mirror_upload);
         return remember({p->buffer, off, size, 0});

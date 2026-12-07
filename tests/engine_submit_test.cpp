@@ -339,6 +339,8 @@ struct GpuWaiter {
     ~GpuWaiter() {}
 };
 namespace rec {
+enum Bound { B_vkQueueSubmit2 };
+inline void boundary(Bound) {}
 struct Settled {
     Settled() {}
     ~Settled() {}
@@ -478,6 +480,9 @@ void memory_stamp_gpu(uint64_t guest, uint64_t size) {
     }
     record_mark("mem:" + std::to_string(guest) + "+" + std::to_string(size));
 }
+
+void memory_eng_direct_write(uint64_t, uint64_t) {}
+void texture_gpu_wrote(uint64_t, uint64_t) {}
 
 namespace cxx_escape {
 template <class F>

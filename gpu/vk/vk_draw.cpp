@@ -8721,6 +8721,19 @@ void eng_draw_finish_cmd(VkCommandBuffer cmd, EngDrawRes* er, bool has_work) {
     }
 }
 
+void eng_draw_event_signal(VkCommandBuffer cmd, uint64_t event_address, uint32_t value, uint32_t mode) {
+    if (mode != 0 || !cmd || !event_address || !host) return;
+    const uint64_t gpu = engine::resolve_event_gpu(event_address);
+    if (!gpu) return;
+    full_barrier(cmd, "barrier (event signal)");
+    const BufferRef b = gpu_buffer_bind(gpu, 4, true);
+    if (b && !(b.offset & 3)) {
+        vkCmdFillBuffer(cmd, b.buffer, b.offset, 4, value);
+        const uint64_t guest = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
+        if (guest) memory_stamp_gpu(guest, 4);
+    }
+}
+
 // ---- RX_VK_PASS_TRACE=1: the passes and dispatches of the last frames in stream order, logged around a flash (the
 // one-frame glitches: what the frame that showed one did differently from its neighbours) ----
 bool pass_trace_on() {

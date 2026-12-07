@@ -20,6 +20,9 @@ uint64_t resolve_event_gpu(uint64_t address) {
         if (base && sz && address >= base && address - base + sizeof ev <= sz) {
             std::memcpy(&ev, reinterpret_cast<const void*>(static_cast<uintptr_t>(address)), sizeof ev);
             if (ev.magic == NVN_MAGIC('E', 'V', 'N', 'T') && ev.gpu) return ev.gpu;
+        } else if (base && sz && address < sz && sz - address >= sizeof ev) {
+            std::memcpy(&ev, reinterpret_cast<const void*>(base + static_cast<uintptr_t>(address)), sizeof ev);
+            if (ev.magic == NVN_MAGIC('E', 'V', 'N', 'T') && ev.gpu) return ev.gpu;
         }
     }
     if (host && host->gpu_read && host->gpu_read(address, &ev, sizeof ev)) {
@@ -35,6 +38,10 @@ void apply_marks(const EngList& l) {
                             reinterpret_cast<const char*>(static_cast<uintptr_t>(m.b)));
         } else if (m.kind == kEngMarkMemoryStampGpu) {
             memory_stamp_gpu(m.a, m.b);
+        } else if (m.kind == kEngMarkDirectWrite) {
+            memory_eng_direct_write(m.a, m.b);
+        } else if (m.kind == kEngMarkTextureGpuWrote) {
+            texture_gpu_wrote(m.a, m.b);
         }
     }
 }

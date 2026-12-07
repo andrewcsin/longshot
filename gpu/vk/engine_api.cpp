@@ -317,6 +317,11 @@ void event_signal(MkwVkEngList* h, const MkwVkEngEvent* e) {
     EngList& l = *eng_list(h);
     EngBind bind(l);
     l.events.push_back({kEngEventSignal, *e, next_op_pos()});
+    if (e->mode == 0 && e->address) {
+        l.has_work = true;
+        EngDrawScope draw_scope(l);
+        eng_draw_event_signal(l.cmd, e->address, e->value, e->mode);
+    }
 }
 
 void event_wait(MkwVkEngList* h, const MkwVkEngEvent* e) {

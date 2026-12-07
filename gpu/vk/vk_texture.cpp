@@ -6979,6 +6979,10 @@ bool texture_touch_quick(Texture* tex, bool for_sampling) {
 }
 void texture_gpu_wrote(uint64_t gpu, uint64_t size) {
     if (!gpu || !size) return;
+    if (engine::EngList* el = engine::engine_list_of_ctx()) {
+        el->marks.push_back({engine::kEngMarkTextureGpuWrote, gpu, size});
+        return;
+    }
     const uint64_t lo = gpu, hi = gpu + size;
     {   // (RX_VK_WATCH_GPU_WRITE=<lo hex>[:<hi hex>]: the GPU buffer writes reaching that range, by program, 60 lines)
         static uint64_t wlo = 0, whi = 0;

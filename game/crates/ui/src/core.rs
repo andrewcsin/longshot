@@ -1785,6 +1785,32 @@ impl Core {
         }
     }
 
+    /// Where a click in the game's picture is the UI's now ([`Output::hits`]): the windows open there, as drawn, and an
+    /// open dropdown's options (its list may hang past its window); not the hosted page, nor a window popped out, nor a
+    /// dropdown of one.
+    fn hits_now(&self, mut hits: Vec<[f32; 4]>) -> Vec<[f32; 4]> {
+        hits.clear();
+        for k in &self.z {
+            if !self.widgets.closed.get(k).copied().unwrap_or(false)
+                && !self.popped_out(*k)
+                && !self.hosted.is_some_and(|h| h.0 == *k)
+                && let Some(f) = self.window_frame(*k)
+            {
+                hits.push(f);
+            }
+        }
+        let popup_root = self.widgets.popup.and_then(|pp| {
+            let d = self.mods.get(&pp.key.0)?;
+            Some((pp.key.0, d.root_of(pp.key.1)))
+        });
+        if let Some(r) = self.popup_hit_at()
+            && !popup_root.is_some_and(|w| self.popped_out(w) || self.hosted.is_some_and(|h| h.0 == w))
+        {
+            hits.push(r);
+        }
+        hits
+    }
+
     /// Window `w` is popped out: the host shows it in a system window.
     fn popped_out(&self, w: Key) -> bool {
         self.popped.contains_key(&w)
@@ -2620,6 +2646,8 @@ impl Core {
         let helped = self.help_over.filter(|_| !self.ring).and_then(props_of).or_else(|| props.clone());
         let copy = self.copied.take().or_else(|| self.out.copy.take());
         f |= std::mem::take(&mut self.host_asks) | (self.out.flags & (out::BACK | out::CLOSE));
+        let reuse = std::mem::take(&mut self.out.hits);
+        let hits = self.hits_now(reuse);
         self.out = Output {
             flags: f,
             ime_rect: ime,
@@ -2633,6 +2661,7 @@ impl Core {
             compacts: self.compacts,
             popouts: self.pop_asks(),
             theme_resets: self.theme_resets,
+            hits,
         };
     }
 

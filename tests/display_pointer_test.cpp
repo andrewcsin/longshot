@@ -2,6 +2,8 @@
 #include "host/display_pointer.h"
 #include "host/hos_sdl.h"
 #include "game/settings_abi.h"
+#include "gpu/vk/ui_draw.h"   // (MkwUiOutput: the renderer's tell_hits reads its hits)
+#include <vector>
 // (#2434: host/game_settings.h's HOS_SETTING as the cut code reads it: the field must be the game's snapshot's, the value
 // the fixture's setting_value stub's for the field's name)
 #define HOS_SETTING(field, otherwise) ((void)sizeof(((const LsSettings *)0)->field), setting_value(#field, (otherwise)))
@@ -75,7 +77,6 @@ namespace win {
 static HosPointer game_pointer = HOS_POINTER_INIT;
 static int menu_open = 1, game_menu_open;
 [[maybe_unused]] static int renderer = 1;   // (the renderer presents into the window: a click in play takes the mouse)
-[[maybe_unused]] static volatile LONG ui_over;   // (the pointer over a UI window, as the renderer said: host/display.c)
 static LONG game_menu_mouse;   // (a game menu has the mouse, the Insert menu closed: the side buttons' rule, nn_hid.c)
 [[maybe_unused]] static LONG gm_mx, gm_my, gm_shown;
 [[maybe_unused]] static LONG64 gm_mouse_ns;   // (the idle delay restarts when the capture is let go, host/display.c)
@@ -176,7 +177,6 @@ namespace sdl {
 [[maybe_unused]] static volatile int32_t bridge_ptr_x, bridge_ptr_y;
 [[maybe_unused]] static volatile uint32_t bridge_ptr_held;
 static int menu_open=1, renderer;
-[[maybe_unused]] static volatile int ui_over;   // (the pointer over a UI window, as the renderer said: display_sdl.c)
 static void mouse_capture(int on){mouse_captured=on;}
 [[maybe_unused]] static void gm_mouse_used() {}   // (a click shows the cursor: tests/test_cursor_hidden_linux.py)
 [[maybe_unused]] static LONG ptr_x, ptr_y, ptr_pressed, ptr_wheel;
@@ -202,6 +202,14 @@ static void request_menu(bool open, bool escape) {
     if (request>=0) menu_mouse(request);
 }
 /* ACTUAL_DOWN */
+/* ACTUAL_UP */
+/* ACTUAL_SDL_WHEEL */
+}
+
+namespace vkui {   // (the renderer's side, gpu/vk/vk_ui.cpp: where a click is the UI's, handed to the host)
+static MkwVkHost table{};
+static const MkwVkHost* host = &table;
+/* ACTUAL_TELL_HITS */
 }
 
 namespace adapter {
@@ -413,52 +421,81 @@ int main() {
     CHECK(!sdl::mouse_captured);
     sdl::request_menu(false,false);
     CHECK(sdl::mouse_captured);
-    // A click or the wheel over a mod's UI window is the UI's alone (the renderer's MkwVkHost.ui_pointer_over): with a game
-    // menu open, and in play while the mouse is not the camera's. Elsewhere the game menu's, or in play the camera's;
-    // once the camera has the mouse, every click is its.
+    // A click or the wheel is the UI's alone where one of its windows is drawn: the renderer's tell_hits hands the host the
+    // rectangles (MkwVkHost.ui_hits), and each event is tested at its own point as it comes, with no hover first (a move
+    // onto a window and a click in one batch). With a game menu open, and in play while the mouse is free; elsewhere the
+    // game menu's or the camera's; once the camera has the mouse, the camera's. The owner is chosen once, at the event,
+    // and a press's release goes with it, latched: a tap between two reads is both edges.
+    const float drawn[4] = {20, 30, 220, 130};   // (a window, in the picture's pixels: 1280 x 720 as the client area)
+    MkwUiOutput told{};told.hits = drawn;told.nhits = 1;
+    vkui::table.version = 99;vkui::table.ui_hits = win::hos_display_ui_hits;
+    vkui::tell_hits(told, 1280, 720);
     hos_pointer_reset(&win::pointer);hos_pointer_reset(&win::game_pointer);
     win::origin_x=win::origin_y=0;win::width=1280;win::height=720;win::covered=false;win::focus=true;win::shown=true;
     win::cursor_x=40;win::cursor_y=50;win::key_down=-1;win::window_has_capture=false;
     win::menu_open=0;win::game_menu_open=1;win::mouse_captured=0;
-    win::hos_display_ui_pointer_over(1);
     win::left_event(win::hwnd,MAKELPARAM(40,50));
-    CHECK(win::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && out.x==40 && out.y==50);
+    win::button_event(win::hwnd,WM_LBUTTONUP,0,MAKELPARAM(40,50));   // (let go before the renderer reads: a tap)
+    CHECK(win::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && out.released==HOS_MOUSE_LEFT && out.x==40 && out.y==50);
     pressed=0;win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);CHECK(!pressed);   // (never both)
     win::button_event(win::hwnd,WM_RBUTTONDOWN,0,MAKELPARAM(40,50));
-    CHECK(win::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_RIGHT);
+    CHECK(win::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_RIGHT && !out.released);
+    win::button_event(win::hwnd,WM_RBUTTONUP,0,MAKELPARAM(40,50));
+    CHECK(win::hos_mouse_pointer(&out) && out.released==HOS_MOUSE_RIGHT);
     pressed=0;win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);CHECK(!pressed);
-    win::wheel_event(win::hwnd,MAKEWPARAM(0,120));
+    win::wheel_event(win::hwnd,MAKEWPARAM(0,120));   // (at the cursor's point, over the window)
     CHECK(win::hos_mouse_pointer(&out) && out.wheel==1);
     wheel=0;win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);CHECK(!wheel);
-    win::hos_display_ui_pointer_over(0);   // (off the window: the game menu's click, as before)
+    win::cursor_x=400;win::cursor_y=300;   // (off the window: the game menu's click, wheel and release, as before)
     win::left_event(win::hwnd,MAKELPARAM(400,300));
-    CHECK(!win::hos_mouse_pointer(&out) || !out.pressed);
+    win::button_event(win::hwnd,WM_LBUTTONUP,0,MAKELPARAM(400,300));
+    CHECK(!win::hos_mouse_pointer(&out) || (!out.pressed && !out.released));
     pressed=0;win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);CHECK(pressed==HOS_MOUSE_LEFT);
+    win::wheel_event(win::hwnd,MAKEWPARAM(0,120));
+    CHECK(!win::hos_mouse_pointer(&out) || !out.wheel);
+    wheel=0;win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);CHECK(wheel==1);
+    // (the owner chosen once: the UI's press goes on to its mailbox even if the window is gone from the next frame
+    //  before it is published, and its release follows it)
+    const MkwUiOutput none{};   // (the next frame draws no window: what the renderer hands over then, through tell_hits)
+    vkui::tell_hits(none, 1280, 720);
+    win::menu_press(win::hwnd,MAKELPARAM(40,50),HOS_MOUSE_LEFT);
+    CHECK(win::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT);
+    pressed=0;win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);CHECK(!pressed);
+    win::button_event(win::hwnd,WM_LBUTTONUP,0,MAKELPARAM(40,50));
+    CHECK(win::hos_mouse_pointer(&out) && out.released==HOS_MOUSE_LEFT);
+    vkui::tell_hits(told, 1280, 720);
     win::game_menu_open=0;win::play_wheel=0;win::play_wheel_ns=0;   // (in play, the mouse free)
-    win::hos_display_ui_pointer_over(1);
+    win::cursor_x=40;win::cursor_y=50;
     win::left_event(win::hwnd,MAKELPARAM(40,50));
     CHECK(win::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && !win::mouse_captured);
+    win::button_event(win::hwnd,WM_LBUTTONUP,0,MAKELPARAM(40,50));
     win::wheel_event(win::hwnd,MAKEWPARAM(0,120));
     CHECK(win::hos_mouse_pointer(&out) && out.wheel==1 && win::play_wheel==0);
-    win::hos_display_ui_pointer_over(0);   // (off any window: the camera takes the mouse)
-    win::left_event(win::hwnd,MAKELPARAM(400,300));
-    CHECK(win::mouse_captured);
-    win::hos_display_ui_pointer_over(1);   // (the camera has it: a click is its, whatever is under the hidden cursor)
-    win::left_event(win::hwnd,MAKELPARAM(40,50));
+    win::button_event(win::hwnd,WM_XBUTTONDOWN,MAKEWPARAM(0,XBUTTON1),MAKELPARAM(40,50));   // (the side buttons: their controls')
     CHECK(!win::hos_mouse_pointer(&out) || !out.pressed);
-    win::mouse_capture(win::hwnd,0);win::hos_display_ui_pointer_over(0);win::menu_open=1;
+    win::left_event(win::hwnd,MAKELPARAM(400,300));   // (off any window: the camera takes the mouse)
+    CHECK(win::mouse_captured);
+    win::left_event(win::hwnd,MAKELPARAM(40,50));   // (the camera has it: a click is its, whatever is under the hidden cursor)
+    CHECK(!win::hos_mouse_pointer(&out) || !out.pressed);
+    win::mouse_capture(win::hwnd,0);vkui::tell_hits(none, 1280, 720);win::menu_open=1;
     hos_pointer_reset(&sdl::pointer);sdl::ww=sdl::pw=1280;sdl::wh=sdl::ph=720;sdl::ptr_held=0;
     sdl::menu_open=0;sdl::renderer=1;sdl::mouse_captured=0;
-    sdl::hos_display_ui_pointer_over(1);
-    sdl::down(10,20);
-    CHECK(sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && !sdl::mouse_captured);
-    sdl::ptr_held=0;sdl::hos_display_ui_pointer_over(0);
-    sdl::down(10,20);
-    CHECK(sdl::mouse_captured);
-    sdl::ptr_held=0;sdl::hos_display_ui_pointer_over(1);   // (captured: the camera's)
-    sdl::down(10,20);
+    sdl::hos_display_ui_hits(drawn,1,1280,720);
+    sdl::down(40,50);sdl::up(40,50);   // (a tap over the window, both edges before a read)
+    CHECK(sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && out.released==HOS_MOUSE_LEFT && !sdl::mouse_captured);
+    sdl::x=40;sdl::y=50;sdl::wheel_ev(1);   // (the wheel at the cursor's point over the window)
+    CHECK(sdl::hos_mouse_pointer(&out) && out.wheel==1);
+    sdl::x=400;sdl::y=300;sdl::wheel_ev(1);   // (off it: not the UI's)
+    CHECK(!sdl::hos_mouse_pointer(&out) || !out.wheel);
+    sdl::down(40,50,4);sdl::up(40,50,4);   // (a side button: its controls', and the camera takes the mouse, as before)
     CHECK(!sdl::hos_mouse_pointer(&out) || !out.pressed);
-    sdl::mouse_capture(0);sdl::hos_display_ui_pointer_over(0);sdl::menu_open=1;sdl::ptr_held=0;
+    CHECK(sdl::mouse_captured);
+    sdl::mouse_capture(0);sdl::ptr_held=0;
+    sdl::down(400,300);   // (off the window: the camera's)
+    CHECK(sdl::mouse_captured);
+    sdl::ptr_held=0;sdl::down(40,50);   // (the camera has it: the camera's)
+    CHECK(!sdl::hos_mouse_pointer(&out) || !out.pressed);
+    sdl::mouse_capture(0);sdl::hos_display_ui_hits(nullptr,0,1280,720);sdl::menu_open=1;sdl::ptr_held=0;
     // Concurrent resize/scale samples are never torn. All button edges and wheel steps are drained once.
     HosPointer state = HOS_POINTER_INIT;
     std::atomic<bool> done{false}; std::atomic<int> reads{0};

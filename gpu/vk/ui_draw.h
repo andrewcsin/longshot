@@ -250,7 +250,10 @@ typedef struct MkwUiOutput {
     uint32_t cursor;          /* MKW_UI_CURSOR_*: the system cursor's shape for what is under the pointer */
     const MkwUiPopoutAsk *popouts;   /* (version 12) the windows popped out that are mounted: the host shows each in a
                                         system window of its own (opened, closed when no longer asked, sized as asked) */
-    uint32_t npopouts, pad;
+    uint32_t npopouts, nhits;
+    const float *hits;        /* (version 14) where a click in the game's picture is the UI's, as drawn: nhits rectangles of
+                                 4 floats (left, top, right, bottom, pixels): the windows open there and an open dropdown's
+                                 options (MkwVkHost.ui_hits) */
 } MkwUiOutput;
 
 /* the Rust twins' layout (game/crates/ui/src/draw.rs and input.rs test the same numbers) */
@@ -278,7 +281,7 @@ MKW_UI_ASSERT(sizeof(MkwUiInput) == 144 && offsetof(MkwUiInput, keys) == 48 && o
                sizeof(MkwUiPopoutIn) == 16 && sizeof(MkwUiPopoutAsk) == 48 && offsetof(MkwUiPopoutAsk, title) == 32 &&
                offsetof(MkwUiPopoutAsk, flags) == 44,
                "MkwUiInput: input.rs's InputC");
-MKW_UI_ASSERT(sizeof(MkwUiOutput) == 88 && offsetof(MkwUiOutput, popouts) == 72 && offsetof(MkwUiOutput, ime_rect) == 8 && offsetof(MkwUiOutput, copy) == 24 &&
+MKW_UI_ASSERT(sizeof(MkwUiOutput) == 96 && offsetof(MkwUiOutput, popouts) == 72 && offsetof(MkwUiOutput, hits) == 88 && offsetof(MkwUiOutput, ime_rect) == 8 && offsetof(MkwUiOutput, copy) == 24 &&
                offsetof(MkwUiOutput, nlabel) == 48 && offsetof(MkwUiOutput, focus) == 56 &&
                offsetof(MkwUiOutput, cursor) == 68, "MkwUiOutput: input.rs's OutputC");
 #undef MKW_UI_ASSERT

@@ -305,8 +305,10 @@ pub struct OutputC {
     pub popouts: *const PopoutAskC,
     /// How many.
     pub npopouts: u32,
-    /// (padding)
-    pub pad: u32,
+    /// (version 14) `hits`' rectangles.
+    pub nhits: u32,
+    /// (version 14) where a click in the game's picture is the UI's ([`Output::hits`]): `nhits` rectangles, pixels.
+    pub hits: *const [f32; 4],
 }
 
 impl Default for OutputC {
@@ -325,7 +327,8 @@ impl Default for OutputC {
             cursor: cursor::DEFAULT,
             popouts: std::ptr::null(),
             npopouts: 0,
-            pad: 0,
+            nhits: 0,
+            hits: std::ptr::null(),
         }
     }
 }
@@ -362,6 +365,11 @@ pub struct Output {
     /// How many times the player asked for Modern dark back from a mod's theme (F10 in the Insert menu, or the compact
     /// key or button five times), since the start: its host sets the Menu theme to 0 once for each more.
     pub theme_resets: u32,
+    /// Where a click in the game's picture is the UI's, as drawn this tick, target px (left, top, right, bottom): the
+    /// windows open there and an open dropdown's options. Its host tests each click at its own point against them, so a
+    /// click never goes to the game as well (not the hosted page, whose host has the mouse while it shows; not a window
+    /// popped out, which takes the clicks of its own system window).
+    pub hits: Vec<[f32; 4]>,
 }
 
 impl Output {
@@ -390,7 +398,8 @@ impl Output {
             cursor: self.cursor,
             popouts: std::ptr::null(),
             npopouts: 0,
-            pad: 0,
+            nhits: u32::try_from(self.hits.len()).unwrap_or(0),
+            hits: if self.hits.is_empty() { std::ptr::null() } else { self.hits.as_ptr() },
         }
     }
 }

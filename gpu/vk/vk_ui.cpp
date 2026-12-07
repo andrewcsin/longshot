@@ -545,6 +545,23 @@ void utf8_put(std::string& out, uint32_t c) {
 
 }  // namespace
 
+/// (MkwVkHost.ui_hits, version 99) where a click in the game's picture is the UI's (MkwUiOutput.hits, in the pixels of the
+/// picture `tw` x `th` the UI laid out for), handed to the host when they changed: it tests each click at its own point,
+/// so a click that comes before the next frame is still the UI's (or the game's) by where it is
+static void tell_hits(const MkwUiOutput& out, uint32_t tw, uint32_t th) {
+    static std::vector<float> told;
+    static uint32_t told_w, told_h;
+    static bool told_once;
+    if (host->version < 99 || !host->ui_hits) return;
+    const uint32_t n = out.hits ? out.nhits : 0;
+    const bool same = told_once && tw == told_w && th == told_h && told.size() == (size_t)n * 4 &&
+                      (n == 0 || memcmp(told.data(), out.hits, (size_t)n * 4 * sizeof(float)) == 0);
+    if (same) return;
+    told.assign(out.hits, out.hits + (size_t)n * 4);
+    told_w = tw, told_h = th, told_once = true;
+    host->ui_hits(n ? told.data() : nullptr, n, tw, th);
+}
+
 bool ui_captures_input() {
     const uint32_t a = asked.load(std::memory_order_relaxed);
     return (a & MKW_UI_OUT_FOCUS) && !(a & MKW_UI_OUT_PASS_INPUT);
@@ -787,7 +804,8 @@ void ui_tick() {
             in.wheel[1] = (float)ptr.wheel;
             if (in.pressed || ptr.wheel) pad_last = false;
         }
-        in.released = (held_buttons & ~in.buttons) | (pop_ptr ? pop_ptr->released & MKW_UI_BUTTONS & ~in.buttons : 0u);
+        in.released = (held_buttons & ~in.buttons) | (pop_ptr ? pop_ptr->released & MKW_UI_BUTTONS & ~in.buttons : 0u) |
+                      (!pop_ptr && in_game ? ptr.released & MKW_UI_BUTTONS & ~in.buttons : 0u);   // (a tap's release too)
         held_buttons = in.buttons;
         // (the keyboard's state as the system has it)
         if (front && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) in.flags |= MKW_UI_IN_SHIFT;
@@ -875,10 +893,8 @@ void ui_tick() {
     }
     // (the cursor's shape for what is under the pointer (version 88), when it changed: the window's thread sets it)
     if (out.cursor != cursor_told && host->version >= 88 && host->cursor) host->cursor(cursor_told = out.cursor);
-    // (the pointer over a UI window, or off it: the host's to know, so a click there is the UI's, not the game's)
-    static int over_told = -1;
-    const int over = (out.flags & MKW_UI_OUT_POINTER_OVER) ? 1 : 0;
-    if (over != over_told && host->version >= 99 && host->ui_pointer_over) host->ui_pointer_over(over_told = over);
+    // (where a click in the picture is the UI's, when it changed: the host tests each click at its own point)
+    tell_hits(out, tw, th);
     // (the windows popped out, as UI asks them: handed to the host at the next tick; a shown one's pixels, its size times
     //  its scale, for its picture)
     pop_asks = pop_host ? out.popouts : nullptr, pop_nasks = pop_host && out.popouts ? out.npopouts : 0;

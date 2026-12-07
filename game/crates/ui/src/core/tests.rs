@@ -1506,6 +1506,68 @@ fn a_long_dropdowns_list_has_the_shared_scrollbar_dragged_one_to_one() {
 }
 
 #[test]
+fn the_output_tells_where_a_click_is_the_uis_its_windows_and_an_open_dropdown_not_a_popped_out_window() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W", "x": 100, "y": 100, "passInput": true}],
+        ["style", 90, {"size": {"width": 300, "height": 40}}],
+        ["create", 2, "Choice", {"style": 90, "options": ["A", "B", "C", "D", "E", "F", "G", "H"], "value": 0, "onChange": true}],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}],
+        ["create", 10, "Window", {"title": "Out", "x": 900, "y": 100}], ["mount", 10, "window", null],
+        ["create", 20, "Box", {"style": 90}], ["mount", 20, "hud", {"region": "top-left"}]]));
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    u.tick(&can);
+    let (w, out_w) = (u.core.window_frame((1, 1)).unwrap(), u.core.window_frame((1, 10)).unwrap());
+    let hits = u.core.output().hits;
+    assert!(hits.contains(&w) && hits.contains(&out_w), "both windows: {hits:?}");
+    assert_eq!(hits.len(), 2, "no HUD root (it never takes a click): {hits:?}");
+    // (the second window popped out: its clicks are its own system window's, not the picture's)
+    let p = middle(u.core.pop_box((1, 10)).expect("its box"));
+    click(&mut u, &can, p);
+    let shown = Input { popouts: vec![Popout { key: 1 << 32 | 10, scale: 1.0, close: false }], ..can.clone() };
+    u.tick(&shown);
+    assert!(u.core.popped_out((1, 10)), "popped out");
+    assert_eq!(u.core.output().hits, vec![w], "only the window still in the picture");
+    // (a dropdown opened at the window's foot: its list, which may hang past the window, is the UI's too)
+    let r = u.core.hit((1, 2)).unwrap().rect;
+    let mid = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5];
+    let at = |pressed: u32, released: u32| Input {
+        pointer: mid,
+        pressed,
+        buttons: pressed,
+        released,
+        flags: flag::POINTER_IN | flag::POPOUTS,
+        ..shown.clone()
+    };
+    u.tick(&at(button::LEFT, 0));
+    u.tick(&at(0, button::LEFT));
+    let (_, list, _) = u.core.dropdown().expect("open");
+    let hits = u.core.output().hits;
+    assert!(hits.contains(&list), "its list's box: {list:?} in {hits:?}");
+    assert!(list[3] > w[3], "the list hangs past its window's foot, for this case: {list:?} {w:?}");
+    assert_eq!(hits.len(), 2, "the window and its list: {hits:?}");
+}
+
+#[test]
+fn a_tap_whose_press_and_release_come_in_one_tick_presses_a_button_once() {
+    let mut u = Ui::new();
+    window(&mut u);
+    u.tick(&Input::default());
+    let r = u.core.hit((1, 2)).unwrap().rect;
+    let mid = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5];
+    u.core.take_events();
+    // (a touch tap, or a click between two frames: both edges, no button held)
+    u.tick(&Input {
+        pointer: mid,
+        pressed: button::LEFT,
+        released: button::LEFT,
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    });
+    let presses = u.core.take_events().iter().filter(|e| e.node == 2 && e.kind == Ev::Press).count();
+    assert_eq!(presses, 1);
+}
+
+#[test]
 fn a_click_opens_a_choice_as_a_dropdown_and_a_click_on_an_option_chooses_it() {
     let mut u = Ui::new();
     u.commit(json!([["create", 1, "Window", {"title": "W"}],

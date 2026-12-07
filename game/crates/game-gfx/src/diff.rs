@@ -12,7 +12,7 @@ use host_sys::gfx_engine::MkwVkEngListDesc;
 
 use crate::Locations;
 use crate::binds::{self, Outcome};
-use crate::compute::{f110, f117, f169, f203, f86, helpers, helpers2};
+use crate::compute::{f110, f117, f169, f203, f31, f86, helpers, helpers2};
 use crate::engine::{Backend, ListId};
 use crate::trace::Trace;
 use crate::{binds19, events, mem, objects, program};
@@ -219,6 +219,8 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
     let mut lifted = 0usize;
     let mut by_fn: BTreeMap<u64, Stats> = BTreeMap::new();
 
+    objects::reset_for_test();
+
     for (idx, (case, want)) in cases.iter().zip(wants.iter()).enumerate() {
         total += 1;
         let st = by_fn.entry(case.fn_addr).or_insert(Stats { cases: 0, mismatches: 0, lifted: 0 });
@@ -265,44 +267,13 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
                 0x834b_be40 => events::wait_with_locs(&mut g, &trace, list, &locs),
                 0x809e_bc00 => helpers::barrier_helper(&mut g, &trace, list, &locs),
                 0x8353_e5d0 => helpers::ubo_bind_fast(&mut g, &trace, list),
-                0x812b_d7f0 => helpers2::nngfx_dispatch(&mut g, &trace, list),
-                0x812b_d9d0 => helpers2::nngfx_bind_program(&mut g, &trace, list),
-                0x8002_d440 => helpers2::nngfx_bind_ubo(&mut g, &trace, list),
-                0x812b_e080 => helpers2::nngfx_bind_ssbo(&mut g, &trace, list),
-                0x8010_4de0 => helpers2::nngfx_bind_texture(&mut g, &trace, list),
-                0x8058_3170 => helpers2::bind_ubo_583170(&mut g, &trace, list, &locs),
-                0x8029_f590 => helpers2::bind_ubo_29f590(&mut g, &trace, list, &locs),
-                0x8029_8a70 => helpers2::bind_tex_298a70(&mut g, &trace, list),
-                0x8006_62e0 => helpers2::bind_img_0662e0(&mut g, &trace, list),
-                0x8010_0210 => helpers2::bind_ssbo_100210(&mut g, &trace, list, &locs),
-                0x8010_1060 => helpers2::bind_ubo_101060(&mut g, &trace, list, &locs),
-                0x8010_60f0 => helpers2::bind_ssbo_1060f0(&mut g, &trace, list, &locs),
-                0x8067_da58 => run_jump_site(&mut g, &trace, list, f169::s0),
-                0x8067_da70 => run_jump_site(&mut g, &trace, list, f169::s1),
-                0x8067_de00 => run_jump_site(&mut g, &trace, list, f169::s2),
-                0x8067_debc => run_jump_site(&mut g, &trace, list, f169::s3),
-                0x8067_e124 => run_jump_site(&mut g, &trace, list, f117::s0),
-                0x8067_e160 => run_jump_site(&mut g, &trace, list, f117::s1),
-                0x8067_e208 => run_jump_site(&mut g, &trace, list, f117::s2),
-                // 7c: 0x80664d00 (f203) + callee 0x80295f30 (f117) + vtable barrier 0x834bc040
-                0x8066_4f10 => run_jump_site(&mut g, &trace, list, f203::s0_on),
-                0x8066_4f8c => run_jump_site(&mut g, &trace, list, f203::s1_on),
-                0x8066_5064 => run_jump_site(&mut g, &trace, list, f203::s2_on),
-                0x8029_5ff4 => run_jump_site(&mut g, &trace, list, f203::h0_on),
-                0x8029_6014 => run_jump_site(&mut g, &trace, list, f203::h1_on),
-                0x8029_61b0 => run_jump_site(&mut g, &trace, list, f203::h2_on),
-                0x8029_61d0 | 0x834b_c040 => f203::vtable_barrier(&mut g, &trace, list),
-                // 7e: 0x80666d20 (f110)
-                0x8066_740c => run_jump_site(&mut g, &trace, list, f110::s0_on),
-                0x8066_74ac => run_jump_site(&mut g, &trace, list, f110::s1_on),
-                0x8066_75d8 => run_jump_site(&mut g, &trace, list, f110::s2_on),
-                0x8066_7684 => run_jump_site(&mut g, &trace, list, f110::s3_on),
-                0x8066_7a18 => run_jump_site(&mut g, &trace, list, f110::s4_on),
-                0x8066_7a90 => run_jump_site(&mut g, &trace, list, f110::s5_on),
-                // 7f: 0x802740c0 (f86)
-                0x8027_42ec => run_jump_site(&mut g, &trace, list, f86::s0_on),
-                0x8027_438c => run_jump_site(&mut g, &trace, list, f86::s1_on),
                 0x8027_464c => run_jump_site(&mut g, &trace, list, f86::s2_on),
+                0x8058_48d0 => f31::bind_named_block(&mut g, &trace, list, &locs),
+                0x8058_5c40 => f31::bind_named_block_listed(&mut g, &trace, list, &locs),
+                0x8029_143c => run_jump_site(&mut g, &trace, list, helpers::call::event_signal_on),
+                0x8058_3004 => run_jump_site(&mut g, &trace, list, helpers::call::dispatch_compute_on),
+                0x8058_3fd8 => run_jump_site(&mut g, &trace, list, helpers::call::barrier_on),
+                0x8058_46a8 => run_jump_site(&mut g, &trace, list, helpers::call::dispatch_compute_indirect_on),
                 other => panic!("unexpected function {other:#x} in case {idx}"),
             }
         };
@@ -348,6 +319,19 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
         summary_by_fn.join(" ")
     );
     (total, mismatches, lifted, msg)
+}
+
+fn run_jump_case(
+    g: &mut GuestCtx<'_>,
+    b: &dyn Backend,
+    list: ListId,
+    f: fn(&mut GuestCtx<'_>, &dyn Backend) -> i32,
+) -> Outcome {
+    let cmd = g.x(0);
+    objects::mark_list(g, cmd, list);
+    let ret = f(g, b);
+    objects::clear_list(g, cmd);
+    if ret != 0 { Outcome::Done { x0: None } } else { Outcome::Lifted }
 }
 
 #[test]

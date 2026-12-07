@@ -310,3 +310,13 @@ compute.begin	core
 compute.end	core
 compute.endDeferred	core
 compute.submitDeferred	core
+compute.programBind	core
+compute.binds19	core
+compute.eventSignal	core
+compute.eventWait	core
+compute.barrierHelper	core
+compute.uboBindFast	core
+compute.bindBlock	core
+compute.bindBlockListed	core
+compute.bindBlockShader	core
+compute.bindTexture	core

@@ -30,7 +30,7 @@ pub enum Outcome {
 }
 
 /// The `(stage, binding_index)` pairs a location word binds, in the helpers' order.
-fn slots(location: u32) -> impl Iterator<Item = (u8, i8)> {
+pub(crate) fn slots(location: u32) -> impl Iterator<Item = (u8, i8)> {
     let stages = layout::STAGES.iter().find(|(kind, _)| u32::from(*kind) == location >> 24).map_or(&[][..], |(_, s)| s);
     stages.iter().filter_map(move |&(stage, byte)| {
         let b = (location >> (8 * u32::from(byte))) as u8;
@@ -38,17 +38,25 @@ fn slots(location: u32) -> impl Iterator<Item = (u8, i8)> {
     })
 }
 
-/// Shared body of `f_80296c30`, `f_801a2d70` and `f_801a6a40`: `Some(bound_non_minus_one)` when handled, `None` when
-/// declined (`Lifted`).
-fn block_binds(
-    b: &dyn Backend,
-    l: ListId,
+/// Validated parameters for one uniform/storage block bind, produced without side effects.
+pub(crate) struct BlockBindPlan {
+    pub(crate) bound: bool,
+    kind: u32,
+    location: u32,
+    cmd: u64,
+    addr: u64,
+    size: u32,
+    has_work: bool,
+}
+
+/// Validates and computes a block bind without performing any backend calls or guest memory stores.
+pub(crate) fn prepare_block_binds(
     locs: &dyn Locations,
     block: u64,
     context: u64,
     location: u32,
     index: u32,
-) -> Option<bool> {
+) -> Option<BlockBindPlan> {
     let vtable = layout::BLOCK_VTABLE.read(block)?;
     let getter = layout::VTABLE_ALIGNMENT.read(vtable)?;
     let align = if Some(getter) == locs.func("render.blockAlignFixed") {
@@ -59,7 +67,7 @@ fn block_binds(
         return None;
     };
     if location == u32::MAX {
-        return Some(false);
+        return Some(BlockBindPlan { bound: false, kind: 0, location, cmd: 0, addr: 0, size: 0, has_work: false });
     }
     let size = layout::BLOCK_SIZE.read(block)?;
     let ranges = layout::BLOCK_RANGES.read(block)?;
@@ -73,7 +81,7 @@ fn block_binds(
 
     let mut slots = slots(location).peekable();
     if slots.peek().is_none() {
-        return Some(true);
+        return Some(BlockBindPlan { bound: true, kind: 0, location, cmd, addr, size, has_work: false });
     }
     let bind = layout::VTABLE_BIND.read(vtable)?;
     let kind = if Some(bind) == locs.func("render.uniformBlockBind") {
@@ -87,14 +95,37 @@ fn block_binds(
         mem::at(cmd, layout::CMD_GUEST_FLAG.offset(), 1)?;
     }
 
-    let range = [MkwVkEngRange { address: addr, size: u64::from(size) }];
-    for (stage, slot) in slots {
-        b.bind_buffers(l, kind, u32::from(stage), i32::from(slot).cast_unsigned(), &range);
+    Some(BlockBindPlan { bound: true, kind, location, cmd, addr, size, has_work: true })
+}
+
+/// Applies a previously validated [`BlockBindPlan`] to `b` and guest command buffer flag memory.
+pub(crate) fn apply_block_binds(b: &dyn Backend, l: ListId, plan: &BlockBindPlan) -> bool {
+    if !plan.has_work {
+        return plan.bound;
     }
-    if kind == MKWVK_ENG_UNIFORM {
-        let _ = layout::CMD_GUEST_FLAG.write(cmd, 1);
+    let range = [MkwVkEngRange { address: plan.addr, size: u64::from(plan.size) }];
+    for (stage, slot) in slots(plan.location) {
+        b.bind_buffers(l, plan.kind, u32::from(stage), i32::from(slot).cast_unsigned(), &range);
     }
-    Some(true)
+    if plan.kind == MKWVK_ENG_UNIFORM {
+        let _ = layout::CMD_GUEST_FLAG.write(plan.cmd, 1);
+    }
+    true
+}
+
+/// Shared body of `f_80296c30`, `f_801a2d70` and `f_801a6a40`: `Some(bound_non_minus_one)` when handled, `None` when
+/// declined (`Lifted`).
+fn block_binds(
+    b: &dyn Backend,
+    l: ListId,
+    locs: &dyn Locations,
+    block: u64,
+    context: u64,
+    location: u32,
+    index: u32,
+) -> Option<bool> {
+    let plan = prepare_block_binds(locs, block, context, location, index)?;
+    Some(apply_block_binds(b, l, &plan))
 }
 
 /// `f_801a2d70` and `f_801a6a40`'s location lookup: `[[[shader + 0x10] + 8] + 8] + 4 * index + 4`.

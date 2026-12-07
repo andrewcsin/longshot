@@ -295,6 +295,10 @@ locations! {
     compute_lockMutexSlot = "compute.lockMutexSlot",
     /// GOT.PLT slot holding the host `nn::os::UnlockMutex` entry (`0x84cdf400`).
     compute_unlockMutexSlot = "compute.unlockMutexSlot",
+    /// Pointer slot holding the shared shader program UBO object (`0x84ea1888`).
+    program_uniformData = "program.uniformData",
+    /// Pointer slot holding the atomic event value counter object (`0x84e9fc78`).
+    events_counter = "events.counter",
 
     // ---- the simulated turf (the grass system mod, game/mods/grass) ----
     /// The slot of the scene manager, whose native scene's turf holder has the area's turf resource.

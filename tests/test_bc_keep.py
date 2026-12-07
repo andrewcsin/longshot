@@ -53,9 +53,16 @@ def check_source():
     if "::mkwvk::cxx_escape::spawn(" not in memory or "std::thread(" in memory:
         raise SystemExit("keep_memory's thread is not started through cxx_escape::spawn (an exception in it would end the game "
                          "with no word)")
+    for needle in ("bc_keep::pool_blocks(cap, kKeepBlock)", "bc_keep::pool_cap(cap, made, kKeepBlock)",
+                   "keep_pool_cap.store(held"):
+        if needle not in memory:
+            raise SystemExit("keep_memory no longer says what the blocks made hold: " + needle)
     store = block(src, "uint64_t keep_store(Texture& t, VkCommandBuffer& cmd, bool ahead = false) {")
     if "kept_bc.set_largest(kKeepBlock);" not in store:
         raise SystemExit("keep_store keeps copies over one block of the copies' memory")
+    capped = store.find("kept_bc.set_cap(std::min(kept_bc.cap_bytes(), keep_pool_cap.load(")
+    if capped < 0 or capped > store.index("kept_bc.make_room(total, dropped);"):
+        raise SystemExit("keep_store no longer caps the kept copies at what the blocks made hold, before making room")
 
 
 def main():

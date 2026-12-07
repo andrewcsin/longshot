@@ -33,6 +33,16 @@ int main() {
     expect(bc_keep::cap_bytes(1, true, 32 * GB, 0) == 1024 * MB, "Max even on an integrated GPU");
     expect(bc_keep::cap_bytes(2, false, 32 * GB, 0) == 0, "Off: none");
 
+    // (the copies' memory: the cap's blocks and one to spare; fewer made, the cap is what they hold less that one)
+    expect(bc_keep::pool_blocks(1024 * MB, 64 * MB) == 17 && bc_keep::pool_blocks(320 * MB, 64 * MB) == 6,
+           "the cap's blocks and one more");
+    expect(bc_keep::pool_cap(1024 * MB, 17, 64 * MB) == 1024 * MB, "all 17 blocks made: the whole cap");
+    expect(bc_keep::pool_cap(300 * MB, 5, 64 * MB) == 300 * MB, "all made for a cap that is no whole number of blocks: the cap");
+    expect(bc_keep::pool_cap(1024 * MB, 8, 64 * MB) == 448 * MB, "Max on a PC with room for 8 blocks: 7 of them, one to spare");
+    expect(bc_keep::pool_cap(1024 * MB, 2, 64 * MB) == 64 * MB, "2 blocks made: one");
+    expect(bc_keep::pool_cap(1024 * MB, 1, 64 * MB) == 0, "1 block made: none to spare, nothing kept");
+    expect(bc_keep::pool_cap(1024 * MB, 0, 64 * MB) == 0, "none made: nothing kept");
+
     // (16-byte blocks of 4 x 4, partial blocks counted whole)
     expect(bc_keep::level_bytes(1024, 1024, 1) == 1024 * 1024, "1024 x 1024: a byte a texel");
     expect(bc_keep::level_bytes(1, 1, 1) == 16, "1 x 1: one block");

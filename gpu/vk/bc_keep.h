@@ -43,6 +43,17 @@ inline uint64_t cap_bytes(int32_t setting, bool integrated, uint64_t ram, uint64
     return auto_bytes(integrated, ram, avail);
 }
 
+/// The blocks of `block` bytes the copies' memory asks for: the cap's, and one more to spare (copies of different sizes leave gaps)
+inline size_t pool_blocks(uint64_t cap, uint64_t block) { return (size_t)(cap / block) + 1; }
+
+/// The memory kept at most once `made` blocks of the copies' memory are there: the cap when all pool_blocks are; fewer
+/// (create_cached_pool halves the count where the PC has no room for them all), what they hold less the block to spare, none
+/// under two. Without it the copies fill the blocks made, then every eviction fails to find room (no copy is dropped below the cap)
+inline uint64_t pool_cap(uint64_t cap, size_t made, uint64_t block) {
+    if (made >= pool_blocks(cap, block)) return cap;
+    return made < 2 ? 0 : std::min(cap, (uint64_t)(made - 1) * block);
+}
+
 /// The bytes of one level of a BC3 or BC7 image (16-byte blocks of 4 x 4), all its layers
 inline uint64_t level_bytes(uint32_t w, uint32_t h, uint32_t layers) {
     return (uint64_t)((w + 3) / 4) * ((h + 3) / 4) * 16 * layers;

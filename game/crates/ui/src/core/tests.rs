@@ -3094,16 +3094,100 @@ fn a_title_bar_drag_ends_when_its_window_loses_the_bar() {
     u.tick(&held(at, button::LEFT));
     u.tick(&held([at[0] + 40.0, at[1] + 30.0], 0));
     assert!(matches!(u.core.widgets.drag, Some(Drag::Move(..))), "dragged by its bar");
-    u.commit(json!([["set", 1, {"title": "W", "onClose": true, "onMove": true, "titleBar": false}]]));
-    u.tick(&held([at[0] + 80.0, at[1] + 60.0], 0));
-    u.tick(&held([at[0] + 120.0, at[1] + 90.0], 0));
-    assert!(u.core.widgets.drag.is_none(), "the drag ended with the bar");
     let stopped = u.core.window_frame((1, 1)).unwrap();
-    u.tick(&held([at[0] + 200.0, at[1] + 150.0], 0));
     u.core.take_events();
-    u.tick(&Input { released: button::LEFT, ..held([at[0] + 200.0, at[1] + 150.0], 0) });
+    // (its mod takes the bar away in the very tick the pointer moves on and lets go: no move, no onMove, that tick)
+    u.commit(json!([["set", 1, {"title": "W", "onClose": true, "onMove": true, "titleBar": false}]]));
+    u.tick(&Input { released: button::LEFT, ..held([at[0] + 120.0, at[1] + 90.0], 0) });
+    assert!(u.core.widgets.drag.is_none(), "the drag ended with the bar");
     assert_eq!(u.core.window_frame((1, 1)).map(|f| [f[0], f[1]]), Some([stopped[0], stopped[1]]), "moved no more");
     assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Move), "no onMove after the bar went");
+}
+
+#[test]
+fn back_in_a_desktop_window_brought_back_that_tick_brings_it_back_open_and_a_later_back_closes_it() {
+    let mut u = Ui::new();
+    window(&mut u);
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    u.tick(&can);
+    pop_box_pressed(&mut u, &can);
+    let shown = Input { popouts: vec![Popout { key: POPPED, scale: 1.0, close: false }], ..can.clone() };
+    let focused = Input { focus_in: POPPED, ..shown.clone() };
+    u.tick(&focused);
+    u.core.take_events();
+    // (Esc in its system window, in the tick its mod takes the pop-out box away)
+    u.commit(json!([["set", 1, {"title": "W", "onClose": true, "popOut": false}]]));
+    u.tick(&Input { nav: navb::BACK, ..focused });
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Close), "brought back, not closed");
+    assert!(!u.core.widgets.closed.get(&(1, 1)).copied().unwrap_or(false));
+    assert!(u.core.output().popouts.is_empty(), "asked no more");
+    // (in the game's picture now, still focused: Back closes it)
+    u.tick(&can);
+    u.tick(&Input { nav: navb::BACK, ..can.clone() });
+    assert!(u.core.take_events().iter().any(|e| e.node == 1 && e.kind == Ev::Close), "a later Back closes it");
+}
+
+#[test]
+fn a_slider_dragged_in_a_desktop_window_brought_back_shows_the_mods_value_again_with_no_change_told() {
+    let mut u = Ui::new();
+    window(&mut u);
+    u.commit(json!([["set", 4, {"style": 91, "min": 0, "max": 10, "step": 1, "value": 5, "onChange": true,
+        "commitOnRelease": true}]]));
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    u.tick(&can);
+    pop_box_pressed(&mut u, &can);
+    let shown = Input { popouts: vec![Popout { key: POPPED, scale: 1.0, close: false }], ..can.clone() };
+    u.tick(&shown);
+    let r = u.core.hit((1, 4)).expect("the slider, popped out").rect;
+    let inside = |p: [f32; 2], pressed: u32, buttons: u32| Input {
+        pointer_in: POPPED,
+        pointer: p,
+        pressed,
+        buttons,
+        flags: flag::POPOUTS | flag::POINTER_IN,
+        ..shown.clone()
+    };
+    let mid = [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5];
+    u.tick(&inside(mid, button::LEFT, button::LEFT));
+    u.tick(&inside([r[2] - 4.0, mid[1]], 0, button::LEFT));
+    assert!(u.core.widgets.pending.contains_key(&(1, 4)), "dragged: its value shown before the release");
+    u.core.take_events();
+    // (its mod takes the pop-out box away mid-drag; the pointer goes on and lets go in the system window)
+    u.commit(json!([["set", 1, {"title": "W", "onClose": true, "popOut": false}]]));
+    u.tick(&inside([r[2] - 2.0, mid[1]], 0, button::LEFT));
+    u.tick(&Input { released: button::LEFT, ..inside([r[2] - 2.0, mid[1]], 0, 0) });
+    assert!(u.core.widgets.pending.is_empty(), "the dragged value dropped: the mod's shown again");
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Change), "no change told");
+}
+
+#[test]
+fn a_click_on_the_pop_out_box_in_the_tick_its_mod_takes_it_away_asks_nothing_of_the_host() {
+    for prop in ["popOut", "titleBar"] {
+        let mut u = Ui::new();
+        window(&mut u);
+        let can = Input { flags: flag::POPOUTS, ..Input::default() };
+        u.tick(&can);
+        let p = middle(u.core.pop_box((1, 1)).expect("its box"));
+        let mut props = json!({"title": "W", "onClose": true});
+        props[prop] = json!(false);
+        u.commit(json!([["set", 1, props]]));
+        u.tick(&Input {
+            pointer: p,
+            pressed: button::LEFT,
+            buttons: button::LEFT,
+            flags: flag::POPOUTS | flag::POINTER_IN,
+            ..Input::default()
+        });
+        assert!(u.core.output().popouts.is_empty(), "{prop}: nothing asked in that tick");
+        u.tick(&Input {
+            pointer: p,
+            released: button::LEFT,
+            flags: flag::POPOUTS | flag::POINTER_IN,
+            ..Input::default()
+        });
+        assert!(u.core.output().popouts.is_empty(), "{prop}: nor after");
+        assert!(!u.core.widgets.closed.get(&(1, 1)).copied().unwrap_or(false), "{prop}: not closed either");
+    }
 }
 
 #[test]

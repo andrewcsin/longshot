@@ -440,6 +440,9 @@ pub struct Core {
     /// The pointer is in a system window that is no popped-out window of ours this tick (one just brought back): its
     /// buttons and wheel are dropped, its points being that window's pixels.
     stray_pointer: bool,
+    /// The system's focus is in a system window that is no popped-out window of ours this tick (one just brought
+    /// back): its keys, typed text and Back are dropped, as that window's own (Back there was a pop-in, not a close).
+    stray_focus: bool,
     /// The host can pop windows out ([`flag::POPOUTS`]): each window's title bar has its box.
     can_pop: bool,
 }
@@ -617,6 +620,7 @@ impl Core {
             popped: HashMap::new(),
             pointer_in: None,
             stray_pointer: false,
+            stray_focus: false,
             can_pop: false,
         }
     }
@@ -1404,22 +1408,32 @@ impl Core {
         self.clock_ms = if input.now_ns > 0 { ms } else { 0.0 };
         let clocked = self.step_clock(input.dt);
         let before = (self.hover, self.focus, self.press, self.window_focus, self.serial);
-        // (a window dragged by its title bar that has none now: the drag ends where it is, no onMove)
+        // (a window dragged by its title bar whose mod takes the bar away: the drag ends where it is, before this tick's
+        //  moves and release, so no onMove; the bar's new prop, not its painting, since the drag is already under way)
         if let Some(Drag::Move(w, _)) = self.widgets.drag
-            && !self.has_title_bar(w)
+            && (!self.has_title_bar(w)
+                || self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.no_title_bar))
         {
-            self.widgets.drag = None;
+            self.end_drag();
         }
         let stray;
-        let input = if self.stray_pointer {
-            stray = Input {
-                pressed: 0,
-                released: 0,
-                buttons: 0,
-                wheel: [0.0; 2],
-                flags: input.flags & !flag::POINTER_IN,
-                ..input.clone()
-            };
+        let input = if self.stray_pointer || self.stray_focus {
+            let mut s = input.clone();
+            if self.stray_pointer {
+                s.pressed = 0;
+                s.released = 0;
+                s.buttons = 0;
+                s.wheel = [0.0; 2];
+                s.flags &= !flag::POINTER_IN;
+            }
+            if self.stray_focus {
+                s.nav = 0;
+                s.keys.clear();
+                s.text.clear();
+                s.compose.clear();
+                s.compose_caret = None;
+            }
+            stray = s;
             &stray
         } else {
             input
@@ -1721,18 +1735,30 @@ impl Core {
         //  a press or a drag it held ends)
         self.stray_pointer = input.pointer_in != 0 && self.pointer_in.is_none();
         if self.stray_pointer {
-            self.widgets.drag = None;
+            self.end_drag();
             self.press = None;
         }
         // (the keys: a popped-out window's while its system window has the system's focus, and the game's once it is
-        //  gone from it)
+        //  gone from it; while that system window is one just brought back, its keys are dropped: an Esc pressed there
+        //  as it came back was a pop-in, and the window stays open and focused, so the next Back in the game closes it)
         let focus_in = Some(key(input.focus_in)).filter(|k| input.focus_in != 0 && self.popped.contains_key(k));
+        self.stray_focus = input.focus_in != 0 && focus_in.is_none();
         if focus_in.is_some() && self.window_focus != focus_in {
             self.window_focus = focus_in;
             self.z.retain(|x| Some(*x) != focus_in);
             self.z.extend(focus_in);
         } else if focus_in.is_none() && self.window_focus.is_some_and(|w| self.popped.contains_key(&w)) {
             self.window_focus = None;
+        }
+    }
+
+    /// A drag ended before its release (its window brought back, its bar taken away): a slider's value shown while it
+    /// was dragged goes back to the mod's, with no change told.
+    fn end_drag(&mut self) {
+        if let Some(Drag::Slider(k)) = self.widgets.drag.take()
+            && self.widgets.pending.remove(&k).is_some()
+        {
+            self.dirty_root_of(k);
         }
     }
 
@@ -1771,6 +1797,15 @@ impl Core {
     fn toggle_pop(&mut self, w: Key) {
         match self.pop_want.remove(&w) {
             None => {
+                // (a click on the box as painted, in the tick its mod took it away: taken, and nothing asked of the host)
+                if self
+                    .mods
+                    .get(&w.0)
+                    .and_then(|d| d.nodes.get(&w.1))
+                    .is_some_and(|n| n.props.no_pop_out || n.props.no_title_bar)
+                {
+                    return;
+                }
                 let at = self.roots.get(&w).map_or([0.0; 2], |r| r.at);
                 self.pop_want.insert(w, at);
             }

@@ -2,6 +2,10 @@
 //! own ([`Whole`]): how its kernel is called on the routine's arguments, what the routine returns, the ranges a done
 //! call wrote, and which regions the routine may write, found from its arguments.
 //!
+//! First, before any guest read, whether the piece's code is the game's own ([`Whole::stock`]): where an ExeFS patch of
+//! the build may write a byte of the routine or of a routine its kernel absorbs, or the host cannot tell, the call runs
+//! translated, in every mode, counted as declined ("patched or unknown code").
+//!
 //! The plain path: the float-mode gate; for a routine with a frame, the stack it writes below the stack pointer (the
 //! pointer 16-byte aligned, the frame wholly in the window and outside the game's image, or the call runs lifted);
 //! every region the routine may write outside the game's loaded image ([`crate::in_image`]) or the call is declined
@@ -29,8 +33,8 @@ use std::thread::LocalKey;
 
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
-use native_hook::Regs;
 use native_hook::check::seen_diff;
+use native_hook::{Regs, Stock};
 
 use crate::shadow;
 use crate::stats::{self, Piece, Reason, S};
@@ -71,6 +75,10 @@ pub(crate) trait Whole {
 
     /// Whether the hook is running the lifted routine on this thread (its own call then runs lifted).
     fn inside() -> &'static LocalKey<Cell<bool>>;
+    /// The code the piece stands in for (`layout.rs`'s `*_CODE`: the routine and the routines its kernel absorbs): the
+    /// call is answered only while it is stock. `None` only for a piece that is not wired (`lib.rs`'s `UNWIRED`); a
+    /// piece is wired with its code named (the tests' `every_wired_piece_runs_translated_over_patched_or_unknown_code`).
+    fn stock() -> Option<&'static Stock>;
     /// The kernel on the routine's arguments (`c`: the context at entry, behind the gate): done, its stores made; or
     /// why the call runs lifted, nothing written.
     fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason>;
@@ -157,6 +165,13 @@ fn hand_back(r: &mut Regs, d: &Done) {
     r.fpsr |= u64::from(d.fpsr);
 }
 
+/// Whether the piece's code is the game's own (no patch of the build writes it, as far as the host can tell): asked
+/// once, then one load a call.
+#[inline]
+fn stock<W: Whole>() -> bool {
+    W::stock().is_none_or(Stock::is_stock)
+}
+
 /// A whole function's hook (the piece's callback calls it).
 pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
     let c = crate::ctx(cx);
@@ -168,11 +183,19 @@ pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
             }
             stats::begin();
             stats::count(W::PIECE, S::Calls, 1);
+            if !stock::<W>() {
+                // (patched or unknown code: not compared, the translated routine runs alone)
+                stats::lifted(W::PIECE, Reason::Code);
+                stats::call_done();
+                return 0;
+            }
             // SAFETY: the running hook's context.
             check::<W>(c, &unsafe { Regs::load(c) })
         }
         Mode::On => {
-            let done = if ab_off() {
+            let done = if !stock::<W>() {
+                Err(Reason::Code)
+            } else if ab_off() {
                 Err(Reason::Ab)
             } else {
                 // SAFETY: the running hook's context; read while nothing writes it.

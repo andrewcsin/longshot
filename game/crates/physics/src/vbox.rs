@@ -8,16 +8,19 @@ use std::thread::LocalKey;
 
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
-use native_hook::Regs;
+use native_hook::{Regs, Stock};
 
 use crate::ffi::{self, VBoxCall};
-use crate::layout::{BOX_BYTES, INITIAL_BOUND, VBOX_BOX_X, VBOX_DESCRIPTOR_X, VBOX_FN, VBOX_TRANSFORM_X};
+use crate::layout::{BOX_BYTES, INITIAL_BOUND, VBOX_BOX_X, VBOX_CODE, VBOX_DESCRIPTOR_X, VBOX_FN, VBOX_TRANSFORM_X};
 use crate::stats::{Piece, Reason};
 use crate::whole::{self, Done, Region, Whole};
 
 thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
+
+/// Whether f_81746440 is the game's own (layout.rs's `VBOX_CODE`).
+pub(crate) static STOCK: Stock = Stock::new(&VBOX_CODE);
 
 /// The initial bound's four words (16 bytes of the module's data), as the kernels take them.
 pub(crate) fn initial_bound<const CHECK: bool, const FRAMED: bool>() -> Option<[u32; 4]> {
@@ -36,6 +39,9 @@ impl Whole for VBox {
     const OUTPUT: Option<(usize, u64)> = Some((VBOX_BOX_X, BOX_BYTES as u64));
     fn inside() -> &'static LocalKey<Cell<bool>> {
         &INSIDE
+    }
+    fn stock() -> Option<&'static Stock> {
+        Some(&STOCK)
     }
     fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let call = VBoxCall {

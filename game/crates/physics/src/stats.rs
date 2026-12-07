@@ -114,13 +114,15 @@ pub(crate) enum Reason {
     Overlap,
     /// The module's data a kernel follows may have been changed by a code mod (or the host cannot tell).
     Patched,
+    /// An ExeFS patch of the build may write the code the piece stands in for (or the host cannot tell).
+    Code,
     /// The kernel's reason, by its code (the contact set-up's `why`; the others' answer, negated).
     Kernel(i32),
 }
 
 const NAMED: usize = 6;
 /// The hook's own reasons.
-const HOOK_REASONS: usize = 7;
+const HOOK_REASONS: usize = 8;
 /// The most codes a kernel has ([`ffi::BODYBOX_WHY`]).
 const KERNEL_CODES: usize = 8;
 /// The hook's reasons, then one a kernel code, then the codes outside the kernel's list.
@@ -138,6 +140,7 @@ impl Reason {
                 Reason::Stack => 4,
                 Reason::Overlap => 5,
                 Reason::Patched => 6,
+                Reason::Code => 7,
                 Reason::Kernel(k) => {
                     HOOK_REASONS + usize::try_from(k).ok().filter(|&k| k < KERNEL_CODES).unwrap_or(KERNEL_CODES)
                 }
@@ -155,6 +158,7 @@ impl Reason {
             }
             5 => ("memory: a value the hook reads where the routine writes first", Class::Call),
             6 => ("module data a code mod may have changed, or the host cannot tell", Class::Call),
+            7 => ("patched or unknown code", Class::Call),
             c => {
                 let names = k.kernel_why();
                 (names.get(c - HOOK_REASONS).copied().unwrap_or(ffi::NO_REASON), Class::Kernel)

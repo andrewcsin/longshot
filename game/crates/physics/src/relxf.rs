@@ -8,16 +8,19 @@ use std::thread::LocalKey;
 
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
-use native_hook::Regs;
+use native_hook::{Regs, Stock};
 
 use crate::ffi::{self, RelXfCall};
-use crate::layout::{RELXF_FN, RELXF_REFERENCE_X, RELXF_RESULT_BYTES, RELXF_RESULT_X, RELXF_SUBJECT_X};
+use crate::layout::{RELXF_CODE, RELXF_FN, RELXF_REFERENCE_X, RELXF_RESULT_BYTES, RELXF_RESULT_X, RELXF_SUBJECT_X};
 use crate::stats::{Piece, Reason};
 use crate::whole::{self, Done, Region, Whole};
 
 thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
+
+/// Whether f_817036a0 is the game's own (layout.rs's `RELXF_CODE`).
+pub(crate) static STOCK: Stock = Stock::new(&RELXF_CODE);
 
 /// `f_817036a0`.
 pub(crate) struct RelXf;
@@ -30,6 +33,9 @@ impl Whole for RelXf {
     const OUTPUT: Option<(usize, u64)> = Some((RELXF_RESULT_X, RELXF_RESULT_BYTES as u64));
     fn inside() -> &'static LocalKey<Cell<bool>> {
         &INSIDE
+    }
+    fn stock() -> Option<&'static Stock> {
+        Some(&STOCK)
     }
     fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let call = RelXfCall {

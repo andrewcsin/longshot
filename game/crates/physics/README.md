@@ -133,20 +133,21 @@ lifted code gives main's result.
 
 ## Code mods (ExeFS patches)
 
-Longshot has no way for a native hook to stand aside for a code mod that changes its routine (the cloth has the same
-gap). What a patch meets, file by file, when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md
-"ExeFS patch mods"), and at run time:
+What a patch meets, file by file, when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS
+patch mods"), and at run time (native-hook's README, "Patched code runs translated"):
 
 - A patch that writes any word a `physics.*` site is found or placed by (its signature words, its guard words, the
   entry of each of the routines), or that makes a signature match a second place, is refused whole: the build
   leaves that patch file out (the Mods tab says "cannot be applied"), whatever `HOS_NATIVE_PHYSICS` is.
-- A patch that writes any other word of the routines, or of what their kernels absorb (the world box's transform
-  composition `f_8170341c`), goes in. The hooks do not see it: with `HOS_NATIVE_PHYSICS` on, the kernel answers for the
-  routine as shipped, not as patched; `HOS_NATIVE_PHYSICS=0` runs the patched code. Check mode would report its
-  differences as mismatches.
-- The unwired support callback checks its grouping policy against the build's ExeFS patch ranges
-  (`host_sys::info::exefs_overlaps`). It declines when a patch may write the policy or the host cannot tell.
-- Whether such a patch should make the hooks stand aside, and how, is a question for the maintainers.
+- A patch that writes any other byte of a wired piece's code goes in, and that piece stands aside: each wired piece
+  names its code (`layout.rs`'s `*_CODE`: the routine, and for the world box the transform composition `f_8170341c`
+  its kernel absorbs; the lengths are the lift's function table's) and asks once, on its first call, whether a patch
+  of the build may write a byte of it (native-hook's `Stock`). Patched, or a build without `exefs_ranges.txt` (the
+  host cannot tell), every call of that piece runs translated, in check mode too, counted as declined ("patched or
+  unknown code"), before the hook reads any guest memory.
+- The unwired support callback also checks its grouping policy (the module's data its kernel follows) against the
+  build's ExeFS patch ranges (`host_sys::info::exefs_overlaps`). It declines when a patch may write the policy or the
+  host cannot tell. The unwired pieces name no code: one is wired with its code named.
 
 ## Used by / uses
 
@@ -160,13 +161,13 @@ area's hooks share: the registers, checked guest memory, check mode's compares, 
 cargo test -p physics
 ```
 
-On the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back against
-its kernel on the same bytes (guest memory at 64 GB and just below 2^39), each hook's decline of an input outside the
-window with nothing written, an output in the game's image declined before any store, the float-mode gate, `HOS_AB`,
-flush to zero, the body box's QC and its frame, the frames' alignment and reach, the body box's unreadable block and
-its lookup over its writes, the support point's patched policy, the marks of exactly what was written, check mode's
-compare on every piece and the planted faults it must catch (a wrong byte, a write dropped, a lifted routine that
-differs or that finds its memory touched, a wrong x0, a missing QC), a call it could not copy left uncompared, one
-detailed line for two mismatches, a nested call's counts published with the outer one, the counts' lines, and the
-interfaces' layout against the C compiler's. Exactness against the game's own routines is held offline in an Arm
-emulator: it needs the game.
+On the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back against its
+kernel on the same bytes (guest memory at 64 GB and just below 2^39), each hook's decline of an input outside the window
+with nothing written, an output in the game's image declined before any store, the float-mode gate, `HOS_AB`, flush to
+zero, the body box's QC and its frame, the frames' alignment and reach, the body box's unreadable block and its lookup
+over its writes, each wired piece over patched or unknown code (a patch of the last byte of its code, no ranges; a patch
+just past it, none), the support point's patched policy, the marks of exactly what was written, check mode's compare on
+every piece and the planted faults it must catch (a wrong byte, a write dropped, a lifted routine that differs or that
+finds its memory touched, a wrong x0, a missing QC), a call it could not copy left uncompared, one detailed line for two
+mismatches, a nested call's counts published with the outer one, the counts' lines, and the interfaces' layout against
+the C compiler's. Exactness against the game's own routines is held offline in an Arm emulator: it needs the game.

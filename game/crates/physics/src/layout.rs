@@ -25,6 +25,20 @@ pub(crate) const RELXF_FN: u64 = 0x8170_36a0;
 /// The triangle set-up of the narrow phase: `physics.triangle`'s.
 pub(crate) const TRIANGLE_FN: u64 = 0x8017_1a90;
 
+// ---- the code each wired piece stands in for (address, bytes): its routine and every routine its kernel absorbs (none
+// of them calls back through the game). A hook answers only while no ExeFS patch of the build writes a byte of them
+// (native-hook's `Stock`). The lengths are the lift's function table's (`scripts/re.py fn`: each routine one run,
+// its instructions times 4) ----
+
+/// The vertex box: `f_81746440`, 124 instructions, a leaf.
+pub(crate) const VBOX_CODE: [(u64, u64); 1] = [(VBOX_FN, 124 * 4)];
+/// The world box: `f_81a040bc`, 128 instructions, and the transform composition `f_8170341c` it calls, 44.
+pub(crate) const WORLDBOX_CODE: [(u64, u64); 2] = [(WORLDBOX_FN, 128 * 4), (0x8170_341c, 44 * 4)];
+/// The EPA box: `f_8170a4e0`, 119 instructions, a leaf.
+pub(crate) const EPABOX_CODE: [(u64, u64); 1] = [(EPABOX_FN, 119 * 4)];
+/// The relative placement: `f_817036a0`, 111 instructions, a leaf.
+pub(crate) const RELXF_CODE: [(u64, u64); 1] = [(RELXF_FN, 111 * 4)];
+
 // ---- the module's data the kernels are given (read at each call, never pinned) ----
 
 /// The shared initial bound (four singles): the vertex box's and the EPA box's initial corners, the body box's

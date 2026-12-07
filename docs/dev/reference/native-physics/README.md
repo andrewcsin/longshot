@@ -190,8 +190,8 @@ The checks are not in this repository: they need a dump of the game.
 
 1. `cargo test -p physics`: the hooks on the stand-in host (what each stores and hands back against its kernel on the
    same bytes, the declines and their reasons, an output in the game's image, the float-mode gate, `HOS_AB`,
-   flush-to-zero, the body box's QC and its frame, the frames' alignment and reach, the support point's patched policy,
-   the marks of what each call wrote, check mode's compare on every piece and the planted faults it must catch: a wrong
+   flush-to-zero, the body box's QC and its frame, the frames' alignment and reach, each wired piece over patched or
+   unknown code, the support point's patched policy, the marks of what each call wrote, check mode's compare on every piece and the planted faults it must catch: a wrong
    byte, a dropped write, a lifted routine that differs or that finds its memory touched, a wrong x0, a missing QC; a
    call it could not copy left uncompared, one detailed line for two mismatches, a nested call's counts; another game
    build, the counts' lines, the interfaces' layout). Where a site is placed is
@@ -205,9 +205,9 @@ The checks are not in this repository: they need a dump of the game.
 
 ## Open points
 
-- A code mod that changes a wired routine away from the words the site checks can still run with the host kernel
-  enabled. See the crate's README for how the build treats ExeFS patches. The unwired support callback already
-  checks the build's patch ranges for its grouping policy.
+- Patched code runs translated: a wired piece answers only while no ExeFS patch of the build may write a byte of its
+  routine or of a routine its kernel absorbs (the crate's README, "Code mods"). The unwired pieces name no code yet:
+  each is wired with it.
 - Check mode runs each kernel on private copies of the memory it is given (`src/shadow.rs`), so the lifted routine
   always runs on memory as the call found it; a call whose regions cannot all be copied is not counted as compared.
 - A Linux build and run remain open.

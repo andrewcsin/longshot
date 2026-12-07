@@ -8,10 +8,10 @@ use std::thread::LocalKey;
 
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
-use native_hook::Regs;
+use native_hook::{Regs, Stock};
 
 use crate::ffi::{self, EpaBoxCall};
-use crate::layout::{BOX_BYTES, EPA_BOX_X, EPA_COUNT_X, EPA_POINTS_X, EPA_TRANSFORM_X, EPABOX_FN};
+use crate::layout::{BOX_BYTES, EPA_BOX_X, EPA_COUNT_X, EPA_POINTS_X, EPA_TRANSFORM_X, EPABOX_CODE, EPABOX_FN};
 use crate::stats::{Piece, Reason};
 use crate::vbox::initial_bound;
 use crate::whole::{self, Done, Region, Whole};
@@ -19,6 +19,9 @@ use crate::whole::{self, Done, Region, Whole};
 thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
+
+/// Whether f_8170a4e0 is the game's own (layout.rs's `EPABOX_CODE`).
+pub(crate) static STOCK: Stock = Stock::new(&EPABOX_CODE);
 
 /// `f_8170a4e0`.
 pub(crate) struct EpaBox;
@@ -31,6 +34,9 @@ impl Whole for EpaBox {
     const OUTPUT: Option<(usize, u64)> = Some((EPA_BOX_X, BOX_BYTES as u64));
     fn inside() -> &'static LocalKey<Cell<bool>> {
         &INSIDE
+    }
+    fn stock() -> Option<&'static Stock> {
+        Some(&STOCK)
     }
     fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let call = EpaBoxCall {

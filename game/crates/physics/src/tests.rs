@@ -14,9 +14,9 @@ use host_sys::fake;
 
 use crate::ffi::{self, BODYBOX_QC};
 use crate::layout::{
-    BODYBOX_FN, CONSTANTS_CELL, CONTACT_FN, EPABOX_FN, INITIAL_BOUND, RELXF_FN, SHAPE_TABLE_CELL, SUPPORT_FN,
-    SUPPORT_GROUPING, SUPPORT_LABELS, SUPPORT_ROUND_CELL, SUPPORT_THREE_WAY, TRIANGLE_FN, TRIANGLE_UNIT, VBOX_FN,
-    WORLDBOX_FN,
+    BODYBOX_FN, CONSTANTS_CELL, CONTACT_FN, EPABOX_CODE, EPABOX_FN, INITIAL_BOUND, RELXF_CODE, RELXF_FN,
+    SHAPE_TABLE_CELL, SUPPORT_FN, SUPPORT_GROUPING, SUPPORT_LABELS, SUPPORT_ROUND_CELL, SUPPORT_THREE_WAY, TRIANGLE_FN,
+    TRIANGLE_UNIT, VBOX_CODE, VBOX_FN, WORLDBOX_CODE, WORLDBOX_FN,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::whole::{FAULT, Fault};
@@ -977,4 +977,91 @@ fn check_mode_catches_a_wrong_result_register() {
     assert_eq!(run("physics.triangle", &mut c), 1);
     stats::commit();
     assert_eq!(stats::total(Piece::Triangle, S::Mismatch), 1, "x0 one off: not caught");
+}
+
+/// The code a wired piece stands in for (`layout.rs`): a wired piece without it fails here.
+fn code_of(site: &str) -> &'static [(u64, u64)] {
+    match site {
+        "physics.vertexBox" => &VBOX_CODE,
+        "physics.worldBox" => &WORLDBOX_CODE,
+        "physics.epaBox" => &EPABOX_CODE,
+        "physics.relXf" => &RELXF_CODE,
+        _ => panic!("{site}: wired, but its code is not named"),
+    }
+}
+
+/// The build's ExeFS patch ranges published as `writes`, and each wired piece asking again.
+fn publish(writes: Option<Vec<(u64, u64)>>) {
+    host_sys::info::set_exefs_writes(writes);
+    for s in crate::WIRED_STOCK {
+        s.forget();
+    }
+}
+
+#[test]
+fn every_wired_piece_runs_translated_over_patched_or_unknown_code() {
+    let wired: Vec<&str> = {
+        let _g = test_start(Mode::On);
+        crate::callbacks().iter().map(|(s, _)| *s).collect()
+    };
+    assert_eq!(wired.len(), crate::WIRED_STOCK.len());
+    for site in wired {
+        let (_, piece, make, _) = *CASES.iter().find(|c| c.0 == site).unwrap();
+        let (at, n) = *code_of(site).last().unwrap();
+        let end = at + n;
+        let _g = test_start(Mode::On);
+        let mut c = make();
+        let r = regions_of(site);
+        let before = snapshot(&r);
+        let given = c.clone_regs();
+        // (a patch of the last byte of its last span; no ranges at all, an older build)
+        for writes in [Some(vec![(end - 1, end)]), None] {
+            publish(writes);
+            assert_eq!(run(site, &mut c), 0, "{site}: answered over patched or unknown code");
+            assert_eq!(snapshot(&r), before, "{site}: a declined call wrote");
+            same_but_result(site, &given, &c);
+            assert_eq!((c.x[0], c.fpsr), (given.x[0], given.fpsr), "{site}");
+        }
+        // (a patch just past its code; no patch)
+        for writes in [vec![(end, end + 1)], vec![]] {
+            publish(Some(writes));
+            assert_eq!(run(site, &mut c), 1, "{site}: declined over stock code");
+            restore(&r, &before);
+        }
+        stats::commit();
+        assert_eq!(stats::total(piece, S::Lifted), 2, "{site}");
+        assert_eq!(stats::total_why(piece, Reason::Code), 2, "{site}: not the patched code's reason");
+        assert_eq!(stats::total(piece, S::Native), 2, "{site}");
+    }
+}
+
+#[test]
+fn check_mode_leaves_a_patched_pieces_call_to_the_translation_uncompared() {
+    for site in ["physics.vertexBox", "physics.worldBox", "physics.epaBox", "physics.relXf"] {
+        let (_, piece, make, _) = *CASES.iter().find(|c| c.0 == site).unwrap();
+        let (at, _) = code_of(site)[0];
+        let _g = test_start(Mode::Check);
+        let mut c = make();
+        let r = regions_of(site);
+        let before = snapshot(&r);
+        lifted(routine(site), r.clone(), r.iter().map(|&(_, n)| vec![0x11; n]).collect(), 0);
+        publish(Some(vec![(at, at + 1)]));
+        assert_eq!(run(site, &mut c), 0, "{site}: the translated routine runs on its own");
+        assert_eq!(snapshot(&r), before, "{site}");
+        stats::commit();
+        assert_eq!((stats::total(piece, S::Checked), stats::total(piece, S::Native)), (0, 0), "{site}");
+        assert_eq!(stats::total_why(piece, Reason::Code), 1, "{site}");
+    }
+}
+
+#[test]
+fn the_world_boxs_code_takes_in_the_composition_it_absorbs() {
+    let _g = test_start(Mode::On);
+    let mut c = worldbox_call();
+    let r = regions_of("physics.worldBox");
+    let before = snapshot(&r);
+    let (at, n) = WORLDBOX_CODE[1];
+    publish(Some(vec![(at, at + n)]));
+    assert_eq!(run("physics.worldBox", &mut c), 0, "answered over a patched composition");
+    assert_eq!(snapshot(&r), before);
 }

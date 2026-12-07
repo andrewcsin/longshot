@@ -12,16 +12,21 @@ use std::thread::LocalKey;
 
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
-use native_hook::Regs;
+use native_hook::{Regs, Stock};
 
 use crate::ffi::{self, WorldBoxCall};
-use crate::layout::{BOX_BYTES, CONSTANTS_CELL, WORLDBOX_BOX_X, WORLDBOX_FN, WORLDBOX_SHAPE_X, WORLDBOX_TRANSFORM_X};
+use crate::layout::{
+    BOX_BYTES, CONSTANTS_CELL, WORLDBOX_BOX_X, WORLDBOX_CODE, WORLDBOX_FN, WORLDBOX_SHAPE_X, WORLDBOX_TRANSFORM_X,
+};
 use crate::stats::{Piece, Reason};
 use crate::whole::{self, Done, Region, Whole};
 
 thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
+
+/// Whether f_81a040bc and f_8170341c are the game's own (layout.rs's `WORLDBOX_CODE`).
+pub(crate) static STOCK: Stock = Stock::new(&WORLDBOX_CODE);
 
 /// `f_81a040bc`.
 pub(crate) struct WorldBox;
@@ -35,6 +40,9 @@ impl Whole for WorldBox {
     const STACK: u64 = 112;
     fn inside() -> &'static LocalKey<Cell<bool>> {
         &INSIDE
+    }
+    fn stock() -> Option<&'static Stock> {
+        Some(&STOCK)
     }
     fn answer<const CHECK: bool>(c: &Ctx) -> Result<Done, Reason> {
         let call = WorldBoxCall {

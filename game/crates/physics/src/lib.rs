@@ -3,7 +3,10 @@
 //! [`UNWIRED`] lists the other kernels, whose routines run lifted in every mode.
 //!
 //! Each kernel (`kernels/physics_*.c`) was written from a behavioural spec in docs/dev/reference/native-physics/.
-//! An installed piece hooks a whole function at its entry and can return from it.
+//! An installed piece hooks a whole function at its entry and can return from it, and answers only while its code is
+//! the game's own: where an ExeFS patch of the build may write a byte of the routine or of a routine its kernel absorbs
+//! (`layout.rs`'s `*_CODE`), or the host cannot tell, the call runs translated (native-hook's README, "Patched code runs
+//! translated").
 //!
 //! | piece | routine | what | module |
 //! |---|---|---|---|
@@ -147,7 +150,8 @@ const ENGINE: &[(&str, SiteFn)] = &[
     ("physics.relXf", relxf::on_relxf),
 ];
 
-/// The pieces whose hooks are kept for tests. Their site rows are absent so the lift adds no flag check.
+/// The pieces whose hooks are kept for tests. Their site rows are absent so the lift adds no flag check. A piece moved
+/// to [`ENGINE`] names its code first (its `Whole::stock`).
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[
     ("physics.bodyBox", bodybox::on_bodybox, "off: timed with faulting stream reads, its non-faulting probes untimed"),
@@ -323,6 +327,11 @@ pub(crate) fn probe32<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u
     probe::<CHECK, FRAMED, 4>(a).map(u32::from_le_bytes)
 }
 
+/// The wired pieces' code, for the tests (`forget` between cases).
+#[cfg(test)]
+pub(crate) static WIRED_STOCK: [&native_hook::Stock; 4] =
+    [&vbox::STOCK, &worldbox::STOCK, &epabox::STOCK, &relxf::STOCK];
+
 /// Serialises the tests that use the crate's shared state (the mode, the totals).
 #[cfg(test)]
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -335,6 +344,11 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     host_sys::fake::reset();
     host_sys::fake::set_build("test", layout::BUILD);
     MODE.store(m as u8, Relaxed);
+    // (a build whose patches write none of the pieces' code, each piece asking again)
+    host_sys::info::set_exefs_writes(Some(Vec::new()));
+    for s in WIRED_STOCK {
+        s.forget();
+    }
     stats::reset();
     whole::FAULT.set(None);
     shadow::reset();

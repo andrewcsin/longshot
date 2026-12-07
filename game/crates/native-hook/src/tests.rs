@@ -430,3 +430,20 @@ fn a_piece_is_stock_only_where_the_build_says_no_patch_writes_its_code() {
     assert!(!piece.is_stock(), "the first answer is kept");
     assert_eq!(piece.spans(), &CODE);
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_kernel_runs_at_the_default_float_control_and_the_callers_comes_back() {
+    use crate::fp::{DEFAULT, at_default, mxcsr, set_mxcsr};
+    let before = mxcsr();
+    // a game thread under FZ (FTZ and DAZ, #2235) with two flags raised; round toward zero; an exception unmasked
+    for caller in [0x9FC0 | 0x21, 0x7F80, 0x1F00, DEFAULT | 0x01] {
+        // SAFETY: valid words; this thread's own word is put back at the end.
+        unsafe { set_mxcsr(caller) };
+        let inside = at_default(mxcsr);
+        assert_eq!(inside, DEFAULT | (caller & 0x3F), "{caller:#x}: entered at the default, the caller's flags kept");
+        assert_eq!(mxcsr(), caller, "{caller:#x}: the caller's word back");
+    }
+    // SAFETY: the word the test thread started with.
+    unsafe { set_mxcsr(before) };
+}

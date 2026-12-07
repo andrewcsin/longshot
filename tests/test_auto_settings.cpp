@@ -156,11 +156,15 @@ int main() {
         expect(windows(t, 8.0f, 900, 54, 165, (50.0f / 75) * (50.0f / 75)) == LOAD_CPU, "54 fps of 165, the GPU at 8 ms: not over");
         // (... and where it would: 60 capped, 52 fps with the GPU at 17.5 ms: 1.7 + 7.9 ms)
         expect(windows(t, 17.5f, 900, 52) == LOAD_OVER, "the GPU the limit at 60: over");
-        // (at the smallest step already (share 1): no step reaches the cap)
-        expect(windows(t, 17.5f, 900, 52, 60, 1.0f) == LOAD_CPU, "the smallest picture already: not over");
+        // (at the smallest step already (share 1): no step reaches the cap. The GPU is the limit all the same (17.5 ms of a
+        // 19.2 ms frame): held, not the CPU (the review of #3370: the game's log said "the CPU holds the frame rate")
+        expect(windows(t, 17.5f, 900, 52, 60, 1.0f) == LOAD_HELD, "the smallest picture already: not over, and not the CPU");
         // (the cap reached only at two steps down, not one: still over, the tuning makes both)
-        expect(windows(t, 32.0f, 900, 30, 60, 0.75f * 0.75f) == LOAD_CPU && windows(t, 32.0f, 900, 30, 60, kTwoDown) == LOAD_OVER,
+        expect(windows(t, 32.0f, 900, 30, 60, 0.75f * 0.75f) == LOAD_HELD && windows(t, 32.0f, 900, 30, 60, kTwoDown) == LOAD_OVER,
                "a cap two steps away is over; 30 fps with the GPU at 32 ms: 1.3 + 18.0 ms at 75% of the side, 1.3 + 14.4 at 67%");
+        // (144 Hz uncapped, 50 fps with the GPU at 19.5 ms of a 20 ms frame: 0.5 + 8.7 ms is over 7.3, so no step reaches 144;
+        // the GPU is busy for the whole frame: held, never the CPU)
+        expect(windows(t, 19.5f, 900, 50, 144, kTwoDown) == LOAD_HELD, "the GPU the limit, no step reaching the cap: the CPU");
     }
     {
         Tuning t;

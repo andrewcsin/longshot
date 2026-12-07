@@ -640,8 +640,8 @@ mod tests {
     /// The equipment states as the game's schedules name them (mmh3 of "Hold"; of another state, a stand-in).
     const HOLD: u32 = 1_627_154_745;
     const PUT_AWAY: u32 = 7;
-    /// A talk turn type, a sleeping posture: stand-ins of the game's U32 hashes.
-    const TURN: u32 = 1_419_739_951;
+    /// A talk turn type, a sleeping posture: stand-ins for the game's U32 hashes, not its values.
+    const TURN: u32 = 3_000_000_011;
     const ASLEEP: u32 = 9;
 
     fn dict(fields: Vec<(&str, Node)>) -> Node {
@@ -686,9 +686,11 @@ mod tests {
                 ("EquipmentStateWhenWait", Node::UInt(HOLD)),
                 ("EquipmentStateWhenWalk", Node::UInt(HOLD)),
                 ("EventTurnTypeWhenWait", Node::UInt(TURN)),
+                ("IsTurnToTargetFromVeryClose", Node::Bool(true)),
                 ("IsTurnToTerror", Node::Bool(false)),
                 ("MovingAS", Node::string("Run")),
                 ("WaitBehaviorPostTalkTime", Node::Int(2)),
+                ("WaitMovePostTalkTime", Node::Int(3)),
             ],
         );
         let seat = action(
@@ -813,6 +815,9 @@ mod tests {
         assert_eq!(walk.get("EventTurnTypeWhenWait"), Some(&Node::UInt(TURN)));
         assert_eq!(walk.get("WaitBehaviorPostTalkTime"), Some(&Node::Int(2)));
         assert_eq!(walk.get("IsTurnToTerror"), Some(&Node::Bool(false)));
+        // (the walk's defaults yield to the game's own values where it has them)
+        assert_eq!(walk.get("IsTurnToTargetFromVeryClose"), Some(&Node::Bool(true)));
+        assert_eq!(walk.get("WaitMovePostTalkTime"), Some(&Node::Int(3)));
         // (from the game's walk, not the day's first action, his sleep: nothing of a bed, and not put away)
         for key in ["CanAwake", "IsSleepInBed", "PostureTypeWhenWait"] {
             assert_eq!(walk.get(key), None, "{key} is the game's sleep's: {:?}", shown(&walk));
@@ -828,6 +833,9 @@ mod tests {
         for key in ["CanAwake", "IsSleepInBed", "PostureTypeWhenWait"] {
             assert_eq!(night.get(key), None, "{key} is the game's sleep's: {:?}", shown(&night));
         }
+        // (and where the game's has none, the walk's own)
+        assert_eq!(night.get("IsTurnToTargetFromVeryClose"), Some(&Node::Bool(false)));
+        assert_eq!(night.get("WaitMovePostTalkTime"), Some(&Node::Int(0)));
     }
 
     #[test]

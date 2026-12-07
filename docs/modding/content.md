@@ -474,9 +474,10 @@ It returns the placement's id. What it makes:
   for each state of the story the character has something to say in, and the walk goes into every one of them, so
   the character walks your path whatever the player has done, and keeps what the story has it say in each.
 - **The character keeps its own settings.** Each new action starts from the settings of the game's own walk in that
-  schedule (or of a place gone to, for a schedule's `go`): a soldier keeps his spear in hand, a character how it turns
-  to Link, its emotion and balloons. Only how the game's action moves (its run), its place and its sleep are left out:
-  the gait and the places are yours.
+  schedule (or of a place gone to, for a schedule's `go`), or of the schedule's first action when it has none of that
+  kind: a soldier keeps his spear in hand, a character how it turns to Link, its emotion and balloons. What belongs to
+  the game's action is left out: how it moves (its run), its arrival at its place, its sleep, chase, flight, gathering
+  and rain settings, and a posture taken from an action of another kind. The gait and the places are yours.
 
 **The schedule is the actor's, not the placement's.** Every placement of that actor follows it. The game itself names
 an actor for each place it schedules differently, so most characters are placed once; one placed in several maps

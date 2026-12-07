@@ -138,9 +138,10 @@ impl GameAction {
             .get("Setting")
             .and_then(Node::as_dict)
             .map(|d| {
+                // (a key that is not UTF-8 cannot be a patch's path: it stays out, never rewritten as another)
                 d.iter()
                     .filter(|(_, v)| !v.is_container())
-                    .map(|(k, v)| (String::from_utf8_lossy(k).into_owned(), v.clone()))
+                    .filter_map(|(k, v)| Some((std::str::from_utf8(k).ok()?.to_owned(), v.clone())))
                     .collect()
             })
             .unwrap_or_default();
@@ -783,7 +784,22 @@ impl Content {
                 )));
             }
             if !out.iter().any(|(k, _)| routines[*k].actor == r.actor) {
-                out.push((i, files.schedule_of(game_actor).map_err(fail)?));
+                let schedule = files.schedule_of(game_actor).map_err(fail)?;
+                // (the patch the schedule's ops make must be one the patch reader takes: its ops and its bytes, with
+                // room for the file's own lines; a schedule of many states and settings can pass either)
+                let ops = Self::schedule_ops(r, &schedule);
+                let bytes = ops.iter().map(|o| o.len() + 4).sum::<usize>() + 4096;
+                if ops.len() > crate::patch::OPS || bytes >= crate::patch::MAX {
+                    return Err(fail(format!(
+                        "the schedule of {game_actor} has too many states and settings for one patch ({} ops, about \
+                         {} KiB; a patch holds {} ops under {} KiB): fewer actions",
+                        ops.len(),
+                        bytes >> 10,
+                        crate::patch::OPS,
+                        crate::patch::MAX >> 10
+                    )));
+                }
+                out.push((i, schedule));
             }
         }
         Ok(out)
@@ -1562,9 +1578,13 @@ fn game_setting(actions: &[GameAction], walk: bool) -> Vec<(String, String, &'st
                 Node::UInt(n) => (n.to_string(), "uint"),
                 Node::Int64(n) => (n.to_string(), "int64"),
                 Node::UInt64(n) => (n.to_string(), "uint64"),
-                Node::Float(x) if x.is_finite() => (fmt_g9(f64::from(*x)), "float"),
+                // (a float's exact value as a double, which reads back to the same float: 9 digits can round
+                // f32::MAX past a float's range)
+                Node::Float(x) if x.is_finite() => (format!("{:?}", f64::from(*x)), "float"),
                 Node::Double(x) if x.is_finite() => (format!("{x:?}"), "double"),
-                Node::String(t) => (json_str(t), "string"),
+                // (a string that is not UTF-8 cannot be a patch's: it stays out, never rewritten)
+                Node::String(t) => (json_str(std::str::from_utf8(t).ok()?.as_bytes()), "string"),
+                Node::Null => ("null".to_owned(), "null"),
                 _ => return None,
             };
             Some((k.clone(), json, ty))
@@ -2213,15 +2233,23 @@ mod tests {
                 ("WaitArrivalAS", Node::string("Sit_Wait")),
             ],
         );
-        let run = action(
+        let mut run = action(
             "Wander1",
             vec![
                 ("Emotion", Node::UInt(5)),
+                ("FloatMax", Node::Float(f32::MAX)),
+                ("FloatMin", Node::Float(f32::MIN)),
                 ("IntervalNearBalloonRegularly", Node::Float(2.5)),
                 ("MovingAS", Node::string("Run")),
                 ("Nested", dict(vec![])),
+                ("Nothing", Node::Null),
+                ("NotText", Node::String(vec![b'A', 0xFF])),
             ],
         );
+        // (a key that is not UTF-8: no patch can name it)
+        if let Some(Node::Dict(s)) = run.as_dict_mut().and_then(|d| d.get_mut("Setting")) {
+            s.insert(vec![b'K', 0xFE], Node::Bool(true));
+        }
         let file = byml(dict(vec![
             ("ConditionalSchedule", Node::Array(vec![dict(vec![("ConditionFlag", Node::string("Story_IsAfter"))])])),
             ("DefaultSchedule", dict(vec![("ActionSchedule", Node::Array(vec![seat, run]))])),
@@ -2242,6 +2270,12 @@ mod tests {
         assert_eq!(walk.get("IntervalNearBalloonRegularly"), Some(&Node::Float(2.5)));
         assert_eq!(walk.get("MovingAS"), None);
         assert_eq!(walk.get("Nested"), None, "only values, no containers");
+        // (the float's ends read back as the same floats; a null kept a null; what is not UTF-8 left out)
+        assert_eq!(walk.get("FloatMax"), Some(&Node::Float(f32::MAX)));
+        assert_eq!(walk.get("FloatMin"), Some(&Node::Float(f32::MIN)));
+        assert_eq!(walk.get("Nothing"), Some(&Node::Null));
+        assert_eq!(walk.get("NotText"), None);
+        assert_eq!(walk.get([b'K', 0xFE]), None);
         assert_eq!(walk.get("WaitMovePostTalkTime"), Some(&Node::Int(0)), "the walk's own when the game's has none");
         // (the places: from the game's place, its arrival, gathering and rain left out, the schedule's own over it)
         let there = setting(1);
@@ -2279,6 +2313,33 @@ mod tests {
         assert_eq!(walk.get("Emotion"), Some(&Node::UInt(7)));
         assert_eq!(walk.get("PostureTypeWhenWait"), None, "a seat's posture is not a walk's");
         assert_eq!(walk.get("ArrivalAS"), None);
+    }
+
+    #[test]
+    fn a_schedule_too_big_for_one_patch_is_refused() {
+        // (30 schedules, each walk with 400 settings of its own: more ops than a patch holds)
+        let setting: Vec<(String, Node)> = (0..400).map(|n| (format!("Key{n}"), Node::UInt(n))).collect();
+        let walk = GameAction { kind: crate::patch::flag_hash(SCHEDULE_WANDER.as_bytes()), setting };
+        let mut game = village();
+        game.schedule = GameSchedule {
+            conditional: vec![true; 29],
+            game_actions: vec![vec![walk]; 30],
+            ..GameSchedule::named("Npc_Villager")
+        };
+        let e = patrol_content("Npc_Villager", "00a1b2c3d4e5f607", "")
+            .outputs(&Game { files: Some(&game), ..Game::default() })
+            .unwrap_err();
+        assert_eq!(e.code(), "plan.patrol");
+        assert!(e.to_string().contains("too many states and settings for one patch"), "{e}");
+        // (the same with 300 settings a walk fits: 30 x 304 ops)
+        for list in &mut game.schedule.game_actions {
+            list[0].setting.truncate(300);
+        }
+        assert!(
+            patrol_content("Npc_Villager", "00a1b2c3d4e5f607", "")
+                .outputs(&Game { files: Some(&game), ..Game::default() })
+                .is_ok()
+        );
     }
 
     #[test]

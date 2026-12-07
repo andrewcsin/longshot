@@ -21,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from menu_model_fixture import renderer_text   # noqa: E402
-from srccut import block   # noqa: E402
+from srccut import between, block   # noqa: E402
 from vk_host_members import api_version, host_members, host_sets, host_table, in_order  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
@@ -259,9 +259,10 @@ def check_popout_on_top(c, sdl, win, cxx, tmp):
            "offsetof(MkwUiPopoutAsk, flags) == 44" in header
            and "assert_eq!(std::mem::offset_of!(crate::input::PopoutAskC, flags), 44);" in draw)
     asks = block(win, "int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max) {")
-    c.true("host/display.c: the ask's MKW_UI_POPOUT_ON_TOP read, a change syncing the windows with its tries anew",
+    c.true("host/display.c: the ask's MKW_UI_POPOUT_ON_TOP read, a change a new ask (top_gen) syncing the windows with "
+           "tries of its own",
            "const int top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;" in asks
-           and "if (p->on_top != top) p->on_top = top, p->top_tries = 0, sync = 1;" in asks)
+           and "if (p->on_top != top) p->on_top = top, p->top_tries = 0, p->top_gen++, sync = 1;" in asks)
     c.true("host/display.c: a sync stays asked until its message is in the queue, one message at a time (a failed post: "
            "posted again on the next present)",
            "if (sync) pop_sync_asked = 1;" in asks and "const int post = pop_sync_asked && !pop_sync_queued && hwnd;" in asks
@@ -269,14 +270,16 @@ def check_popout_on_top(c, sdl, win, cxx, tmp):
     sync = block(win, "static void popouts_sync(void) {")
     ok = sync.find("if (ok) p->topped = top;")
     c.true("host/display.c: made topmost when asked; the one open set topmost or not when it changes, never activated; "
-           "what SetWindowPos took recorded even when the mod asked otherwise meanwhile, a refusal of the current ask "
-           "logged and counted, and asked again while the window is not as last asked, up to POP_TOP_TRIES",
+           "what SetWindowPos took recorded even when the mod asked otherwise meanwhile, a refusal logged and counted only "
+           "for its ask while that is still the current one (top_gen), and asked again while the window is not as last "
+           "asked, up to POP_TOP_TRIES",
            0 <= sync.find("pop_sync_asked = pop_sync_queued = 0;") < sync.find("for (int i = 0; i < POP_MAX; i++) {")
            and "(top ? WS_EX_TOPMOST : 0)" in sync
            and "retop = p->topped != top && p->top_tries < POP_TOP_TRIES;" in sync
            and 0 <= sync.find("SetWindowPos(made, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);") < ok
            and "if (p->w == made) {" in sync[max(ok - 200, 0):ok] and "if (p->w == made && p->on_top == top)" not in sync
-           and "else tries = ++p->top_tries;" in sync
+           and "const uint32_t top_gen = p->top_gen;" in sync and "if (p->top_gen == top_gen) {" in sync
+           and "if (p->on_top == top) {" not in sync and "else tries = ++p->top_tries;" in sync
            and "if (p->topped != p->on_top && p->top_tries < POP_TOP_TRIES) pop_sync_asked = 1;" in sync
            and "GetLastError()" in sync[max(ok - 400, 0):ok]
            and "p->w = nw, p->topped = top;" in sync, sync[:400])
@@ -284,21 +287,22 @@ def check_popout_on_top(c, sdl, win, cxx, tmp):
     turn = block(sdl, "static void popouts_turn(void) {")
     on, show = turn.find("const int got = hos_sdl_window_on_top(w, top);"), turn.find("if (first) hos_sdl_show_window(w);")
     c.true("host/posix/display_sdl.c: the ask's MKW_UI_POPOUT_ON_TOP set on its window when it changes, before it is first "
-           "shown; no such ask said once, without SDL's error; a refusal said with it and asked again, up to POP_TOP_TRIES",
-           "const int top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;" in sasks
-           and "if (p->on_top != top) p->on_top = top, p->top_tries = 0;" in sasks
-           and "if (p->topped != p->on_top && p->top_tries < POP_TOP_TRIES) top = p->topped = p->on_top, retop = 1;" in turn
-           and "if (p->w == w && p->topped == top) p->topped = !top, tries = ++p->top_tries;" in turn and 0 <= on < show
+           "shown; no such ask said once, without SDL's error; a refusal said with it and asked again, up to POP_TOP_TRIES "
+           "for its ask (pop_top_*, run below)",
+           "const int top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;" in sasks and "pop_top_ask(&p->top, top);" in sasks
+           and "retop = pop_top_take(&p->top, &top, &top_gen, &top_was);" in turn
+           and "if (p->w == w) tries = pop_top_refused(&p->top, top_gen, top_was);" in turn and 0 <= on < show
            and "if (got < 0 && top && !unasked_said)" in turn and "else if (!got)" in turn
            and "hos_sdl_error()" not in turn[on:turn.find("else if (!got)")])
     sdlc = (ROOT / "host/hos_sdl.c").read_text(encoding="utf-8")
     c.true("host/hos_sdl.c: SDL_SetWindowAlwaysOnTop optional",
            '*(FARPROC *)&f.SetWindowAlwaysOnTop = GetProcAddress(m, "SDL_SetWindowAlwaysOnTop");' in sdlc)
-    check_sdl_on_top_runs(c, sdlc, cxx, tmp)
+    check_sdl_on_top_runs(c, sdlc, sdl, cxx, tmp)
 
 
 # (the adapter run on SDL2 and SDL3 stand-ins: f, version and CALL as hos_sdl.c has them)
 ON_TOP_FIXTURE = r"""
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 static int version;
@@ -311,6 +315,7 @@ static int got_on, calls, sdl3_says = 1;
 static _Bool sdl3_set(void *w, _Bool on) { got_window = w, got_on = on, calls++; return sdl3_says; }   /* (SDL3: bool back) */
 static void sdl2_set(void *w, int on) { got_window = w, got_on = on, calls++; }                     /* (SDL2: nothing back) */
 @@CUT@@
+@@TOP@@
 static int bad;
 static void check(const char *what, int ok) { if (!ok) printf("FAIL: SDL%d: %s\n", version, what), bad = 1; }
 static void reset(void) { got_window = NULL, got_on = -1, calls = 0; }
@@ -335,22 +340,64 @@ int main(void) {
     }
     version = 3, f.SetWindowAlwaysOnTop = (void *)sdl3_set, sdl3_says = 0, reset();
     check("refused: 0, SDL's answer passed on", hos_sdl_window_on_top(&window, 1) == 0 && calls == 1);
+
+    /* (display_sdl.c's ask, as popouts_turn uses it: take, ask SDL without the lock, a refusal handed back) */
+    int on, was, r;
+    uint32_t gen;
+    PopTop a = {0};
+    pop_top_ask(&a, 1);
+    for (int i = 1; i <= POP_TOP_TRIES; i++) {   /* (SDL3 refuses every time) */
+        check("an ask: taken while it has tries", pop_top_take(&a, &on, &gen, &was) == 1 && on == 1 && was == 0);
+        r = hos_sdl_window_on_top(&window, on);
+        check("refused: its try counted, the window as it was", r == 0 && pop_top_refused(&a, gen, was) == i && a.set == 0);
+    }
+    check("POP_TOP_TRIES refusals: that ask asked no more", pop_top_take(&a, &on, &gen, &was) == 0);
+    pop_top_ask(&a, 0), pop_top_ask(&a, 1);
+    check("a new ask of the same value: tries of its own", a.tries == 0 && pop_top_take(&a, &on, &gen, &was) == 1);
+
+    PopTop b = {0};   /* (BeanBot's L13: an ON ask in flight, the mod turns it off and on again meanwhile) */
+    pop_top_ask(&b, 1);
+    check("the ON ask taken", pop_top_take(&b, &on, &gen, &was) == 1 && on == 1 && b.set == 1);
+    pop_top_ask(&b, 0), pop_top_ask(&b, 1);   /* (two presents while SDL is asked) */
+    r = hos_sdl_window_on_top(&window, on);
+    check("its refusal counts no try of the newer ask, the window as it was", r == 0 && pop_top_refused(&b, gen, was) == 0
+          && b.tries == 0 && b.set == 0);
+    for (int i = 1; i <= POP_TOP_TRIES; i++) {
+        check("the newer ask: asked again", pop_top_take(&b, &on, &gen, &was) == 1 && on == 1);
+        check("the newer ask: POP_TOP_TRIES tries of its own", pop_top_refused(&b, gen, was) == i);
+    }
+    check("the newer ask: asked no more after its own tries", pop_top_take(&b, &on, &gen, &was) == 0);
+
+    sdl3_says = 1;
+    PopTop c = {0};
+    pop_top_ask(&c, 1);
+    check("taken by SDL: asked once", pop_top_take(&c, &on, &gen, &was) == 1 && hos_sdl_window_on_top(&window, on) == 1
+          && pop_top_take(&c, &on, &gen, &was) == 0);
+    pop_top_ask(&c, 0);
+    check("turned off: asked off", pop_top_take(&c, &on, &gen, &was) == 1 && on == 0 && was == 1);
     return bad;
 }
 """
 
 
-def check_sdl_on_top_runs(c, sdlc, cxx, tmp):
+def check_sdl_on_top_runs(c, sdlc, sdl, cxx, tmp):
     cut = "\n".join((block(sdlc, "const char *hos_sdl_video_driver(void) {"), block(sdlc, "int hos_sdl_window_on_top(void *window, int on) {")))
+    enum = next(line for line in sdl.splitlines() if line.startswith("enum { POP_MAX = "))
+    top = "\n".join((enum, between(sdl, "typedef struct PopTop {", "/* (pop_lock) its mod's ask this present"),
+                     block(sdl, "static void pop_top_ask(PopTop *t, int on) {"),
+                     block(sdl, "static int pop_top_take(PopTop *t, int *on, uint32_t *gen, int *was) {"),
+                     block(sdl, "static int pop_top_refused(PopTop *t, uint32_t gen, int was) {")))
     src, exe = tmp / "sdl_on_top.c", tmp / ("sdl_on_top" + (".exe" if os.name == "nt" else ""))
-    src.write_text(ON_TOP_FIXTURE.replace("@@CUT@@", cut), encoding="utf-8")
+    src.write_text(ON_TOP_FIXTURE.replace("@@CUT@@", cut).replace("@@TOP@@", top), encoding="utf-8")
     r = subprocess.run([cxx, "-x", "c", "-std=gnu11", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)],
                        capture_output=True, text=True, timeout=120)
     c.true("host/hos_sdl.c: hos_sdl_window_on_top compiles with its SDL stand-ins", r.returncode == 0, r.stdout + r.stderr)
     if r.returncode == 0:
         r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
         c.true("host/hos_sdl.c: hos_sdl_window_on_top on SDL2 and SDL3 stand-ins: the open window given each value, SDL3's "
-               "refusal passed on, no such ask (old SDL, native Wayland) -1 with nothing asked", r.returncode == 0, r.stdout + r.stderr)
+               "refusal passed on, no such ask (old SDL, native Wayland) -1 with nothing asked; host/posix/display_sdl.c's "
+               "pop_top_*: an ask's refusals counted up to POP_TOP_TRIES, a refusal of an older ask none of a newer one's "
+               "(OFF to ON while SDL3 was asked), an ask SDL took asked once", r.returncode == 0, r.stdout + r.stderr)
 
 
 def main():

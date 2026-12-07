@@ -668,6 +668,29 @@ void hos_display_wait_windowless(HANDLE game) {
    title bar UI says (SDL_SetWindowHitTest); their place kept for the run, by key (Wayland: the compositor places them).
    None under gamescope (Steam Deck's Game Mode, a nested gamescope): one window is all it shows ---- */
 enum { POP_MAX = 8, POP_PLACES = 16, POP_TOP_TRIES = 3 };
+/* (pop_lock) a pop-out's popOutOnTop: what its mod asks (on; each change a new ask, gen), what was last asked of SDL for
+   its window (set), and how many times SDL refused the current ask (tries) */
+typedef struct PopTop {
+    int on, set, tries;
+    uint32_t gen;
+} PopTop;
+/* (pop_lock) its mod's ask this present: a change is a new ask, with tries of its own */
+static void pop_top_ask(PopTop *t, int on) {
+    if (t->on != on) t->on = on, t->tries = 0, t->gen++;
+}
+/* (pop_lock) what this turn asks of SDL, while the window is not as last asked and that ask has tries left: 1, the value
+   (*on), its ask (*gen) and what was asked before (*was); the window is taken as asked meanwhile */
+static int pop_top_take(PopTop *t, int *on, uint32_t *gen, int *was) {
+    if (t->set == t->on || t->tries >= POP_TOP_TRIES) return 0;
+    *on = t->on, *gen = t->gen, *was = t->set, t->set = t->on;
+    return 1;
+}
+/* (pop_lock) SDL refused the value asked for gen: the window as it was before, so a later turn asks again; a try is
+   counted only for that ask while it is still the current one (a newer ask keeps its own tries). Its tries (0: none) */
+static int pop_top_refused(PopTop *t, uint32_t gen, int was) {
+    t->set = was;
+    return t->gen == gen ? ++t->tries : 0;
+}
 typedef struct Pop {
     uint64_t key;
     void *w;
@@ -676,8 +699,7 @@ typedef struct Pop {
     float size[2], drag[4];
     char title[128];
     int titled, units_w, units_h;
-    int on_top, topped;   /* (MKW_UI_POPOUT_ON_TOP asked; set on the window: always on top) */
-    int top_tries;        /* (SDL refused on_top this many times: asked again up to POP_TOP_TRIES) */
+    PopTop top;   /* (MKW_UI_POPOUT_ON_TOP: asked by its mod, asked of SDL) */
     float scale, density;   /* (this thread's reading, for the renderer's thread) */
     int focused, pointer_in;
     float x, y;
@@ -743,7 +765,7 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         t[nt] = 0;
         if (strcmp(t, p->title)) strcpy(p->title, t), p->titled = 0, sync = 1;
         const int top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;   /* (this thread's next turn sets it on the window) */
-        if (p->on_top != top) p->on_top = top, p->top_tries = 0;
+        pop_top_ask(&p->top, top);
     }
     for (int i = 0; i < POP_MAX; i++) {
         Pop *p = &pops[i];
@@ -952,14 +974,15 @@ static void popouts_turn(void) {
         const float scale = hos_sdl_window_scale(w), density = hos_sdl_window_density(w);
         uint8_t *pix = NULL;
         uint32_t pw = 0, ph = 0;
-        int resize = 0, retitle = 0, first = 0, uw = 0, uh = 0, retop = 0, top = 0;
+        int resize = 0, retitle = 0, first = 0, uw = 0, uh = 0, retop = 0, top = 0, top_was = 0;
+        uint32_t top_gen = 0;
         AcquireSRWLockExclusive(&pop_lock);
         p->scale = scale, p->density = density;
         const float k = scale / density;
         uw = (int)(p->size[0] * k + 0.5f), uh = (int)(p->size[1] * k + 0.5f);
         if (uw > 0 && uh > 0 && (uw != p->units_w || uh != p->units_h)) p->units_w = uw, p->units_h = uh, resize = 1;
         if (!p->titled) strcpy(title, p->title), p->titled = 1, retitle = 1;
-        if (p->topped != p->on_top && p->top_tries < POP_TOP_TRIES) top = p->topped = p->on_top, retop = 1;
+        retop = pop_top_take(&p->top, &top, &top_gen, &top_was);
         if (p->fresh && p->pix) {   /* (copied out: the blit runs without the lock; no copy: still fresh, tried next turn) */
             pix = (uint8_t *)malloc((size_t)p->pw * p->ph * 4);
             if (pix) {
@@ -982,10 +1005,12 @@ static void popouts_turn(void) {
             else if (!got) {   /* (refused: the window as it was, asked again on the next turns, POP_TOP_TRIES times for an ask) */
                 int tries = 0;
                 AcquireSRWLockExclusive(&pop_lock);
-                if (p->w == w && p->topped == top) p->topped = !top, tries = ++p->top_tries;
+                if (p->w == w) tries = pop_top_refused(&p->top, top_gen, top_was);
                 ReleaseSRWLockExclusive(&pop_lock);
-                hos_log("display: a pop-out window's stay-on-top (%s) was refused (try %d of %d): %s", top ? "on" : "off", tries,
-                        (int)POP_TOP_TRIES, hos_sdl_error());
+                if (tries) hos_log("display: a pop-out window's stay-on-top (%s) was refused (try %d of %d): %s", top ? "on" : "off",
+                                   tries, (int)POP_TOP_TRIES, hos_sdl_error());
+                else hos_log("display: a pop-out window's stay-on-top (%s) was refused, for an ask since changed: %s", top ? "on" : "off",
+                             hos_sdl_error());
             }
         }
         if (pix) {

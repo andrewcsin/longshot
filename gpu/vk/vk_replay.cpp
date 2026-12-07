@@ -7215,14 +7215,15 @@ static bool acquire_fence_ready() {
     return true;
 }
 
-// VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT (an acquire's or a present's): Windows took exclusive full screen back
-// (Alt+Tab, a window kept above the game). Its own log line and count first (the 1st to 8th, then each power of two),
-// then out of date as before: the swapchain made again.
+// VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT (an acquire's, the acquire ahead's or a present's): Windows took exclusive
+// full screen back (Alt+Tab, a window kept above the game). Where it showed and the run's count in a log line of its own
+// (the 1st to 8th, then each power of two), then out of date as before: what the caller does with that is its own (the
+// swapchain made again says so itself: its surface caps, exclusive fullscreen taken).
 static VkResult exclusive_lost_as_out_of_date(VkResult res, const char* where) {
     if (res != VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) return res;
     static std::atomic<uint32_t> lost{0};
     const uint32_t n = lost.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (n <= 8 || (n & (n - 1)) == 0) logf("vk: exclusive fullscreen lost at the %s (%u in the run): the swapchain made again", where, n);
+    if (n <= 8 || (n & (n - 1)) == 0) logf("vk: exclusive fullscreen lost at the %s (%u in the run)", where, n);
     return VK_ERROR_OUT_OF_DATE_KHR;
 }
 

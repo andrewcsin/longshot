@@ -1134,6 +1134,7 @@ typedef struct Pop {
     int titled;   /* (the title set on the window is this one) */
     int on_top, topped;   /* (MKW_UI_POPOUT_ON_TOP asked; set on the window: topmost, once SetWindowPos took it) */
     int top_tries;        /* (SetWindowPos refused on_top this many times: tried again up to POP_TOP_TRIES) */
+    uint32_t top_gen;     /* (each change of on_top a new ask, with tries of its own) */
     /* what it did since the last hos_display_popouts */
     int focused, pointer_in;
     float x, y;
@@ -1196,7 +1197,7 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         t[units > 0 ? units : 0] = 0;
         if (wcscmp(t, p->title)) wcscpy(p->title, t), p->titled = 0, sync = 1;
         const int top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;
-        if (p->on_top != top) p->on_top = top, p->top_tries = 0, sync = 1;
+        if (p->on_top != top) p->on_top = top, p->top_tries = 0, p->top_gen++, sync = 1;
     }
     for (int i = 0; i < POP_MAX; i++) {
         Pop *p = &pops[i];
@@ -1495,6 +1496,7 @@ static void popouts_sync(void) {
         wchar_t title[128];
         int retitle = 0, make = p->made && !p->w && !p->failed, retop = 0;
         const int top = p->on_top;
+        const uint32_t top_gen = p->top_gen;
         uint64_t key = p->key;
         float size[2] = {p->size[0], p->size[1]};
         if (!p->made && p->w) {
@@ -1517,7 +1519,8 @@ static void popouts_sync(void) {
         }
         if (retitle) SetWindowTextW(made, title);
         /* (popOutOnTop changed while it is out: asked topmost, or back among the windows like any. What Windows took is
-           recorded, even when the mod asked otherwise meanwhile; a refusal of the ask still current counts a try. Either
+           recorded, even when the mod asked otherwise meanwhile; a refusal counts a try only for its ask while it is still the
+           current one (top_gen: a newer ask of the same value keeps its own tries). Either
            way, while the window is not as last asked, the next present's sync asks again, POP_TOP_TRIES times for an ask) */
         if (retop) {
             const BOOL ok = SetWindowPos(made, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -1526,7 +1529,7 @@ static void popouts_sync(void) {
             AcquireSRWLockExclusive(&pop_lock);
             if (p->w == made) {
                 if (ok) p->topped = top;
-                if (p->on_top == top) {
+                if (p->top_gen == top_gen) {
                     if (ok) p->top_tries = 0;
                     else tries = ++p->top_tries;
                 }

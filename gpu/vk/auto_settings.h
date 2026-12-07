@@ -129,13 +129,13 @@ inline uint64_t fingerprint(const Hardware& h, uint32_t vendor_id, uint32_t devi
 // After kWindows of them, their middle values say (LsRendererStatus.auto_load, game/settings_caps.h LS_LOAD_*):
 // - frames missed (under 95% of the cap) and the GPU over 90% of the cap's frame time: OVER, a smaller picture would help,
 //   where it would reach the cap: the frame shown less the GPU's time, plus that time at the smallest picture two steps down
-//   (lightest_share: its pixels' share of now's, as engine_rules auto_tune steps), within the cap's frame time again. Else
-//   CPU: a 165 Hz screen with no cap (an RTX 3060 laptop at 75 fps, the GPU at 9.4 ms of 13.3) went 75% -> 67% -> 50% for
-//   88 fps, far from 165
-// - frames missed with the GPU under 90% of the cap's frame time and idle for a quarter of the frame shown or more: CPU, the
-//   game's threads or the replay hold it, and a smaller picture would not help
+//   (lightest_share: its pixels' share of now's, as engine_rules auto_tune steps), within the cap's frame time again. A
+//   165 Hz screen with no cap (an RTX 3060 laptop at 75 fps, the GPU at 9.4 ms of 13.3) went 75% -> 67% -> 50% for 88 fps,
+//   far from 165
+// - else, frames missed with the GPU idle for a quarter of the frame shown or more: CPU, the game's threads or the replay
+//   hold it, and a smaller picture would not help (that laptop)
 // - the cap held and the GPU under 50% of its frame time: ROOM
-// - else: HELD
+// - else: HELD (the GPU busy the whole frame where no smaller picture reaches the cap among them)
 constexpr int kWindows = 8;
 enum Load : int { LOAD_NONE = 0, LOAD_OVER = 1, LOAD_CPU = 2, LOAD_ROOM = 3, LOAD_HELD = 4 };
 struct Tuning {
@@ -158,8 +158,8 @@ inline Load measure(Tuning& t, float gpu_ms, float draws, float fps, float cap_f
     t.n = 0, t.gpu_mid = g, t.fps_mid = f;
     const bool missed = f < cap_fps * 0.95f;
     const float frame = 1000.0f / f, rest = frame > g ? frame - g : 0.0f;
-    if (missed && g > 0.9f * budget) return rest + g * lightest_share <= budget / 0.95f ? LOAD_OVER : LOAD_CPU;
-    if (missed && g < 0.9f * budget && g < 0.75f * (1000.0f / f)) return LOAD_CPU;
+    if (missed && g > 0.9f * budget && rest + g * lightest_share <= budget / 0.95f) return LOAD_OVER;
+    if (missed && g < 0.75f * frame) return LOAD_CPU;
     if (!missed && g < 0.5f * budget) return LOAD_ROOM;
     return LOAD_HELD;
 }

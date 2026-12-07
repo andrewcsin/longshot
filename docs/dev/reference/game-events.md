@@ -80,6 +80,18 @@ writes, his update in progress had read the peak already and stored the greater 
 the life component's alone was made again from the player object's the next frame. With all three, a reset 0.5 m into
 a 3 m drop held the new peak to the landing, which then put it at his y.
 
+## Link's speed rate
+
+**`player.setSpeedRate(rate)`** holds a factor in the core (`game_core::debug::set_mod_speed_rate`, 1 when none),
+which Link's update (`player.update`, the Debug tab's tools: `Tools::player_speed`) multiplies into the Cheats mod's
+Movement speed (`speed_percent`, an input movie's while one plays): `combined_speed_rate`, kept from 0.25 to 4. While
+that is not 1 his update notes his character controller, and the four speed sites (`player.speedMove`,
+`player.speedMoveOther` in metres a frame, `player.speedSet`, `player.speedSetComponent` in metres a second) scale the
+speed the game sets on that controller (`cct_speed`), only while the player steers him (`hos_move_stick_held`) and
+only a speed of 15 m/s or less (a ledge climb's frame sets some 55). Movement speed alone is as it was: 100 to 400%,
+never below 1, never capped. The API keeps which mod holds the rate (`api::services::actors`, `speed_hold`), one at a
+time, its release a live effect undone when the mod stops.
+
 ## textShown
 
 `game.textShown` lets a mod's filter change a message box's text. It is **Preview**: built and tested without the game,

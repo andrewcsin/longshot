@@ -130,6 +130,10 @@ fn sites_of(name: &str) -> &'static [&'static str] {
             &["actors.pose", "actors.poseInline", "actors.poseLoop", "actors.poseCall", "actors.poseCallOther"]
         }
         "actors.freeze" => &["actors.hold"],
+        // (Link's speed rate scales the speeds the game sets on his controller at these sites, as Movement speed does)
+        "player.setSpeedRate" | "player.clearSpeedRate" => {
+            &["player.speedMove", "player.speedMoveOther", "player.speedSet", "player.speedSetComponent"]
+        }
         "actors.play" | "actors.expression" | "actors.setAnimVar" | "actors.stopAnimation" => &["actors.animate"],
         "actors.setAnimRate" | "actors.clearAnimRate" => &["actors.animAdvance"],
         "actors.setAnimationRules" | "actors.clearAnimationRules" | "actors.animated" => &["actors.animPlay"],
@@ -213,6 +217,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         }
         "player.setPosition" => player_has(game_core::player::field::PRESENT) && actors_have(Actors::WRITE_POS),
         "player.provideStat" => player_has(game_core::player::field::PIECES),
+        "player.setSpeedRate" | "player.clearSpeedRate" => player_has(game_core::player::field::PRESENT),
         "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
         | "world.setState" => true,
         // (the closest-point call, the manager's variable and the update's site found in this build: game_core::nav)
@@ -416,6 +421,9 @@ mod tests {
         // (Link's air peak: the reset is made at the actors' write site; the read needs none of these)
         assert_eq!(sites_of("player.resetAirPeak"), ["actors.write"]);
         assert!(sites_of("player.state.airPeakY").is_empty());
+        // (Link's speed rate: the sites where the game sets his controller's speed, Movement speed's)
+        assert_eq!(sites_of("player.setSpeedRate")[0], "player.speedMove");
+        assert_eq!(sites_of("player.clearSpeedRate").len(), 4);
         assert!(sites_of("actors.spawn").is_empty() && sites_of("log.info").is_empty());
         // (a blocked hit is told from the game's guard function alone, not the actors' update)
         assert_eq!(sites_of("actors.guarded"), ["actors.guard"]);
@@ -427,6 +435,7 @@ mod tests {
             "items.grant",
             "player.kill",
             "player.resetAirPeak",
+            "player.setSpeedRate",
         ] {
             assert!(!named(name, FeatureKind::Function, false, Drawn::default()), "{name}");
         }

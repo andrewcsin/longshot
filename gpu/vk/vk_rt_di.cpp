@@ -34,6 +34,13 @@
 
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
+namespace mkwvk {
+// (longshot, a stutter: built through the pipeline cache kept across runs, with the turn and Intel's gate the game's
+// compute pipelines take. Made with none, each pass was compiled again at every start, on the render thread, inside the
+// first frame that wanted it)
+VkResult shared_compute_pipeline(const VkComputePipelineCreateInfo* ci, VkPipeline* out);   // (vk_draw.cpp)
+} // namespace mkwvk
+
 namespace mkwvk::rt::di {
 namespace {
 
@@ -158,7 +165,7 @@ bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, const std::vector<Vk
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
     ci.layout = p.layout;
-    if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipeline) != VK_SUCCESS) p.pipeline = VK_NULL_HANDLE;
+    if (shared_compute_pipeline(&ci, &p.pipeline) != VK_SUCCESS) p.pipeline = VK_NULL_HANDLE;
     vkDestroyShaderModule(dev.device, m, nullptr);
     if (!p.pipeline) unmake(p.layout), logf("vk: rt di: the %s pipeline was not made", what);
     return p.pipeline != VK_NULL_HANDLE;
@@ -220,7 +227,8 @@ struct Writes {
         tlas = a, as.accelerationStructureCount = 1, as.pAccelerationStructures = &tlas;
         next(kStructure).pNext = &as;
     }
-    void run(VkCommandBuffer cmd, const Pipe& p, uint32_t width, uint32_t height, const void* push, uint32_t push_size) {
+    template <size_t N> void run(VkCommandBuffer cmd, const char (&what)[N], const Pipe& p, uint32_t width, uint32_t height, const void* push, uint32_t push_size) {
+        rt_mark(cmd, what);   // (RX_VK_CHECKPOINTS: the pass named in a lost device's report)
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, n, w);
         vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push);
@@ -275,7 +283,7 @@ rt_di::Why run(VkCommandBuffer cmd, State& k, const Frame& f) {
         w.storage_buffer(grid);
         w.stored(k.gbuf.view);
         if (bits) w.storage_buffer(hit::table()), w.storage_buffer(hit::bits());
-        w.run(cmd, k.trace, k.term.width, k.term.height, &pc, sizeof pc);
+        w.run(cmd, "rt di: the lights' term", k.trace, k.term.width, k.term.height, &pc, sizeof pc);
     }
     full_barrier(cmd, "barrier (rt di: the term)");   // (the upsample reads it; global illumination's added image was written before)
     {
@@ -294,7 +302,7 @@ rt_di::Why run(VkCommandBuffer cmd, State& k, const Frame& f) {
         w.sampled(k.point, k.gbuf.view);
         w.sampled(k.point, f.depth);
         w.stored(f.added_view);
-        w.run(cmd, k.up, v.width, v.height, &pc, sizeof pc);
+        w.run(cmd, "rt di: to the scene's size", k.up, v.width, v.height, &pc, sizeof pc);
     }
     full_barrier(cmd, "barrier (rt di: the added term)");   // (before the lit draws sample it)
     k.wrote = true;

@@ -68,6 +68,13 @@
 
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
+namespace mkwvk {
+// (longshot, a stutter: built through the pipeline cache kept across runs, with the turn and Intel's gate the game's
+// compute pipelines take. Made with none, each pass was compiled again at every start, on the render thread, inside the
+// first frame that wanted it)
+VkResult shared_compute_pipeline(const VkComputePipelineCreateInfo* ci, VkPipeline* out);   // (vk_draw.cpp)
+} // namespace mkwvk
+
 namespace mkwvk::rt {
 namespace {
 
@@ -357,7 +364,7 @@ bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, const std::vector<Vk
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
     ci.layout = p.layout;
-    if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipeline) != VK_SUCCESS) p.pipeline = VK_NULL_HANDLE;
+    if (shared_compute_pipeline(&ci, &p.pipeline) != VK_SUCCESS) p.pipeline = VK_NULL_HANDLE;
     vkDestroyShaderModule(dev.device, m, nullptr);
     if (!p.pipeline) unmake(p.layout);
     return p.pipeline != VK_NULL_HANDLE;
@@ -514,7 +521,8 @@ struct Writes {
         const uint32_t at = n;
         next(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).pImageInfo = &image[at];
     }
-    void run(VkCommandBuffer cmd, const Pipe& p, uint32_t width, uint32_t height, const void* push, uint32_t push_size) {
+    template <size_t N> void run(VkCommandBuffer cmd, const char (&what)[N], const Pipe& p, uint32_t width, uint32_t height, const void* push, uint32_t push_size) {
+        rt_mark(cmd, what);   // (RX_VK_CHECKPOINTS: the pass named in a lost device's report)
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, n, w);
         vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_size, push);
@@ -698,7 +706,7 @@ void capture(VkCommandBuffer cmd, State& k) {
         w.stored(k.depth.view);
         const struct { int32_t size[2]; int32_t scale; float ceiling; float depth_k[2]; } pc{
             {(int32_t)cw, (int32_t)ch}, kKeptDivisor, kCeiling, {v.proj[10], v.proj[11]}};
-        w.run(cmd, k.capture, cw, ch, &pc, sizeof pc);
+        w.run(cmd, "rt refl: the lit picture kept", k.capture, cw, ch, &pc, sizeof pc);
         for (uint32_t l = 1; l < k.color.levels; l++) {   // (its levels: each a blit of the one below)
             full_barrier(cmd, "barrier (rt refl: the kept picture's levels)");
             VkImageBlit b{};
@@ -735,7 +743,7 @@ void show(VkCommandBuffer cmd, State& k) {
     const int view = debug_id();
     // (the roughness and the shares are 0..1: shown at a middle exposure's white; the radiance as it is)
     const struct { int32_t size[2]; float gain, dim; } pc{{(int32_t)k.width, (int32_t)k.height}, view == 1 ? 1.0f : 0.5f, view == 1 ? 0.0f : 0.15f};
-    w.run(cmd, k.debug[f], k.width, k.height, &pc, sizeof pc);
+    w.run(cmd, "rt refl: the debug picture", k.debug[f], k.width, k.height, &pc, sizeof pc);
     texture_written(color), k.show_why = "shown";
     full_barrier(cmd, "barrier (rt refl: the debug picture)");
 }

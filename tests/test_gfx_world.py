@@ -152,8 +152,8 @@ def truth(expr, env, helpers=None):
 # (the game's own upscaler, no engine, no frame generation, ReShade off; a picture and its input there, at level 0)
 _OFF = dict.fromkeys((
     "draw_overhead_lean::temporal_note_scene_needed", "reshade::depth_requested.load", "reshade::enabled.load",
-    "temporal_wanted", "temporal_spatial", "temporal_fg_inputs", "framegen_hud_wanted", "fx_any", "sharpen_on",
-    "world_layer_any", "world_depth_wanted", "fx_depth_wanted", "sharpen_depth_wanted"), False)
+    "temporal_wanted", "temporal_spatial", "temporal_fg_inputs", "framegen_on", "framegen_hud_wanted", "fx_any",
+    "sharpen_on", "world_layer_any", "world_depth_wanted", "fx_depth_wanted", "sharpen_depth_wanted"), False)
 _PICTURE = {"stub_picture": True, "picture": True, "in": True, "level": False, "p.stages.empty": False,
             "temporal_sharpen_pair": True, "world_layer_run": True}
 # (each taker, as the functions it turns on: an effect's depth with an effect on, the Sharpness row's depth with it on)
@@ -245,8 +245,9 @@ def check_wiring(c):
     picture = block(draw, "static Texture* upscale_picture(")
     c.true("renderer: the upscale's picture is looked for with a world layer to draw",
            "!framegen_hud_wanted() && !fx_any() && !world_layer_any()" in picture, picture[:400])
-    c.true("renderer: the stub's path too (the mods' parts where its format takes them)",
-           "finish_upscale_picture(cmd, stub_picture, 0, stub_input, temporal_colour_pair(stub_picture->format, stub_picture->format))" in draw)
+    c.true("renderer: the stub's path too (the mods' parts and ReShade/HUD where its format pair takes them)",
+           "const bool pair = temporal_colour_pair(stub_input->format, stub_picture->format);" in draw
+           and "finish_upscale_picture(cmd, stub_picture, 0, stub_input, pair, pair);" in draw)
     layer = (vk / "vk_world_layer.cpp").read_text(encoding="utf-8")
     run = block(layer, "bool world_layer_run(VkCommandBuffer cmd, Texture* picture) {")
     c.true("renderer: world_layer_run returns on one relaxed load with nothing to draw",

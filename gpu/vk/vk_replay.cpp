@@ -180,7 +180,8 @@ void present_gate_signal_locked(uint64_t v) {
     VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
     si.signalSemaphoreInfoCount = 1, si.pSignalSemaphoreInfos = &sig;
     VkResult r = vkQueueSubmit2(dev.present_queue, 1, &si, VK_NULL_HANDLE);
-    if (r != VK_SUCCESS && r != VK_ERROR_DEVICE_LOST) {
+    if (r == VK_ERROR_DEVICE_LOST) device_lost();
+    if (r != VK_SUCCESS) {
         logf("vk: the present gate: its signal was refused (VkResult %d): signalled from the CPU", (int)r);
         if (vkQueueWaitIdle(dev.present_queue) == VK_SUCCESS) {
             VkSemaphoreSignalInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
@@ -2417,17 +2418,18 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             }
             break;
         }
-        case NOP_BARRIER:
+        case NOP_BARRIER: {
+            const int32_t bits = payload<int32_t>(a, avail);
             {
-                const int32_t bits = payload<int32_t>(a, avail);
                 std::lock_guard lk(st_barrier_flags_mu);
                 st_barrier_flags[bits]++;
             }
             end_pass(cmd);
-            full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
+            if (!game_fragment_barrier(cmd, bits)) full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
             st_barriers++;
             mesh_conv_at_barrier(cmd, p + h.size, end);   // (RX_VK_MESH_CONV=2)
             break;
+        }
         // ---- work ----
         case NOP_CLEAR_COLOR:
             if (s.render_enabled) {
@@ -5288,12 +5290,12 @@ void log_frame_stats() {
             static int64_t l_made, l_left;
             int64_t made = 0, left = 0;
             barrier_stats(&made, &left);
-            static int64_t l_relaxed;
-            const int64_t relaxed = pass_barriers_relaxed();
+            static int64_t l_relaxed, l_game_frag;
+            const int64_t relaxed = pass_barriers_relaxed(), game_frag = game_barriers_relaxed();
             logf("vk: a frame: %.1f full barriers recorded, %.1f left out (nothing recorded since the one before), %.1f pass starts "
-                 "ordered in their fragment stages only (draw passes after draw passes)", (made - l_made) / 120.0, (left - l_left) / 120.0,
-                 (relaxed - l_relaxed) / 120.0);
-            l_made = made, l_left = left, l_relaxed = relaxed;
+                 "and %.1f of the game's barriers ordered in their fragment stages only (draw passes after draw passes)",
+                 (made - l_made) / 120.0, (left - l_left) / 120.0, (relaxed - l_relaxed) / 120.0, (game_frag - l_game_frag) / 120.0);
+            l_made = made, l_left = left, l_relaxed = relaxed, l_game_frag = game_frag;
             std::string fl;   // (NVN's barrier bits: ORDER_PRIMITIVES 1, ORDER_FRAGMENTS 2, ORDER_FRAGMENTS_TILED 4, ORDER_INDIRECT_DATA 8, INVALIDATE_TEXTURE 0x10, _SHADER 0x20, _TEXTURE_DESCRIPTOR 0x40, _ZCULL 0x80)
             std::lock_guard lk(st_barrier_flags_mu);
             for (const auto& [bits, n] : st_barrier_flags) {
@@ -5979,7 +5981,15 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
             logf("vk: present texture %#llx %ux%u format %#x: %s", (unsigned long long)(t ? t->gpu : 0),
                  t ? t->d.width : 0, t ? t->d.height : 0, t ? t->d.format : 0,
                  tex ? (tex->gpu_written ? "rendered" : "never rendered") : "no image");
+        // (RX_VK_RECORDER_RETIRED: every route below names its image in this recording, the headless blit and the window's own
+        // after texture_frame's sweep: its end waits for this present and past what the sweep reads as done (a held present runs
+        // after later values are done, its own among them), so the sweep cannot pool it, its destroys then let go by its ring
+        // mark, or give its memory back, ahead of them: a later present's does. Off, or the recorder broken: the sweep reads
+        // the GPU at its call, as before)
+        const bool retired = rec::retired_on();
+        const uint64_t swept_upto = retired ? completed() : 0;   // (the sweep's reading, below)
         if (tex) src = tex->image, sw = tex->width, sh = tex->height;
+        if (tex && retired) tex->last_value = std::max(tex->last_value, std::max(value, swept_upto + 1));
         if (t && !dropped_output) temporal_note_present(t->d.width, t->d.height);   // (RX_VK_DLSS_PREWARM: the size its feature is made for)
         if (trial.generation && t) {
             trial.serial = t->serial;
@@ -6037,7 +6047,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         interpolated = !preview && framegen_on() && tex && fg_inline &&
                        framegen_record(r.cmd, texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample), sw,
                                        sh, crop, present_native_pq.load(std::memory_order_relaxed), game_at, game_wait);
-        texture_frame(completed());
+        texture_frame(retired ? swept_upto : completed());
         full_barrier(r.cmd);
         presents++;
         presents_now = presents;

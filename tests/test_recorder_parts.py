@@ -16,8 +16,9 @@ real vk_work.h, vk_recorder.h and vk_internal.h's QueueMutex.
     env_slot_begin_on/_off: RX_VK_RECORDER_SLOT_BEGIN as mode_init reads it from the environment
   - slot_fail_*: a fake driver refusal at each slot operation takes the renderer's fatal path before any more commands run.
   - slot_reuse_*: the real begin_recording and recording_wait, with the previous part and GPU separately gated; the fake
-    resets and begins fail when they reach the driver before the slot's GPU work completed (the recorder idle by then),
-    and a control posts the slot's startup before its GPU wait (fence and batch).
+    resets and begins that reach the driver before the slot's GPU work completed are noted, each kind on its own, and
+    fail the case when the gate opens (the recorder idle by then), and a control posts the slot's startup before its GPU
+    wait (fence and batch): it must fail naming both a reset and a begin.
     Reuse waits for the slot's fence or batch timeline value and flushes a held batch when needed.
   - timeout: a wait for a part with a deadline comes back unmet in time, and owes the next part's submit a flush of what is held
     (vk_replay.cpp part_submit: a waiter's flush that came before its part was held, RX_VK_BATCH), once; a poll owes none
@@ -608,7 +609,7 @@ def main():
         new = "        rec::post_slot_begin(SlotBegin{dev.device, r.pool, VK_NULL_HANDLE, r.cmd, VK_NULL_HANDLE});\n" + old
         if begin.count(old) != 1:
             raise SystemExit("begin_recording: the control anchor %r must appear once" % old)
-        expected = "the slot's resets and begins reached the driver before its GPU work completed"
+        expected = "the slot's resets and begins reached the driver before its GPU work completed (a reset, a begin)"
         for case in ("slot_reuse_batch", "slot_reuse_fence"):
             changed = replay.replace(begin, begin.replace(old, new), 1)
             code, out_text = run(build(cxx, args.headers, out, recorder, "early_control_" + case, changed), case)

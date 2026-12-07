@@ -131,14 +131,15 @@ static VkResult VKAPI_CALL fake_wait_fences(VkDevice, uint32_t, const VkFence*, 
     return VK_SUCCESS;
 }
 // (slot_reuse_*: the reused slot's previous part, and its GPU work, the gates the release thread opens. A slot's resets and
-// begins before its GPU work is done are a fault, whichever thread makes them and whatever order the log shows)
+// begins before its GPU work is done are a fault, whichever thread makes them and whatever order the log shows: each
+// noted by kind, and the release thread fails on them when it opens the gate)
 static std::atomic<uint64_t> g_reuse_ticket{0};
-static std::atomic<bool> g_gpu_waiting{false}, g_gpu_done{false};
-static void slot_gate_open() {
-    if (g_reuse_ticket && !g_gpu_done) fail("the slot's resets and begins reached the driver before its GPU work completed");
+static std::atomic<bool> g_gpu_waiting{false}, g_gpu_done{false}, g_early_reset{false}, g_early_begin{false};
+static void slot_gate_open(std::atomic<bool>& early) {
+    if (g_reuse_ticket && !g_gpu_done) early = true;
 }
 static VkResult VKAPI_CALL fake_reset_pool(VkDevice, VkCommandPool p, VkCommandPoolResetFlags) {
-    slot_gate_open();
+    slot_gate_open(g_early_reset);
     note("reset " + name(p));
     return slot_result();
 }
@@ -147,7 +148,7 @@ static void VKAPI_CALL fake_destroy_image(VkDevice, VkImage i, const VkAllocatio
 static void VKAPI_CALL fake_destroy_view(VkDevice, VkImageView v, const VkAllocationCallbacks*) { note("destroy view " + name(v)); }
 static bool g_begin_on_main = false;   // (a command buffer's begin made on the main thread, the producer)
 static VkResult VKAPI_CALL fake_begin(VkCommandBuffer cb, const VkCommandBufferBeginInfo*) {
-    slot_gate_open();
+    slot_gate_open(g_early_begin);
     if (std::this_thread::get_id() == g_main_id) g_begin_on_main = true;
     note("begin " + name(cb));
     return slot_result();
@@ -335,6 +336,9 @@ static void reuse_slot(bool batched, bool already_flushed) {
         if (!soon([] { return g_gpu_waiting.load(); })) fail("reuse did not wait for the slot's GPU work");
         // (the recorder idle before the GPU work completes: a slot's startup posted early has reached the driver by then)
         if (!soon([] { return rec::g_rec.R.load() == rec::g_rec.W.load(); })) fail("the recorder did not go idle during the GPU wait");
+        if (g_early_reset || g_early_begin)   // (each kind on its own: a gate lost in either fake shows)
+            fail(std::string("the slot's resets and begins reached the driver before its GPU work completed (") +
+                 (g_early_reset ? "a reset" : "no reset") + ", " + (g_early_begin ? "a begin" : "no begin") + ")");
         {
             std::lock_guard lk(g_mu);
             g_gpu_done = true;

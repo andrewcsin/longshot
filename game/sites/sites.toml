@@ -3979,18 +3979,6 @@ name = "saves.request"            # (an autosave asked of the save manager: (man
 builds.e0f3ccfa = { fn = "f_80bc7730" }
 
 [[site]]
-name = "vfx.gravity"
-engine = "hos_site_vfx_gravity"
-doc = "Particle gravity and air resistance"
-can_return = true
-shape = "data"
-thread = "worker"
-signature_offset = 0x20
-signature = "f9402008 1e204008"
-guards = [{ offset = 0x0, signature = "d503237f" }, { offset = 0x28, signature = "aa0103f4" }]
-builds.e0f3ccfa = { fn = "f_81281850" }
-
-[[site]]
 name = "vfx.createIndex"
 engine = "hos_site_vfx_create_index"
 doc = "Effect resource placement index"

@@ -312,7 +312,6 @@ save.listClose	system/save-slots
 save.fileSlot	system/save-slots
 save.fileSlotOther	system/save-slots
 save.fileSlotThird	system/save-slots
-vfx.gravity	core
 vfx.createIndex	core
 vfx.createIndexEnd	core
 vfx.createEntries	core

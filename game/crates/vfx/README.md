@@ -4,11 +4,14 @@ The engine installs the declared particle sites from `callbacks()`. The `PIECES`
 
 | Piece | Sites | Work covered |
 |---|---|---|
-| Gravity | `gravity` | Whole gravity and air-resistance update, including its ordinary power calculation |
 | Creation | `createIndex`, `createEntries` | Placement and entry tables after allocation and before release or completion |
 | Velocity | `velocity` | Particle random state, velocity attribute and optional stream bounds |
 
-The site names have the `vfx.` prefix. The kernels are built with clang at the game's CPU level (`native-build`). Both creation stretches run on plain x86-64 and x86-64-v3. Every piece is installed on every build. Gravity and velocity answer where the kernels were built for v3 (velocity requires AVX2 and FMA); at the target's baseline, as a crate's own tests build them, they decline each call (`isa`) before any guest read, and it runs translated. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece. Each thread keeps its own counts and adds them to the totals every 256 calls, so the closing line leaves out each worker's calls since its last 256.
+Gravity (`gravity`: the whole gravity and air-resistance update, including its ordinary power calculation) is
+slower (179.51 against 169.23 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired: its site row is absent, so every call runs translated, as on `main`. Its kernel and callback stay for the crate's
+tests and offline checks.
+
+The site names have the `vfx.` prefix. The kernels are built with clang at the game's CPU level (`native-build`). Both creation stretches run on plain x86-64 and x86-64-v3. Every wired piece is installed on every build. Velocity answers where the kernels were built for v3 (it requires AVX2 and FMA), as gravity's callback does; at the target's baseline, as a crate's own tests build them, they decline each call (`isa`) before any guest read, and it runs translated. The closing log gives the answered calls, decline reasons, comparisons, mismatches and outstanding comparisons for each piece. Each thread keeps its own counts and adds them to the totals every 256 calls, so the closing line leaves out each worker's calls since its last 256.
 
 ## Callback cost
 
@@ -36,7 +39,7 @@ fault where the routine would not. Writes match the routine's byte for byte.
 
 Each piece was audited at page level offline: the data pages were made inaccessible around each call, every page the
 callback and its kernel touched was recorded, and the set was checked against the pages the game's routine read on the
-same case in Unicorn. Gravity, velocity, both creation stretches, and the unwired pemit, ecalc, rows and emission
+same case in Unicorn. Velocity, both creation stretches, and the unwired gravity, pemit, ecalc, rows and emission
 callbacks read no page outside the routine's on an answered call, at both placements and both float controls.
 
 - **Creation.** The index kernel reads the header's word before it knows whether a key is kept; the routine reads it
@@ -58,7 +61,7 @@ comparison and return sites.
 | `createEntries` | 411.7 | 414.1 | 399.0 | wired |
 | `createIndex` | 512.5 | 527.0 | 262.7 | wired |
 | `liveList` | 209.9 | 219.4 | 265.8 | slower (265.8 against 209.9), left unwired |
-| `gravity` | 220.6 | 218.4 | 177.1 | wired |
+| `gravity` | 220.6 | 218.4 | 177.1 | slower (179.51 against 169.23 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
 | `pemit` | 329.3 | 329.4 | not timed | kernel replaced after this run, unwired |
 | `velocity` | 291.7 | 297.1 | 170.8 | wired |
 | `clocks` | 206.0 | 224.6 | 265.6 | slower (265.6 against 206.0), left unwired |
@@ -69,8 +72,10 @@ comparison and return sites.
 | `reschedule` | 141.4 | 153.9 | 240.2 | slower (240.2 against 141.4), left unwired |
 | `advance` | 45.8 | 50.1 | 108.2 | slower (108.2 against 45.8), left unwired |
 
-The unwired kernels and callbacks remain for offline testing. Their outcome and comparison rows are absent from
-the site table.
+These columns were measured against `main` before #2235. Gravity's verdict comes from the production-hook timing
+against `main` @ `fe0f4577d` (#2235, its lifted float code without the per-operation NaN checks): three interleaved
+trials of 28 rounds, the same sign in each, medians per answered call. The unwired kernels and callbacks remain for
+offline testing. Their outcome and comparison rows are absent from the site table.
 
 ## Particle buffers
 
@@ -99,16 +104,15 @@ The create-index continuation consumes its owner, table and established frame. T
 
 ## Comparison
 
-With `HOS_NATIVE_VFX=check`, the callback derives possible destinations from the entry inputs and initializes copies of those bytes. The candidate writes into the copies. The game writes into its own memory. For a stretch the callback at its continuation compares those bytes, FPSR and the register state consumed there. For gravity the hook runs the translated routine once with its own entry suppressed and compares at return. That routine's address is the one build the site table names; on a build the table does not place `vfx.gravity` in, the gravity comparison declines. Each mismatch increments the piece's total. The run's first mismatch also logs its first difference. Comparisons are paired by thread, site and guest SP. A return discards unmatched answers from the completed frame and leaves them counted as unpaired.
+With `HOS_NATIVE_VFX=check`, the callback derives possible destinations from the entry inputs and initializes copies of those bytes. The candidate writes into the copies. The game writes into its own memory. For a stretch the callback at its continuation compares those bytes, FPSR and the register state consumed there. For gravity the hook runs the translated routine once with its own entry suppressed and compares at return. That routine's address is build e0f3ccfa's; on a build the table does not place `vfx.gravity` in, the gravity comparison declines (`lift`), and with gravity unwired no table places it. Each mismatch increments the piece's total. The run's first mismatch also logs its first difference. Comparisons are paired by thread, site and guest SP. A return discards unmatched answers from the completed frame and leaves them counted as unpaired.
 
 ## Code mods
 
 The builder refuses an ExeFS patch that changes a matched signature, guard or site point. Other patches can apply,
 anywhere in a routine, so a wired piece answers only where no patch of the build writes the code its kernel stands in
 for (`game/crates/native-hook/README.md`, "Patched code runs translated"): the routine and every routine the kernel
-absorbs, `*_CODE` in `src/layout.rs`. Those are the gravity getters, the power routine with its helpers and import
-veneers; creation's sort; and the velocity getters, attribute store, stream writer, random methods, the generator's
-import veneer and binding cell and the SDK generator. Each piece asks once, on its first call
+absorbs, `*_CODE` in `src/layout.rs`. Those are creation's sort; and the velocity getters, attribute store, stream writer, random methods, the generator's
+import veneer and binding cell and the SDK generator. Each wired piece asks once, on its first call
 (`native_hook::Stock`), before it reads guest memory. A patched piece, or a build that does not say (no
 `exefs_ranges.txt`), runs translated, in check mode too, and counts the calls as declined ("patched or unknown code").
 Allocation, release and generator dispatch still execute in the game.

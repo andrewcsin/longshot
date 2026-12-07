@@ -12,6 +12,8 @@ The kit writer described the routine's observable behavior and specified a seman
 | emission | Astra 01a2472b-b584-72f3-9ebe-cdaefbfdf715 | emission-fresh-astra-1 01a24874-6b9f-7372-9b0b-40287efc9b65 |
 | velocity | Astra 01a2472b-b584-7790-8626-4c93108af19d | velocity-astra: 01a247f5-808b-73f0-a440-7a10fa0f3a81 (amended kit) |
 
+Wired in the game: create (index and entries) and velocity. Gravity is slower (179.51 against 169.23 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired; its kernel and kit stay. Pemit and the emitter update's pieces (ecalc, erows, emission) are unwired as the crate's README says.
+
 The FZ kit amendment was written by Astra (01a24772-5acf-7f72-97e9-97a603c2d9cd). The pemit kit's second amendment (a published word that only feeds one copy's payload) was written by Sol (01a24aaf-6092-7d42-bae3-38bd1cc1a2a1); a fresh session wrote the pemit kernel from that kit alone. The ledger identifies the three Opus kit writers by role and task name only. The earlier wording of an amended spec or interface is beside its current version in an `-as-given.md` file.
 
 The gravity power helper uses Arm optimized-routines v23.01. Its source carries the MIT license and Arm copyright notice. [Arm optimized-routines](https://github.com/ARM-software/optimized-routines/tree/v23.01)

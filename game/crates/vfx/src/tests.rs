@@ -53,7 +53,7 @@ fn run(name: &str, c: &mut Ctx) -> i32 {
 }
 fn fixture(base: u64) -> Ctx {
     fake::reset();
-    // The build whose site table places the particle sites (check mode's gravity comparison needs it).
+    // The build whose site table places the wired particle sites.
     fake::set_build("test", "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348");
     // A build that patches nothing, asked afresh.
     host_sys::info::set_exefs_writes(Some(vec![]));
@@ -186,12 +186,11 @@ fn callbacks_and_comparison_on_high_guest_memory() {
                 MODE.store(Mode::Check as u8, Relaxed);
                 let before = fake::read(base, 0x8000);
                 let compared = total(piece_index, COMPARE);
+                let compares = answered && name != "vfx.gravity";
                 if name == "vfx.gravity" {
-                    fake::add_function(layout::GRAVITY, move |_| {
-                        fake::write(base, &expected);
-                        host_sys::call::CallResult::default()
-                    });
-                    assert_eq!(run(name, &mut c), i32::from(answered));
+                    // Unwired: no table places its site, so its comparison stands aside (`lift`), the routine untouched.
+                    assert_eq!(run(name, &mut c), 0);
+                    assert_eq!(fake::read(base, 0x8000), before, "{name} wrote during check");
                 } else {
                     assert_eq!(run(name, &mut c), 0);
                     assert_eq!(fake::read(base, 0x8000), before, "{name} wrote during check");
@@ -206,7 +205,7 @@ fn callbacks_and_comparison_on_high_guest_memory() {
                     run(&tail, &mut c);
                     run(&tail, &mut c); // no outstanding call on this path
                 }
-                assert_eq!(total(piece_index, COMPARE), compared + i64::from(answered), "{name}");
+                assert_eq!(total(piece_index, COMPARE), compared + i64::from(compares), "{name}");
                 assert_eq!(total(piece_index, MISMATCH), 0, "{name}");
             }
         }
@@ -226,7 +225,8 @@ fn callbacks_and_comparison_on_high_guest_memory() {
     fake::set_switch("HOS_NATIVE_VFX", "check");
     MODE.store(u8::MAX, Relaxed);
     let checking = callbacks();
-    for name in ["vfx.pemit", "vfx.pemitEnd", "vfx.pemitReturn"] {
+    // The unwired pieces with a site of their own once: no site row, no callback in either mode.
+    for name in ["vfx.gravity", "vfx.pemit", "vfx.pemitEnd", "vfx.pemitReturn"] {
         assert!(SiteId::by_name(name).is_none(), "{name}");
         assert!(!installed.iter().chain(&checking).any(|(s, _)| *s == name), "{name}");
     }
@@ -606,24 +606,12 @@ fn check_detects_live_register_status_and_publication_faults() {
             assert!(site.diff(&candidate, &lifted).is_some());
         }
     }
-    for (name, tail, addr, p) in
-        [("vfx.pemit", "vfx.pemitEnd", BASE + 0x6000, 1), ("vfx.gravity", "", BASE + layout::FORCE, 0)]
-    {
-        let mut c = at_site(name, BASE);
-        let before = total(p, MISMATCH);
-        if tail.is_empty() {
-            fake::add_function(layout::GRAVITY, move |_| {
-                fake::write(addr, &[0x55; 16]);
-                host_sys::call::CallResult::default()
-            });
-            assert_eq!(run(name, &mut c), 1);
-        } else {
-            run(name, &mut c);
-            fake::write(addr, &[0x55; 4]);
-            run(tail, &mut c);
-        }
-        assert_eq!(total(p, MISMATCH), before + 1);
-    }
+    let mut c = at_site("vfx.pemit", BASE);
+    let before = total(1, MISMATCH);
+    run("vfx.pemit", &mut c);
+    fake::write(BASE + 0x6000, &[0x55; 4]);
+    run("vfx.pemitEnd", &mut c);
+    assert_eq!(total(1, MISMATCH), before + 1);
 }
 
 /// Every head's site.
@@ -677,7 +665,7 @@ fn patched_code_runs_translated() {
         host_sys::info::set_exefs_writes(None);
         assert!(code.is_stock(), "{name}");
     }
-    assert_eq!(wired, 4);
+    assert_eq!(wired, 3); // (create index, create entries, velocity)
 }
 
 #[test]
@@ -707,16 +695,21 @@ fn v3_pieces_decline_on_a_baseline_build() {
     PLAIN.set(true);
 }
 
+// Gravity is unwired: no build's table places its site, so its comparison stands aside on the build it was written
+// for as on any other, before any guest read.
 #[test]
-fn gravity_check_stands_aside_off_its_build() {
+fn gravity_check_stands_aside_unplaced() {
     let _guard = locked();
-    let mut c = at_site("vfx.gravity", BASE);
-    fake::set_build("test", "0000000000000000000000000000000000000000");
-    MODE.store(Mode::Check as u8, Relaxed);
     let lift = REASONS.iter().position(|&s| s == "lift").unwrap();
-    let before = total(0, lift);
-    assert_eq!(run("vfx.gravity", &mut c), 0);
-    assert_eq!(total(0, lift), before + 1);
+    for build in ["e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348", "0000000000000000000000000000000000000000"] {
+        let mut c = at_site("vfx.gravity", BASE);
+        fake::set_build("test", build);
+        assert!(!game_sites::placed("vfx.gravity"), "{build}");
+        MODE.store(Mode::Check as u8, Relaxed);
+        let before = total(0, lift);
+        assert_eq!(run("vfx.gravity", &mut c), 0);
+        assert_eq!(total(0, lift), before + 1);
+    }
 }
 
 #[test]

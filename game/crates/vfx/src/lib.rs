@@ -45,11 +45,10 @@ impl Site {
             _ => 5,
         }
     }
-    /// The code a wired site's kernel stands in for (layout's `*_CODE`); none for the unwired sites, which no build
-    /// installs (a test holds every site the table declares to one).
+    /// The code a wired site's kernel stands in for (layout's `*_CODE`); none for the unwired sites (gravity, pemit and
+    /// the emitter update's), which no build installs (a test holds every site the table declares to one).
     fn code(self) -> Option<&'static Stock> {
         match self {
-            Self::Gravity => Some(&GRAVITY_CODE),
             Self::CreateIndex => Some(&INDEX_CODE),
             Self::CreateEntries => Some(&ENTRIES_CODE),
             Self::Velocity => Some(&VELOCITY_CODE),
@@ -95,13 +94,12 @@ impl Site {
 }
 
 // Whether no ExeFS patch of the build writes the code a wired piece stands in for, asked on its first call.
-static GRAVITY_CODE: Stock = Stock::new(&layout::GRAVITY_CODE);
 static INDEX_CODE: Stock = Stock::new(&layout::INDEX_CODE);
 static ENTRIES_CODE: Stock = Stock::new(&layout::ENTRIES_CODE);
 static VELOCITY_CODE: Stock = Stock::new(&layout::VELOCITY_CODE);
 /// Forget what the pieces were told about patches (installation, and tests that publish other ranges).
 fn forget_stock() {
-    for code in [&GRAVITY_CODE, &INDEX_CODE, &ENTRIES_CODE, &VELOCITY_CODE, &kernels::STOCK_BASIS] {
+    for code in [&INDEX_CODE, &ENTRIES_CODE, &VELOCITY_CODE, &kernels::STOCK_BASIS] {
         code.forget();
     }
 }
@@ -291,8 +289,8 @@ fn run_native(site: Site, cx: &mut SiteCx<'_, '_>) -> memory::Outcome {
 
 #[cold]
 fn compare(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
-    // The gravity comparison runs layout::GRAVITY, where the site table places vfx.gravity in the one build it names.
-    // A build the table does not place it in can still resolve the site by its signature: there it stands aside.
+    // The gravity comparison runs layout::GRAVITY, build e0f3ccfa's routine, only where the site table places
+    // vfx.gravity; elsewhere it stands aside. Gravity is unwired (slower than main's lift): no table places it now.
     if site == Site::Gravity && !game_sites::placed("vfx.gravity") {
         return decline(site, "lift");
     }
@@ -442,7 +440,8 @@ macro_rules! binding {
         ($name, $callback::<false>, $callback::<true>)
     };
 }
-// Keep the unwired callbacks available to the crate tests. Only declared sites are installed.
+// Keep the unwired callbacks available to the crate tests. Only declared sites are installed: gravity, pemit, ecalc,
+// erows and emission have no site row.
 const PIECES: [Piece; 7] = [
     Piece { name: "gravity", heads: &[binding!("vfx.gravity", gravity)], ends: &[], returns: &[], level: Level::V3 },
     Piece {

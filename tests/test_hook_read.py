@@ -7,10 +7,11 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from srccut import block
+from compiler_command import compiler_command, parse_compiler  # noqa: E402
+from srccut import block  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-RUN_ALL_ARGS = ["--cc", "gcc"]
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 
 
 def write_touch_handler(directory):
@@ -21,11 +22,12 @@ def write_touch_handler(directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--cc")
     args = parser.parse_args()
+    cc = parse_compiler(args.cc) if args.cc else compiler_command("CC", "clang", "gcc", "cc")
     with tempfile.TemporaryDirectory(prefix="hook-read-") as tmp:
         exe = Path(tmp) / ("hook-read.exe" if os.name == "nt" else "hook-read")
-        command = [args.cc, "-std=gnu11", "-O2", "-DA64_RUNTIME", "-Ihost", "-Ibuilder/rt"]
+        command = [*cc, "-std=gnu11", "-O2", "-DA64_RUNTIME", "-Ihost", "-Ibuilder/rt"]
         if os.name == "nt":
             write_touch_handler(Path(tmp))
             command.append(f"-I{tmp}")

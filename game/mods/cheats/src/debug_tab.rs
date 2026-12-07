@@ -15,6 +15,7 @@
 use std::sync::OnceLock;
 
 use game_core::debug::{AGE_ACTION, HOUR_ACTION, INVENTORY_ACTION, INVENTORY_TOGGLE, TELEPORT_ACTION};
+use game_core::travel::Inventory;
 
 /// Mark position's key.
 pub const MARK_POSITION: &str = "mark_position";
@@ -32,6 +33,8 @@ pub const TELEPORT: &str = "teleport";
 pub const SWITCH_AGE: &str = "switch_age";
 /// Every inventory row's key starts so.
 pub const INVENTORY_PREFIX: &str = "inv_";
+/// The Rupees row's key.
+pub const RUPEES: &str = "inv_rupees";
 
 /// Every key of this module's rows but the inventory's.
 pub const KEYS: [&str; 7] = [MARK_POSITION, RETURN_TO_MARK, CLOCK_HOUR, SET_TIME, TELEPORT_TO, TELEPORT, SWITCH_AGE];
@@ -60,8 +63,8 @@ pub fn action_of(key: &str, mut choice: impl FnMut(&str) -> i64) -> Option<i32> 
 }
 
 /// The actions that set item `item` (an index of [`game_core::travel::INVENTORY_ITEMS`]) from `have` to `want`, at most
-/// `most` (a row's, [`AMOUNT_MOST`] or [`RUPEE_MOST`]): one unlock or relock for an item Link has or not, else steps of
-/// at most 63 (the game side's `op - 64`). Empty when nothing changes.
+/// `most` (the wallet cap for rupees, up to [`RUPEE_MOST`], or [`AMOUNT_MOST`] for other counts): one unlock or
+/// relock for an item Link has or not, else steps of at most 63 (the game side's `op - 64`). Empty when nothing changes.
 #[must_use]
 pub fn inventory_actions(item: usize, amount: bool, have: i32, want: i32, most: i32) -> Vec<i32> {
     let Ok(base) = i32::try_from(item).map(|i| INVENTORY_ACTION + i * 256) else { return Vec::new() };
@@ -135,23 +138,28 @@ impl InventoryRow {
         })
     }
 
-    /// The most this row sets: the rupee row's the wallet's ([`RUPEE_MOST`], #3475), another count's [`AMOUNT_MOST`] (a
-    /// count's row is one item).
-    fn most(&self, data: &DebugData) -> i32 {
-        if self.items.iter().any(|&i| data.items.get(i).is_some_and(|it| it.pouch == game_core::travel::RUPEE_ITEM)) {
-            RUPEE_MOST
-        } else {
-            AMOUNT_MOST
-        }
-    }
-
     /// The game's edits that make the row's value `want`, in the order they are made. A tiered row takes away every tier
     /// above the one wanted (every tier for none) and gives the wanted one when Link has it not; the tiers below stay as
     /// they are.
     #[must_use]
-    pub fn actions(&self, data: &DebugData, counts: &[Option<i32>], want: i64) -> Vec<i32> {
-        let held = |i: usize| counts.get(i).copied().flatten();
-        let most = self.most(data);
+    pub fn actions(&self, data: &DebugData, inventory: &Inventory, want: i64) -> Vec<i32> {
+        let held = |i: usize| inventory.counts.get(i).copied().flatten();
+        if self.key == RUPEES {
+            let &[one] = self.items.as_slice() else { return Vec::new() };
+            let Some((have, cap)) = held(one).zip(inventory.rupee_cap.filter(|&cap| cap > 0)) else {
+                return Vec::new();
+            };
+            let most = cap.min(RUPEE_MOST);
+            let want = i32::try_from(want.clamp(0, i64::from(most))).unwrap_or(0);
+            let mut out = Vec::new();
+            if have > cap {
+                // The live clamp brings an overfull balance to the cap on the first decrement.
+                out.extend(inventory_actions(one, true, cap + 1, cap, cap));
+            }
+            out.extend(inventory_actions(one, true, have.min(cap), want, most));
+            return out;
+        }
+        let most = AMOUNT_MOST;
         let want = i32::try_from(want.clamp(0, i64::from(most))).unwrap_or(0);
         match self.items.as_slice() {
             &[one] => {
@@ -294,7 +302,13 @@ mod tests {
                 SettingKind::Toggle => assert!(r.items.len() == 1 && !d.items[r.items[0]].amount, "{}", r.key),
                 SettingKind::Slider { lo, hi, step } => {
                     assert!(r.items.len() == 1 && d.items[r.items[0]].amount, "{}", r.key);
-                    assert!(lo == 0 && step == 1 && hi <= i64::from(r.most(&d)), "{}", r.key);
+                    let most = if d.items[r.items[0]].pouch == game_core::travel::RUPEE_ITEM {
+                        assert_eq!(r.key, RUPEES);
+                        RUPEE_MOST
+                    } else {
+                        AMOUNT_MOST
+                    };
+                    assert!(lo == 0 && step == 1 && hi <= i64::from(most), "{}", r.key);
                 }
                 SettingKind::Choice { .. } => {
                     assert!(r.items.len() > 1, "{}", r.key);
@@ -343,14 +357,40 @@ mod tests {
         counts[small] = Some(1);
         counts[large] = Some(1);
         assert_eq!(quiver.value(&d, &counts, 3), Some(3), "the highest held");
-        assert_eq!(quiver.actions(&d, &counts, 2), vec![toggle(large), toggle(medium)], "above taken, wanted given");
-        assert_eq!(quiver.actions(&d, &counts, 0), vec![toggle(large), toggle(small)], "none: every tier taken");
-        assert_eq!(quiver.actions(&d, &counts, 3), Vec::<i32>::new());
+        let mut inventory = Inventory { counts, ..Inventory::default() };
+        assert_eq!(quiver.actions(&d, &inventory, 2), vec![toggle(large), toggle(medium)], "above taken, wanted given");
+        assert_eq!(quiver.actions(&d, &inventory, 0), vec![toggle(large), toggle(small)], "none: every tier taken");
+        assert_eq!(quiver.actions(&d, &inventory, 3), Vec::<i32>::new());
         assert_eq!(quiver.value(&d, &[], 3), None, "no save: not known");
-        assert_eq!(quiver.actions(&d, &[], 2), Vec::<i32>::new(), "no save: nothing");
+        assert_eq!(quiver.actions(&d, &Inventory::default(), 2), Vec::<i32>::new(), "no save: nothing");
         let bombs = row(&d, "inv_bombs");
-        counts[bombs.items[0]] = Some(70);
-        assert_eq!(bombs.value(&d, &counts, 40), Some(40), "a count past the row's most reads as its most");
-        assert_eq!(row(&d, "inv_bow").value(&d, &counts, 1), Some(0));
+        inventory.counts[bombs.items[0]] = Some(70);
+        assert_eq!(bombs.value(&d, &inventory.counts, 40), Some(40), "a count past the row's most reads as its most");
+        assert_eq!(row(&d, "inv_bow").value(&d, &inventory.counts, 1), Some(0));
+    }
+
+    #[test]
+    fn rupee_actions_stop_at_the_sampled_wallet_cap() {
+        let d = data();
+        let rupees = row(d, RUPEES);
+        let item = rupees.items[0];
+        let delta_code = |delta| INVENTORY_ACTION + 256 * i32::try_from(item).unwrap() + 64 + delta;
+        let mut inventory =
+            Inventory { counts: vec![None; d.items.len()], rupee_cap: Some(500), ..Inventory::default() };
+        assert!(rupees.actions(d, &inventory, 1000).is_empty(), "unknown balance");
+        inventory.counts[item] = Some(500);
+        assert!(rupees.actions(d, &inventory, 1000).is_empty(), "full wallet");
+        inventory.counts[item] = Some(480);
+        assert_eq!(rupees.actions(d, &inventory, 1000), vec![delta_code(20)], "Adult's Wallet");
+        inventory.counts[item] = Some(980);
+        assert_eq!(
+            rupees.actions(d, &inventory, 480),
+            vec![delta_code(-1), delta_code(-20)],
+            "the first decrement clamps an overfull balance"
+        );
+        inventory.rupee_cap = Some(1000);
+        assert_eq!(rupees.actions(d, &inventory, 1000), vec![delta_code(20)], "Giant's Wallet");
+        inventory.rupee_cap = None;
+        assert!(rupees.actions(d, &inventory, 1000).is_empty(), "unknown wallet cap");
     }
 }

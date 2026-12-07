@@ -1046,18 +1046,16 @@ pub fn edit_pouch(g: &mut GuestCtx<'_>, code: i32) {
 /// it.
 pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) {
     let Some(&name) = travel::INVENTORY_ITEMS.get(item) else { return };
-    let have = travel::item_count(g, name);
-    let n = |v: Option<i32>| v.unwrap_or(-1);
     if name == travel::RUPEE_ITEM {
-        let Some(have) = have.filter(|_| op < 128) else { return };
+        if op >= 128 || op == 64 {
+            return;
+        }
         let Some(cap) = travel::rupee_cap() else {
             log::info("cheats: rupees: the wallet's size isn't set yet (PlayerStatus.MaxRupee), edit refused");
             return;
         };
+        let Some(have) = travel::rupee_balance() else { return };
         let delta = op as i32 - 64;
-        if delta == 0 {
-            return;
-        }
         let target = (have + delta).clamp(0, cap);
         if target == have {
             return;
@@ -1072,6 +1070,8 @@ pub fn inventory_edit(g: &mut GuestCtx<'_>, item: usize, op: u32) {
         log::info(&format!("cheats: inventory {name} {delta:+} (had {have}, target {target})"));
         return;
     }
+    let have = travel::item_count(g, name);
+    let n = |v: Option<i32>| v.unwrap_or(-1);
     if let Some(song) = travel::song_flag(name) {
         let Some(have) = have.filter(|_| op == INVENTORY_TOGGLE) else { return };
         let mgr = GameData::current();
@@ -1428,6 +1428,9 @@ mod tests {
         queued_delta: std::rc::Rc<Cell<Option<i32>>>,
     }
 
+    const WALLET_UNAVAILABLE: &str =
+        "cheats: rupees: the wallet's size isn't set yet (PlayerStatus.MaxRupee), edit refused";
+
     impl RupeeGame {
         fn new(rupees: i32, wallet_cap: Option<i32>, has_adder: bool) -> Self {
             const MEM: u64 = 0x8000_0000;
@@ -1500,6 +1503,7 @@ mod tests {
         assert_eq!(travel::item_count(&mut GuestCtx::new(&mut raw), travel::RUPEE_ITEM), None);
         missing.edit(10);
         assert_eq!(missing.queued_delta.get(), None);
+        assert!(fake::log_lines().iter().any(|(_, line)| line == WALLET_UNAVAILABLE));
 
         // Wallet caps as the game sets them (the old release's 99 / 200 / 500), clamped to [0, cap].
         for (cap, start, delta, expected) in [
@@ -1534,6 +1538,7 @@ mod tests {
             let g = RupeeGame::new(100, cap, true);
             g.edit(50);
             assert_eq!(g.queued_delta.get(), None, "cap {cap:?}: the edit is refused");
+            assert!(fake::log_lines().iter().any(|(_, line)| line == WALLET_UNAVAILABLE), "cap {cap:?}");
         }
     }
 }

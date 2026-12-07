@@ -20,6 +20,7 @@ RENDERER = SHADER.parents[1]
 DRIVER = r"""
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -235,9 +236,15 @@ void sync_watch() {}
 std::atomic<bool> order_watch_on{false};   // (#2030: whether the watch sleeps until a queue stops, stored before it starts)
 bool sync_watch_event_on() { return false; }
 void update_blocked() {}
-void bh_note_waits(const uint64_t*, int, std::vector<uint64_t>*) {}
+bool bh_note_waits(const uint64_t*, int, std::vector<uint64_t>* list) { return list != nullptr; }
 int occ_list_mode() { return 1; }
-bool occ_queries_asked() { return true; }
+bool occ_can_list() { return true; }
+bool occ_log_on() { return false; }
+int64_t bh_now() { return 0; }
+struct {
+    std::atomic<uint64_t> submits, submit_ns;
+    std::atomic<size_t> live_bytes, peak_live_bytes;
+} occ_list_st;
 void occ_list_take(std::vector<uint64_t>&) {}
 TurfActorSnapshot synchronous_snapshot;
 void submit_job(std::vector<uint64_t>&, uint64_t, uint64_t, const TurfActorSnapshot& snapshot,

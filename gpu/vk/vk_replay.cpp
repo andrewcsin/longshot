@@ -11,6 +11,7 @@
 // Without a window (HOS_HEADLESS) presents render into an image of their own; RX_VK_SHOTS=<dir> writes every
 // RX_VK_SHOT_EVERY-th one (default 300) there as a PNG.
 #include <algorithm>
+#include <array>
 #include <sys/stat.h>
 #include <atomic>
 #include <chrono>
@@ -23,6 +24,7 @@
 #include <deque>
 #include <functional>
 #include <exception>
+#include <new>
 #include <thread>
 #include <string>
 #include <map>
@@ -58,6 +60,7 @@
 #include "reshade/fx_runtime.h"
 #include "vk_sharpen.h"
 #include "vk_jobs.h"
+#include "vk_new.h"
 #include "vk_shader.h"
 #include "vk_state.h"
 #include "vk_texture.h"
@@ -760,9 +763,14 @@ std::vector<OccSlot> occ_slots(kOccSlots);
 uint64_t occ_seq = 0;
 OccSlot& occ_slot(uint64_t addr) { return occ_slots[(size_t)((addr >> 4) * 0x9E3779B97F4A7C15ull >> 50)]; }
 struct {
-    uint64_t real, zero, unknown, stale, lag, calls, polls, ns, sum, small, creal, czero, split, ahead, walks, walk_ns, copies, copied, fell_back;
+    uint64_t real, zero, unknown, stale, lag, calls, polls, ns, sum, small, creal, czero, split, ahead, copies, copied, fell_back;
 } occ_st;
 
+bool occ_log_on() {
+    static const bool on = env_on("RX_VK_OCC_LOG");
+    return on;
+}
+void occ_list_log();
 /// (longshot) occlusion_copy: the queries' results copied by the GPU at the end of the recording that ran them
 /// (vkCmdCopyQueryPoolResults, after the recording's end barrier) into a buffer in host memory, which occ_collect reads as plain
 /// memory. Read from the pool (vkGetQueryPoolResults), each query cost ~3.4 us in the driver on an Arc B580 (101.9154; the time
@@ -789,14 +797,10 @@ void occ_host_clear(uint64_t at, uint64_t k) {
     }
 }
 
-/// whether the switches ask for the occlusion queries (RX_VK_OCC_QUERIES, RX_VK_OCC_FIXED, as occ_queries_on reads them):
-/// makes nothing, so any thread may ask (the pool is made by occ_queries_on's first call, on the render thread's side)
-bool occ_queries_asked() {
-    static const bool asked = [] {
-        const char* e = getenv("RX_VK_OCC_QUERIES");
-        return !(e && atoi(e) == 0) && !getenv("RX_VK_OCC_FIXED");
-    }();
-    return asked;
+// Replay owns the pool. Submitting threads only read whether its one-time setup succeeded.
+std::atomic<bool> occ_pool_ready{false};
+bool occ_can_list() {
+    return occ_pool_ready.load(std::memory_order_acquire);
 }
 
 bool occ_queries_on() {
@@ -840,6 +844,7 @@ bool occ_queries_on() {
              occ_host ? "copied into host memory at each recording's end (occlusion_copy)"
                       : occ_copy_wanted() ? "read from the pool (occlusion_copy: no coherent host memory for the copies)"
                                           : "read from the pool");
+        occ_pool_ready.store(true, std::memory_order_release);
         return true;
     }();
     return on;
@@ -1043,9 +1048,8 @@ void occ_collect() {
     else occ_freeing.push_back({first, end - first, std::max(latest, occ_freeing.empty() ? 0 : occ_freeing.back().value)});
     occ_st.calls++;
     occ_st.ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
-    static const bool log_on = env_on("RX_VK_OCC_LOG");
     const uint64_t n = occ_st.real + occ_st.zero + occ_st.unknown + occ_st.stale;
-    if (log_on && n >= 5000) {
+    if (occ_log_on() && n >= 5000) {
         const uint64_t w = occ_st.real + occ_st.zero;
         uint64_t nd[3] = {0, 0, 0};   // (vk_draw.cpp: queries left unbegun, by why)
         occ_draw_counts(nd);
@@ -1053,7 +1057,7 @@ void occ_collect() {
              "%llu reported again first; written %.1f recordings after the report; %zu waiting; %llu reads (%llu wrote), %.1f us each; "
              "the others: %.0f samples on average, %llu under 64; runs with colour draws %llu (%llu of them 0); "
              "queries not begun: %llu draws returned before drawing, %llu with vertex input not all bound, %llu task batches; "
-             "%llu runs split by another queue's queries; %llu slots made visible ahead of a stopped queue (%llu walks, %.1f us each); "
+             "%llu runs split by another queue's queries; %llu slots made visible ahead of a stopped queue; "
              "%llu copies, %.1f queries each, %llu queries read from the pool after their copy (occlusion_copy)",
              (unsigned long long)w, (unsigned long long)occ_st.zero, w ? 100.0 * occ_st.zero / w : 0.0,
              (unsigned long long)occ_st.unknown, (unsigned long long)occ_st.stale, w ? (double)occ_st.lag / w : 0.0,
@@ -1061,10 +1065,10 @@ void occ_collect() {
              occ_st.polls ? occ_st.ns / 1e3 / occ_st.polls : 0.0, occ_st.real ? (double)occ_st.sum / occ_st.real : 0.0,
              (unsigned long long)occ_st.small, (unsigned long long)(occ_st.creal + occ_st.czero), (unsigned long long)occ_st.czero,
              (unsigned long long)nd[0], (unsigned long long)nd[1], (unsigned long long)nd[2], (unsigned long long)occ_st.split,
-             (unsigned long long)occ_st.ahead, (unsigned long long)occ_st.walks,
-             occ_st.walks ? occ_st.walk_ns / 1e3 / occ_st.walks : 0.0, (unsigned long long)occ_st.copies,
+             (unsigned long long)occ_st.ahead, (unsigned long long)occ_st.copies,
              occ_st.copies ? (double)occ_st.copied / occ_st.copies : 0.0, (unsigned long long)occ_st.fell_back);
         occ_st = {};
+        occ_list_log();
     }
 }
 
@@ -3048,9 +3052,8 @@ void occ_ahead_walk(const uint64_t* handles, int n, int cb, const uint8_t* p, F&
         }
     }
 }
-/// ... and the same from the list: the first at or after (cb, p) on
-template <class F>
-void occ_ahead_listed(const std::vector<uint64_t>& list, const uint64_t* handles, int cb, const uint8_t* p, F&& f) {
+/// The first word of the first report at or after (cb, p), or the end of the list
+size_t occ_ahead_first(const std::vector<uint64_t>& list, const uint64_t* handles, int cb, const uint8_t* p) {
     const uint64_t at = (uint64_t)cb, off = p ? (uint64_t)reinterpret_cast<uintptr_t>(p) - handles[cb] : 0;
     size_t lo = 0, hi = list.size() / 3;
     while (lo < hi) {
@@ -3058,23 +3061,79 @@ void occ_ahead_listed(const std::vector<uint64_t>& list, const uint64_t* handles
         if (list[3 * mid] < at || (list[3 * mid] == at && list[3 * mid + 1] < off)) lo = mid + 1;
         else hi = mid;
     }
-    for (size_t i = 3 * lo; i < list.size(); i += 3) f(list[i + 2]);
+    return 3 * lo;
 }
-// (the lists' storage: given back by the render thread once their submission is through submit_job, taken by the next submits,
-// so none is allocated once the first frames have grown them; a frame's submits are in flight at most)
+template <class F>
+void occ_ahead_listed(const std::vector<uint64_t>& list, const uint64_t* handles, int cb, const uint8_t* p, F&& f) {
+    for (size_t i = occ_ahead_first(list, handles, cb, p); i < list.size(); i += 3) f(list[i + 2]);
+}
+// (best-effort reuse: a finished job gives back its storage within the count and byte limits; a burst can need more lists)
+constexpr size_t kOccRetainListBytes = 128 * 1024, kOccRetainBytes = 1024 * 1024;
 std::mutex occ_lists_mu;
-std::vector<std::vector<uint64_t>> occ_lists;
+std::array<std::vector<uint64_t>, 32> occ_lists;
+size_t occ_lists_n = 0, occ_retained_bytes = 0;   // (occ_lists_mu)
+struct {
+    std::atomic<uint64_t> submits, submit_ns, recycle_ns, growths, failures;
+    std::atomic<size_t> live_bytes, peak_live_bytes;   // (completed lists in queued or replaying jobs)
+} occ_list_st;
+struct {
+    uint64_t calls, walks, lookups, empty, ns;
+} occ_ahead_st;   // (replay_mu)
+
 void occ_list_take(std::vector<uint64_t>& v) {
     std::lock_guard lk(occ_lists_mu);
-    if (occ_lists.empty()) return;
-    v.swap(occ_lists.back());
-    occ_lists.pop_back();
+    if (!occ_lists_n) return;
+    v.swap(occ_lists[--occ_lists_n]);
+    occ_retained_bytes -= v.capacity() * sizeof(uint64_t);
 }
 void occ_list_give(std::vector<uint64_t>& v) {
     if (!v.capacity()) return;
-    v.clear();
-    std::lock_guard lk(occ_lists_mu);
-    if (occ_lists.size() < 32) occ_lists.push_back(std::move(v));
+    const size_t bytes = v.capacity() * sizeof(uint64_t);
+    if (occ_log_on()) occ_list_st.live_bytes.fetch_sub(bytes, std::memory_order_relaxed);
+    if (bytes <= kOccRetainListBytes) {
+        std::lock_guard lk(occ_lists_mu);
+        if (occ_lists_n < occ_lists.size() && bytes <= kOccRetainBytes - occ_retained_bytes) {
+            v.clear();
+            v.swap(occ_lists[occ_lists_n++]);
+            occ_retained_bytes += bytes;
+            return;
+        }
+    }
+    std::vector<uint64_t>{}.swap(v);   // (release outside the recycler's lock)
+}
+bool occ_list_grow(std::vector<uint64_t>& v) {
+    if (occ_log_on()) occ_list_st.growths.fetch_add(1, std::memory_order_relaxed);
+    const size_t max = v.max_size();
+    if (max - v.size() >= 3) {
+        const NewNothrow nothrow;
+        try {
+            v.reserve(std::max(v.size() + 3, v.capacity() + std::min(v.capacity(), max - v.capacity())));
+            return true;
+        } catch (const std::bad_alloc&) {
+            // (the replay can walk this submission)
+        }
+    }
+    if (occ_log_on()) occ_list_st.failures.fetch_add(1, std::memory_order_relaxed);
+    std::vector<uint64_t>{}.swap(v);
+    return false;
+}
+void occ_list_log() {
+    size_t retained;
+    {
+        std::lock_guard lk(occ_lists_mu);
+        retained = occ_retained_bytes;
+    }
+    logf("vk: occlusion list totals: submit-side wait scan and list build %.3f ms over %llu submits; "
+         "replay-side reports made visible in %.3f ms over %llu calls (%llu full walks, %llu indexed lookups, %llu empty fast returns); "
+         "recycling %.3f ms; "
+         "%zu live bytes (%zu peak), %zu retained bytes, %llu allocation misses (%llu failures)",
+         occ_list_st.submit_ns.load(std::memory_order_relaxed) / 1e6,
+         (unsigned long long)occ_list_st.submits.load(std::memory_order_relaxed), occ_ahead_st.ns / 1e6,
+         (unsigned long long)occ_ahead_st.calls, (unsigned long long)occ_ahead_st.walks, (unsigned long long)occ_ahead_st.lookups,
+         (unsigned long long)occ_ahead_st.empty, occ_list_st.recycle_ns.load(std::memory_order_relaxed) / 1e6,
+         occ_list_st.live_bytes.load(std::memory_order_relaxed), occ_list_st.peak_live_bytes.load(std::memory_order_relaxed),
+         retained, (unsigned long long)occ_list_st.growths.load(std::memory_order_relaxed),
+         (unsigned long long)occ_list_st.failures.load(std::memory_order_relaxed));
 }
 /// (longshot) Work the replay holds back (its queue stopped at an event wait): handles[cb] from op p (null: its start) and the
 /// command buffers after it. Its samples-passed reports read "visible" until it is replayed: the slot may hold an older count,
@@ -3082,30 +3141,43 @@ void occ_list_give(std::vector<uint64_t>& v) {
 /// submit (RX_VK_OCC_LIST; null: its ops walked)
 void occ_visible_ahead(const uint64_t* handles, int n, int cb, const uint8_t* p, const std::vector<uint64_t>* list = nullptr) {
     if (!occ_pool) return;
+    const bool log_on = occ_log_on();
+    const auto t0 = log_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const int mode = list ? occ_list_mode() : 0;
-    if (mode == 1 && list->empty()) return;
-    const auto t0 = std::chrono::steady_clock::now();
+    const bool empty = mode == 1 && list->empty();
     if (mode == 1) {
-        occ_ahead_listed(*list, handles, cb, p, occ_slot_visible);
+        if (!empty) occ_ahead_listed(*list, handles, cb, p, occ_slot_visible);
     } else if (mode == 2) {
-        static std::vector<uint64_t> walked, listed;   // (replay_mu)
-        walked.clear(), listed.clear();
-        occ_ahead_walk(handles, n, cb, p, [](uint64_t a) { walked.push_back(a); });
-        occ_ahead_listed(*list, handles, cb, p, [](uint64_t a) { listed.push_back(a); });
+        size_t at = occ_ahead_first(*list, handles, cb, p);
+        const size_t listed = (list->size() - at) / 3;
+        size_t walked = 0, first = 0;
+        occ_ahead_walk(handles, n, cb, p, [&](uint64_t a) {
+            if (first == walked && at < list->size() && (*list)[at + 2] == a) first++;
+            if (at < list->size()) at += 3;
+            walked++;
+            occ_slot_visible(a);
+        });
         static bool told = false;
-        if (walked != listed && !told) {
+        if ((first != walked || first != listed) && !told) {
             told = true;
-            size_t i = 0;
-            while (i < walked.size() && i < listed.size() && walked[i] == listed[i]) i++;
             logf("vk: RX_VK_OCC_LIST=check: the list differs from the walk (command buffer %d of %d): %zu reports walked, %zu "
-                 "listed, the first difference at report %zu", cb, n, walked.size(), listed.size(), i);
+                 "listed, the first difference at report %zu", cb, n, walked, listed, first);
         }
-        for (uint64_t a : walked) occ_slot_visible(a);
+        static uint64_t compared = 0, empty_lists = 0;   // (once per submission held back at a wait: ahead_upto)
+        empty_lists += list->empty();
+        if (++compared == 1 || compared % 256 == 0 || (list->empty() && empty_lists == 1))
+            logf("vk: RX_VK_OCC_LIST=check: compared %llu submissions (%llu empty lists)",
+                 (unsigned long long)compared, (unsigned long long)empty_lists);
     } else {
         occ_ahead_walk(handles, n, cb, p, occ_slot_visible);
     }
-    occ_st.walks++;
-    occ_st.walk_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    if (log_on) {
+        occ_ahead_st.calls++;
+        occ_ahead_st.walks += mode != 1;
+        occ_ahead_st.lookups += mode == 2 || (mode == 1 && !empty);
+        occ_ahead_st.empty += empty;
+        occ_ahead_st.ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    }
 }
 nvn_p_wait_event wait_at(const uint8_t* p) {   // (p: a wait op)
     nvn_op_hdr h;
@@ -8431,7 +8503,7 @@ struct Job {
                                 // vk_dlssg.cpp dlssg_hold)
     int64_t game_wait = 0;      // (and how long it was held there, until the job was in the queue: below its cap, long)
     std::vector<uint64_t> occ_list;   // (a submit's samples-passed reports, listed at the submit: occ_visible_ahead)
-    bool occ_listed = false;          // (RX_VK_OCC_LIST off: not listed, walked)
+    bool occ_listed = false;          // (a complete list, which may be empty; otherwise replay walks)
 };
 std::mutex q_mu;
 std::condition_variable q_cv, q_space, q_idle;
@@ -9438,11 +9510,18 @@ void replay_thread_main() {
         else if (j.kind == JOB_REGISTER_TEXTURE || j.kind == JOB_REGISTER_SAMPLER) fa_window.regs++;
         else if (j.kind == JOB_TEXTURE_RELEASED || j.kind == JOB_PROGRAM_RELEASED) fa_window.releases++;
         switch (j.kind) {
-        case JOB_SUBMIT:
+        case JOB_SUBMIT: {
             memory_check_expect_capture(j.cap_seq);   // (RX_VK_MEM_CHECK: its take is of the capture its submit made)
             submit_job(j.handles, j.value, j.queue, j.turf_actor, j.occ_listed ? &j.occ_list : nullptr);
+            const bool log_recycle = j.occ_list.capacity() && occ_log_on();
+            const auto t0 = log_recycle ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             occ_list_give(j.occ_list);
+            if (log_recycle) {
+                const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+                occ_list_st.recycle_ns.fetch_add(ns, std::memory_order_relaxed);
+            }
             break;
+        }
         case JOB_PRESENT:   // (the frame's work whole before it is shown)
             if (present_held) held_present_run(true);   // (two presents ahead: the one before it first)
             if (cpu_wait_unmet()) {
@@ -9643,7 +9722,7 @@ BhWait bh_waits[256];
 size_t bh_waits_n = 0;
 std::unordered_map<uint64_t, uint32_t> bh_cpu_value;   // (the events the CPU has signalled, and their last value)
 /// (and, with occ_list, the submission's samples-passed reports listed in the same walk: occ_visible_ahead, RX_VK_OCC_LIST)
-void bh_note_waits(const uint64_t* handles, int n, std::vector<uint64_t>* occ_list = nullptr) {
+bool bh_note_waits(const uint64_t* handles, int n, std::vector<uint64_t>* occ_list = nullptr) {
     const int64_t t0 = bh_now();
     if (occ_list) occ_list->clear();
     for (int cb = 0; cb < n; cb++) {
@@ -9654,8 +9733,11 @@ void bh_note_waits(const uint64_t* handles, int n, std::vector<uint64_t>* occ_li
             std::memcpy(&h, o, sizeof h);
             if (h.op == NOP_END) break;
             uint64_t addr;
-            if (occ_list && occ_ahead_report(o, h, &addr))
-                occ_list->push_back((uint64_t)cb), occ_list->push_back((uint64_t)(o - base)), occ_list->push_back(addr);
+            if (occ_list && occ_ahead_report(o, h, &addr)) {
+                if (occ_list->capacity() - occ_list->size() < 3 && !occ_list_grow(*occ_list)) occ_list = nullptr;
+                if (occ_list)
+                    occ_list->push_back((uint64_t)cb), occ_list->push_back((uint64_t)(o - base)), occ_list->push_back(addr);
+            }
             if (h.op != NOP_WAIT_EVENT) continue;
             const auto w = payload<nvn_p_wait_event>(o + 8, h.size - 8);
             const auto it = bh_cpu_value.find(w.gpu);
@@ -9664,6 +9746,7 @@ void bh_note_waits(const uint64_t* handles, int n, std::vector<uint64_t>* occ_li
         }
     }
     bh_st.walk_ns += bh_now() - t0;
+    return occ_list != nullptr;
 }
 bool bh_signal_meets(uint64_t gpu, uint32_t value) {
     bh_cpu_value[gpu] = value;
@@ -9738,11 +9821,21 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
     Job j{JOB_SUBMIT};
     j.turf_actor = capture_turf_actor();
     memory_capture_submit();   // (the pages as they are now, on the game's thread: vk_memory.cpp)
-    // (RX_VK_OCC_LIST: its reports listed in the walk, in storage given back; none with the queries switched off: no pool
-    // to mark. The switches only: occ_queries_on makes the pool, not here)
-    j.occ_listed = occ_list_mode() != 0 && occ_queries_asked();
-    if (j.occ_listed) occ_list_take(j.occ_list);
-    bh_note_waits(handles, n, j.occ_listed ? &j.occ_list : nullptr);
+    // (RX_VK_OCC_LIST: list reports in the wait scan once replay has set up the query pool)
+    const bool occ_log = occ_log_on();
+    const int64_t occ_t0 = occ_log ? bh_now() : 0;
+    const bool list = occ_list_mode() != 0 && occ_can_list();
+    if (list) occ_list_take(j.occ_list);
+    j.occ_listed = bh_note_waits(handles, n, list ? &j.occ_list : nullptr);
+    if (occ_log) {
+        occ_list_st.submit_ns.fetch_add(bh_now() - occ_t0, std::memory_order_relaxed);
+        occ_list_st.submits.fetch_add(1, std::memory_order_relaxed);
+        const size_t bytes = j.occ_list.capacity() * sizeof(uint64_t);
+        const size_t live = occ_list_st.live_bytes.fetch_add(bytes, std::memory_order_relaxed) + bytes;
+        // (submit_order_mu serializes updates to the peak)
+        if (live > occ_list_st.peak_live_bytes.load(std::memory_order_relaxed))
+            occ_list_st.peak_live_bytes.store(live, std::memory_order_relaxed);
+    }
     j.cap_seq = memory_check_capture_seq();   // (RX_VK_MEM_CHECK: 0 unless it is set)
     j.handles.assign(handles, handles + std::max(n, 0));
     j.queue = queue;

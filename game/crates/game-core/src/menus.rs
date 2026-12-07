@@ -2344,8 +2344,9 @@ mod tests {
     }
 
     #[test]
-    fn where_the_menus_do_not_point_the_tracker_skips_the_map_page_and_keeps_the_screens_type() {
-        // (Linux: `tick` runs the tracker with the pointing off, only for the screen in front and the carousel; #3501)
+    fn where_the_menus_do_not_point_the_map_page_is_not_told_to_the_pointing_and_the_screens_type_is_kept() {
+        // (Linux: `tick` runs the tracker with the pointing off, for the screen in front and the carousel. The Map page
+        // still counts as a screen there (the next test), but `MAP_PAGE`, the pointing's, stays unset; #3501)
         let _alone = lock(&MENU_STATE);
         host_sys::fake::reset();
         host_sys::fake::map(0x8000_0000, 0x1000);

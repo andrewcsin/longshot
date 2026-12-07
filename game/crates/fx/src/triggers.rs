@@ -18,6 +18,10 @@
 //! callers (nine of the emitter axes', six of the angle fraction's, all direct calls) reads one before writing it
 //! (docs/dev/reference/native-fx/README.md). FPSR: [`crate::gate_open`].
 //!
+//! Patched code runs translated (native-hook's README): each hook answers only while [`native_hook::Stock`] says no
+//! ExeFS patch of the build writes its routine (layout.rs's `EMITTER_CODE`, `ANGLE_CODE`), asked before any guest read;
+//! otherwise the call runs lifted, counted with the reason "patched or unknown code".
+//!
 //! Check mode: the kernel's answer is kept aside, the regions the routine may write (found from its arguments: the
 //! emitter's two blocks of the object; the angle routine writes none a caller can see) copied, the lifted routine run
 //! from the hook (its own hook answering 0 meanwhile), and the lifted bytes compared with the copy as the kernel's
@@ -29,16 +33,16 @@ use std::thread::LocalKey;
 
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
-use native_hook::Regs;
 use native_hook::check::seen_diff;
 use native_hook::mem::{hook_read, host, mark, overlaps};
+use native_hook::{Regs, Stock};
 
 use crate::ffi::{self, AngleCall};
 use crate::layout::{
-    ANGLE_AXIS_X, ANGLE_FN, ANGLE_FRAME, ANGLE_HI_X, ANGLE_LO_X, ANGLE_MATRIX_X, ANGLE_POSITION_X, ANGLE_RESULT_V,
-    ANGLE_SIDE_X, ANGLE_SPREAD_V, ATAN_TABLE_BYTES, ATAN_TABLE_CELL, EMITTER_COPY, EMITTER_EARLY, EMITTER_EARLY_BYTES,
-    EMITTER_FN, EMITTER_MATRIX_X, EMITTER_OBJECT_X, EMITTER_OUT, EMITTER_OUT_BYTES, LISTENER_BYTES, MATRIX_BYTES,
-    NEAR_LIMIT_AT, POSITION_BYTES, SP,
+    ANGLE_AXIS_X, ANGLE_CODE, ANGLE_FN, ANGLE_FRAME, ANGLE_HI_X, ANGLE_LO_X, ANGLE_MATRIX_X, ANGLE_POSITION_X,
+    ANGLE_RESULT_V, ANGLE_SIDE_X, ANGLE_SPREAD_V, ATAN_TABLE_BYTES, ATAN_TABLE_CELL, EMITTER_CODE, EMITTER_COPY,
+    EMITTER_EARLY, EMITTER_EARLY_BYTES, EMITTER_FN, EMITTER_MATRIX_X, EMITTER_OBJECT_X, EMITTER_OUT, EMITTER_OUT_BYTES,
+    LISTENER_BYTES, MATRIX_BYTES, NEAR_LIMIT_AT, POSITION_BYTES, SP,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::{Mode, ab_off, gate_open};
@@ -290,7 +294,14 @@ struct Hook {
     k: Piece,
     at: u64,
     inside: &'static LocalKey<Cell<bool>>,
+    /// Whether its routine is the game's own (no ExeFS patch of the build writes it).
+    code: &'static Stock,
 }
+
+/// The emitter axes' routine, stock or patched (asked once).
+pub(crate) static EMITTER_STOCK: Stock = Stock::new(&EMITTER_CODE);
+/// The angle fraction's routine, stock or patched (asked once).
+pub(crate) static ANGLE_STOCK: Stock = Stock::new(&ANGLE_CODE);
 
 /// A whole function's hook.
 fn hook(
@@ -300,6 +311,11 @@ fn hook(
 ) -> i32 {
     let mode = crate::mode_at_call();
     if mode == Mode::Off || (mode == Mode::Check && h.inside.get()) {
+        return 0;
+    }
+    // (patched or unknown code runs translated, in check mode too: nothing to compare)
+    if !h.code.is_stock() {
+        stats::trigger_done(h.k, Err(Reason::Patched), 0);
         return 0;
     }
     let c = crate::ctx(cx);
@@ -373,8 +389,8 @@ fn check(h: &Hook, c: *mut Ctx, entry: &Regs, answer: Result<Answer, Reason>) ->
     i32::from(ran)
 }
 
-const EMITTER: Hook = Hook { k: Piece::Emitter, at: EMITTER_FN, inside: &EMITTER_INSIDE };
-const ANGLE: Hook = Hook { k: Piece::Angle, at: ANGLE_FN, inside: &ANGLE_INSIDE };
+const EMITTER: Hook = Hook { k: Piece::Emitter, at: EMITTER_FN, inside: &EMITTER_INSIDE, code: &EMITTER_STOCK };
+const ANGLE: Hook = Hook { k: Piece::Angle, at: ANGLE_FN, inside: &ANGLE_INSIDE, code: &ANGLE_STOCK };
 
 /// `fx.emitterAxes` (entry, can return), first in the emitter axes routine.
 pub(crate) fn on_emitter_axes(cx: &mut SiteCx<'_, '_>) -> i32 {

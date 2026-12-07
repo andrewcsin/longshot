@@ -7,6 +7,14 @@
 
 /// The reverb's buffer processor: `fx.reverb`'s function, run whole from its callback in check mode.
 pub(crate) const REVERB_FN: u64 = 0x8372_a5a0;
+/// Its length: 610 instructions (the lift's function table, `functions.txt`; the span the offline proof ran).
+pub(crate) const REVERB_FN_BYTES: u64 = 610 * 4;
+/// The sample helper it calls for two and four channels, which the kernel stands in for too (it calls nothing back
+/// through the game), and its length: 480 instructions (the lift's function table, as above).
+pub(crate) const REVERB_HELPER_FN: u64 = 0x8372_af30;
+pub(crate) const REVERB_HELPER_BYTES: u64 = 480 * 4;
+/// The code the reverb's kernel stands in for: the routine and its helper (`native_hook::Stock`).
+pub(crate) const REVERB_CODE: [(u64, u64); 2] = [(REVERB_FN, REVERB_FN_BYTES), (REVERB_HELPER_FN, REVERB_HELPER_BYTES)];
 
 /// Its arguments at entry: the effect object, the channel count (low 32 bits), the block of six sample-buffer
 /// addresses, the sample count (low 32 bits, signed).
@@ -79,6 +87,10 @@ pub(crate) const MONO_AT: u64 = 0x83e6_07fc;
 
 /// The routine: `fx.emitterAxes`'s function (check mode).
 pub(crate) const EMITTER_FN: u64 = 0x8012_ba70;
+/// Its length: 88 instructions (the lift's function table, `functions.txt`; the span the offline proof ran). It calls
+/// nothing, so it is the whole of the code the kernel stands in for (`native_hook::Stock`).
+pub(crate) const EMITTER_FN_BYTES: u64 = 88 * 4;
+pub(crate) const EMITTER_CODE: [(u64, u64); 1] = [(EMITTER_FN, EMITTER_FN_BYTES)];
 /// Its arguments: the object, the matrix (64 bytes: three axes and a position row).
 pub(crate) const EMITTER_OBJECT_X: usize = 0;
 pub(crate) const EMITTER_MATRIX_X: usize = 1;
@@ -96,6 +108,10 @@ pub(crate) const EMITTER_EARLY_BYTES: u64 = 8;
 
 /// The routine: `fx.angle`'s function (check mode).
 pub(crate) const ANGLE_FN: u64 = 0x806f_e5f0;
+/// Its length: 338 instructions (the lift's function table, `functions.txt`; the span the offline proof ran). It calls
+/// nothing, so it is the whole of the code the kernel stands in for (`native_hook::Stock`).
+pub(crate) const ANGLE_FN_BYTES: u64 = 338 * 4;
+pub(crate) const ANGLE_CODE: [(u64, u64); 1] = [(ANGLE_FN, ANGLE_FN_BYTES)];
 /// Its arguments: the point (three floats), the listener's 3x4 matrix, the two angle limits, the two axis numbers (low
 /// 32 bits each), and the spread (the low float of v0).
 pub(crate) const ANGLE_POSITION_X: usize = 0;

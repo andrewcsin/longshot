@@ -102,19 +102,20 @@ it was. Check mode compares FPSR and FPCR against the lifted code's: both leave 
 
 ## Code mods (ExeFS patches)
 
-Longshot has no way for a native hook to stand aside for a code mod that changes its routine (the cloth and the crowd
-have the same gap); for this round that is documented, not engineered, by decision. What a patch meets, file by file,
-when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS patch mods"), and at run time:
+Patched code runs translated (native-hook's README): a hook answers only while `native_hook::Stock` says no ExeFS
+patch of the build writes a byte of the code its kernel stands in for. What a patch meets, file by file, when the build
+collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS patch mods"), and at run time:
 
 - A patch that writes any word an `fx.*` site is found or placed by is refused whole: the build leaves that patch file
   out (the Mods tab says "cannot be applied"), whatever `HOS_NATIVE_FX` is. Every position of a signature or a guard
   counts, a masked one too. The emitter's signature covers its entry and +0x4, with a guard at +0x14. The angle
   signature covers its entry, with guards at +0xdc, +0xe0, +0x24c, +0x254, +0x25c and +0x264. A patch that makes
   a signature match a second place is also refused. Several files that only together stop a site stop the lift.
-- A patch that writes any other word of either wired trigger routine goes in. With `HOS_NATIVE_FX` on, the kernel
-  answers for the routine as shipped. `HOS_NATIVE_FX=0` runs the patched code. Check mode reports differences.
-- Whether such a patch should make the hooks stand aside, and how (the build leaving the site out for a patched
-  routine, or telling the game which functions code mods change), is a question for the maintainers.
+- A patch that writes any other word of a piece's code goes in, and that piece's every call runs the patched code
+  translated, counted in its `fx declines` line as "code: patched or unknown code" (in check mode too, uncompared).
+  A piece's code is its routine, whole (layout.rs's `EMITTER_CODE` and `ANGLE_CODE`: neither calls anything), and for
+  the reverb the routine and the sample helper its kernel stands in for (`REVERB_CODE`); the lengths are the lift's
+  function table's. A build with no patch ranges (`exefs_ranges.txt`) is unknown: every call runs translated.
 
 ## Used by / uses
 
@@ -130,7 +131,7 @@ cargo test -p fx
 ```
 
 On the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back against its
-kernel on the same bytes (guest memory at 64 GB and just below 2^39), the declines and their reasons, `HOS_AB`,
-flush-to-zero and FPSR, check mode's compare catching planted faults, the counts' lines, and the interfaces' layout
-against the C compiler's. Exactness against the game's own routines is held offline in an Arm emulator: it needs the
-game.
+kernel on the same bytes (guest memory at 64 GB and just below 2^39), the declines and their reasons, patched or
+unknown code left to the translation (each piece, check mode too), `HOS_AB`, flush-to-zero and FPSR, check mode's
+compare catching planted faults, the counts' lines, and the interfaces' layout against the C compiler's. Exactness
+against the game's own routines is held offline in an Arm emulator: it needs the game.

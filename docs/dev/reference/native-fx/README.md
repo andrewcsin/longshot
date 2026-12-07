@@ -161,8 +161,6 @@ The checks are not in this repository: they need a dump of the game.
 
 ## Open points
 
-- A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
-  would still answer for them (the crate's README says what an ExeFS patch meets).
 - The reverb's hook is not installed (no row in `ENGINE`, no site row): every reverb call runs lifted. Wired again,
   its kernel would need AVX2 and FMA, and on a CPU without them every reverb call would still run lifted.
 - In the play check runs made while it was wired, the reverb declined every call before comparison. The [crate

@@ -207,6 +207,13 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     reverb::KERNEL.set(reverb::real_kernel);
     ffi::FAST.set(None);
     triggers::KERNELS.set(triggers::Kernels::REAL);
+    // (the pieces' code stock: no patch ranges written, asked here once so the answer holds when a test empties the
+    // stand-in host again; a test of patched code publishes others and forgets)
+    host_sys::info::set_exefs_writes(Some(Vec::new()));
+    for code in [&triggers::EMITTER_STOCK, &triggers::ANGLE_STOCK, &reverb::STOCK] {
+        code.forget();
+        assert!(code.is_stock());
+    }
     g
 }
 

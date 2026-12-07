@@ -88,6 +88,9 @@ pub(crate) enum Reason {
     Axis,
     /// A trigger kernel declined a call with a NaN or an infinity among its inputs.
     NonFinite,
+    /// The piece's code is not known to be the game's own: an ExeFS patch of the build writes a byte of it, or the build
+    /// published no patch ranges (`native_hook::Stock`). The translated code runs, patched or not.
+    Patched,
     /// The reverb kernel's reason, by its lowest bit.
     Kernel(u32),
     /// A trigger kernel declined a call otherwise (outside its ordinary domain: a subnormal or out-of-range value, a
@@ -97,7 +100,7 @@ pub(crate) enum Reason {
 
 const NAMED: usize = 8;
 /// The hook's reasons, then one a reverb kernel bit, then the trigger kernels' decline.
-const HOOK: usize = 10;
+const HOOK: usize = 11;
 const REASONS: usize = HOOK + REVERB_WHY.len() + 1;
 const COUNTS: usize = NAMED + REASONS;
 
@@ -115,6 +118,7 @@ impl Reason {
                 Reason::Align => 7,
                 Reason::Axis => 8,
                 Reason::NonFinite => 9,
+                Reason::Patched => 10,
                 Reason::Kernel(bits) => HOOK + (bits.trailing_zeros() as usize).min(REVERB_WHY.len() - 1),
                 Reason::Declined => HOOK + REVERB_WHY.len(),
             }
@@ -132,6 +136,7 @@ impl Reason {
             7 => ("call: a buffer or a line not 4-byte aligned", Class::Call),
             8 => ("call: an axis number above 2", Class::Call),
             9 => ("kernel: a NaN or an infinity among the inputs", Class::Kernel),
+            10 => ("code: patched or unknown code", Class::Call),
             k if k - HOOK < REVERB_WHY.len() => (REVERB_WHY[k - HOOK], Class::Kernel),
             _ => ("kernel: outside its ordinary domain", Class::Kernel),
         };

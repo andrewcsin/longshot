@@ -22,6 +22,10 @@
 //! calls through the audio effect table's slot, in the audio engine's workers) read memory and preserved state after
 //! it (docs/dev/reference/native-fx/README.md). FPSR: [`crate::gate_open`].
 //!
+//! Patched code runs translated (native-hook's README): the hook answers only while [`STOCK`] says no ExeFS patch of
+//! the build writes the routine or its helper (layout.rs's `REVERB_CODE`), asked before any guest read; otherwise the
+//! call runs lifted, counted with the reason "patched or unknown code".
+//!
 //! Check mode: the regions the routine may write, from its arguments (the object's reverb part, the buffers in use,
 //! and unless muted every line of each stage that runs, whole), copied; the kernel run and its bytes kept aside; the
 //! entry bytes put back; the lifted routine run from the hook (its own hook answering 0 meanwhile); the
@@ -32,16 +36,17 @@ use core::cell::Cell;
 
 use game_sites::SiteCx;
 use host_sys::ctx::Ctx;
-use native_hook::Regs;
 use native_hook::check::seen_diff;
 use native_hook::mem::{host, mark, overlaps};
+use native_hook::{Regs, Stock};
 
 use crate::ffi::{self, CHANNELS, FLAGS_SET, ReverbConstants};
 use crate::layout::{
     BLOCK_BYTES, CELL, CELL4, COUNT_MAX, EFFECT_BYTES, EFFECT_FROM, FOLD_AT, LINE_MAX, MIX_AT, MONO_AT, MUTE, ON,
-    PART_BYTES, REVERB_BLOCK_X, REVERB_CHANNELS_X, REVERB_COUNT_X, REVERB_EFFECT_X, REVERB_FN, REVERB_FRAME, S1_CELLS,
-    S1_CELLS_LEN, S1_CELLS_READ, S1_CELLS_WRITE, S1_LEN, S1_LINE, S1_POS, S1_STATE, S2_A_LEN, S2_A_LINE, S2_A_POS,
-    S2_B_LEN, S2_B_LINE, S2_B_POS, S2_CELLS, S2_CELLS_LEN, S2_CELLS_POS, S2_STATE, SP, STAGE1_ON, STAGE2_ON, TABLE_AT,
+    PART_BYTES, REVERB_BLOCK_X, REVERB_CHANNELS_X, REVERB_CODE, REVERB_COUNT_X, REVERB_EFFECT_X, REVERB_FN,
+    REVERB_FRAME, S1_CELLS, S1_CELLS_LEN, S1_CELLS_READ, S1_CELLS_WRITE, S1_LEN, S1_LINE, S1_POS, S1_STATE, S2_A_LEN,
+    S2_A_LINE, S2_A_POS, S2_B_LEN, S2_B_LINE, S2_B_POS, S2_CELLS, S2_CELLS_LEN, S2_CELLS_POS, S2_STATE, SP, STAGE1_ON,
+    STAGE2_ON, TABLE_AT,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::{Mode, ab_off, gate_open};
@@ -449,6 +454,10 @@ fn params_changed(p: &Plan) -> bool {
     })
 }
 
+/// The reverb's routine and helper, stock or patched (asked once).
+#[cfg_attr(not(test), allow(dead_code, reason = "unwired after every observed play call declined; exercised offline"))]
+pub(crate) static STOCK: Stock = Stock::new(&REVERB_CODE);
+
 /// `fx.reverb` (entry, can return), first in the reverb's buffer processor.
 #[cfg_attr(not(test), allow(dead_code, reason = "unwired after every observed play call declined; exercised offline"))]
 pub(crate) fn on_reverb(cx: &mut SiteCx<'_, '_>) -> i32 {
@@ -459,11 +468,17 @@ pub(crate) fn on_reverb(cx: &mut SiteCx<'_, '_>) -> i32 {
     if mode == Mode::Off {
         return 0;
     }
+    let k = Piece::Reverb;
+    stats::count(k, S::Calls, 1);
+    // (patched or unknown code runs translated, in check mode too: nothing to compare)
+    if !STOCK.is_stock() {
+        stats::lifted(k, Reason::Patched);
+        stats::call_done();
+        return 0;
+    }
     let c = crate::ctx(cx);
     // SAFETY: the running hook's context.
     let entry = unsafe { Regs::load(c) };
-    let k = Piece::Reverb;
-    stats::count(k, S::Calls, 1);
     if mode == Mode::Check {
         return check(c, &entry);
     }

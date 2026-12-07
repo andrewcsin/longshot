@@ -12,10 +12,12 @@ use game_sites::{Handler, SiteId};
 use host_sys::Ctx;
 use host_sys::call::CallResult;
 use host_sys::fake;
+use native_hook::Stock;
 
 use crate::ffi::{self, AngleCall, ReverbConstants};
 use crate::layout::{
-    ANGLE_FN, ATAN_TABLE_CELL, BUILD, EMITTER_FN, FOLD_AT, MIX_AT, MONO_AT, NEAR_LIMIT_AT, REVERB_FN, TABLE_AT,
+    ANGLE_FN, ATAN_TABLE_CELL, BUILD, EMITTER_CODE, EMITTER_FN, FOLD_AT, MIX_AT, MONO_AT, NEAR_LIMIT_AT, REVERB_CODE,
+    REVERB_FN, TABLE_AT,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::{Mode, reverb, test_start, triggers};
@@ -960,6 +962,102 @@ fn the_trigger_declines_keep_their_reasons() {
     assert!(angle.contains("call: an axis number above 2") && angle.contains("a NaN or an infinity"), "{angle}");
     let emitter = lines.iter().find(|l| l.starts_with("fx declines emitter axes")).expect("the emitter's line");
     assert!(emitter.contains("kernel: outside its ordinary domain"), "{emitter}");
+}
+
+// ---- patched code ----
+
+/// A build's patch ranges as the host publishes them (`None`: unknown).
+type Writes = Option<Vec<(u64, u64)>>;
+
+/// The build's patch ranges published as `writes`, and the piece asked again.
+fn publish(writes: Writes, code: &Stock) {
+    host_sys::info::set_exefs_writes(writes);
+    code.forget();
+}
+
+/// The ranges a piece is tried under, and whether it answers: a patch of the last byte of its last span (patched), no
+/// ranges (an older build: unknown), none written (stock).
+fn patch_cases(code: &Stock) -> [(Writes, bool); 3] {
+    let &(a, n) = code.spans().last().unwrap();
+    let last = a + n - 1;
+    [(Some(vec![(last, last + 1)]), false), (None, false), (Some(vec![]), true)]
+}
+
+#[test]
+fn patched_or_unknown_code_leaves_the_trigger_calls_to_the_lifted_code() {
+    let _g = test_start(Mode::On);
+    for (writes, answers) in patch_cases(&triggers::EMITTER_STOCK) {
+        fresh();
+        let mut c = emitter();
+        publish(writes, &triggers::EMITTER_STOCK);
+        let before = snap(&c);
+        assert_eq!(run("fx.emitterAxes", &mut c), i32::from(answers));
+        assert_eq!(snap(&c), before, "every register as it was");
+        if !answers {
+            assert_eq!(fake::read(LINK, 0x300), [0u8; 0x300], "nothing written");
+            assert!(fake::marks().is_empty());
+        }
+    }
+    for (writes, answers) in patch_cases(&triggers::ANGLE_STOCK) {
+        fresh();
+        let mut c = angle(0, 1, 0.5);
+        publish(writes, &triggers::ANGLE_STOCK);
+        let mut before = snap(&c);
+        if answers {
+            before.vreg[0] = [u64::from(angle_want(&c).unwrap()), 0];
+        }
+        assert_eq!(run("fx.angle", &mut c), i32::from(answers));
+        assert_eq!(snap(&c), before, "declined: v0 too as it was");
+        assert!(fake::marks().is_empty());
+    }
+    for k in [Piece::Emitter, Piece::Angle] {
+        assert_eq!((stats::total(k, S::Native), stats::total_why(k, Reason::Patched)), (1, 2), "{}", k.name());
+    }
+    crate::end();
+    let lines: Vec<String> = fake::log_lines().into_iter().map(|(_, l)| l).collect();
+    assert!(
+        lines.iter().any(|l| l.starts_with("fx declines emitter axes") && l.contains("patched or unknown code")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn check_mode_leaves_patched_code_to_the_lifted_code_uncompared() {
+    let _g = test_start(Mode::Check);
+    let mut c = emitter();
+    lifted_emitter(emitter_want());
+    let (a, n) = EMITTER_CODE[0];
+    publish(Some(vec![(a + n - 1, a + n)]), &triggers::EMITTER_STOCK);
+    assert_eq!(run("fx.emitterAxes", &mut c), 0, "the lifted routine runs on its own");
+    assert_eq!(fake::read(LINK, 0x300), [0u8; 0x300], "not run from the hook");
+    assert_eq!(stats::total(Piece::Emitter, S::Checked), 0);
+    assert_eq!(stats::total_why(Piece::Emitter, Reason::Patched), 1);
+}
+
+#[test]
+fn patched_or_unknown_code_leaves_the_reverb_call_to_the_lifted_code() {
+    let _g = test_start(Mode::On);
+    assert_eq!(reverb::STOCK.spans(), REVERB_CODE, "the routine and its helper");
+    for (writes, answers) in patch_cases(&reverb::STOCK) {
+        fresh();
+        let mut c = reverb(6);
+        publish(writes, &reverb::STOCK);
+        let entry = reverb_bytes();
+        let before = snap(&c);
+        // (below AVX2 and FMA the stock call runs lifted too, for the kernel's reason)
+        assert_eq!(run("fx.reverb", &mut c), i32::from(answers && fast()));
+        assert_eq!(snap(&c), before, "every register as it was");
+        if !answers {
+            assert_eq!(reverb_bytes(), entry, "nothing written");
+            assert!(fake::marks().is_empty());
+        }
+    }
+    assert_eq!(stats::total_why(Piece::Reverb, Reason::Patched), 2);
+    // (a patch of the helper's first byte: the helper is the reverb's code too)
+    let mut c = reverb(6);
+    publish(Some(vec![(REVERB_CODE[1].0, REVERB_CODE[1].0 + 1)]), &reverb::STOCK);
+    assert_eq!(run("fx.reverb", &mut c), 0);
+    assert_eq!(stats::total_why(Piece::Reverb, Reason::Patched), 3);
 }
 
 // ---- the counts ----

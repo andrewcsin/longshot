@@ -10,7 +10,7 @@ use crate::declines::{Class, KEYS, Noted, Table, Why};
 use crate::mem::{self, record_u16s, span, top_u16, u16_span};
 use crate::regs::{FPCR_NOT_PLAIN, FPSR_FLAGS, Regs, lo64};
 use crate::stats::{FLUSH_CALLS, LINE_MAX, LOG_NS, Lines, Local, Totals};
-use crate::{Mode, read_mode, switch_on};
+use crate::{Mode, Stock, read_mode, switch_on};
 
 /// 64 GB: where the game's heap starts.
 const HEAP: u64 = 0x10_0000_0000;
@@ -406,4 +406,27 @@ fn the_mode_is_read_by_the_switches_rule() {
     }
     fake::set_switch("HOS_NATIVE_AREA", " Check");
     assert_eq!(read_mode("HOS_NATIVE_AREA"), Mode::Check);
+}
+
+#[test]
+fn a_piece_is_stock_only_where_the_build_says_no_patch_writes_its_code() {
+    static CODE: [(u64, u64); 2] = [(0x8000_1000, 0x40), (0x8000_2000, 0x10)];
+    let piece = Stock::new(&CODE);
+    fake::reset();
+    host_sys::info::set_exefs_writes(None);
+    assert!(!piece.is_stock(), "no ranges (an older build): not known to be stock");
+    let cases = [
+        (vec![], true),
+        (vec![(0x8000_103f, 0x8000_1040)], false),
+        (vec![(0x8000_1040, 0x8000_2000)], true),
+        (vec![(0x8000_200f, 0x8000_2010)], false),
+    ];
+    for (writes, stock) in cases {
+        host_sys::info::set_exefs_writes(Some(writes));
+        piece.forget();
+        assert_eq!(piece.is_stock(), stock);
+    }
+    host_sys::info::set_exefs_writes(Some(vec![]));
+    assert!(!piece.is_stock(), "the first answer is kept");
+    assert_eq!(piece.spans(), &CODE);
 }

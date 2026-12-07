@@ -78,6 +78,7 @@ BOUNDARY_OK = {
     "vk_progcache.cpp": "program_cache_borrow's and a partial record's own modules and layouts, which no recorded command uses",
     "vk_headset.cpp": "the headset's thread: its own command pool, buffer and fence, which no recorded command uses",
     "vk_paint.cpp": "its own textures' views and descriptor sets, which only its direct recordings use",
+    "engine_api.cpp": "engine command lists own their per-thread pools and buffers outside the replay recorder (no deferred replay packet uses them)",
 }
 # (the names a boundary has: a new one in a vk_work.h file must be in RX_REC_BOUNDARIES)
 BOUNDARY_NAME = re.compile(r"\b(vk(?:Begin|End|Reset)\w*|vkQueue\w+|vkWait\w+|vkDeviceWaitIdle|vkDestroy\w+|vkFree\w+|"

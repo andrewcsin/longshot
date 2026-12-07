@@ -221,8 +221,8 @@ void gpu_copies() {
 }
 // (vk_direct_ctx.h's STREAM_OBJECT: the stream block's object, here the one stream's; the ring cut below holds ReplayStream)
 #define STREAM_OBJECT(name, ...) __VA_ARGS__& name() { static __VA_ARGS__ object; return object; }
-''' + "%RING%" + "%GUARD%" + r'''
 void state_gens_fresh(NvnState&, uint64_t*) {}   // (ReplayStream's own state's generations: none kept here)
+''' + "%RING%" + "%GUARD%" + r'''
 // (the stream block's reports and the recording's queries, as the checks below read them)
 std::deque<OccReport>& occ_pending = rstream().occ_pending;
 uint64_t& occ_part_lo = rstream().occ_part_lo;

@@ -145,7 +145,7 @@ def check_sources():
         if not shape or shape.group(1) != count:
             bad.append("vk_work.h: %s is not counted as %s, then the driver's call: %s" % (f, count or "nothing", body))
     for want in ("struct WorkMarks {", "extern const uint32_t work_marks_tls_slot;", "WorkMarks& work_marks_slow();",
-                 "inline WorkMarks& work_marks() {", "void* p = c ? c->slots[work_marks_tls_slot] : nullptr;",
+                 "inline WorkMarks& work_marks() {", "if (void* p = c->slots[work_marks_tls_slot]) [[likely]] return *static_cast<WorkMarks*>(p);",
                  "inline void note_work() { work_marks().epoch++; }",
                  "inline void note_other_work(WorkMarks& w) { w.epoch++, w.other_since_barrier = true; }",
                  "inline void note_other_work() { note_other_work(work_marks()); }"):

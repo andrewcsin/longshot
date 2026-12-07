@@ -109,6 +109,7 @@ static VkDescriptorImageInfo descriptor(bool table, bool compare, VkFormat forma
     const VkImageView dummy_view = compare ? comparison_dummy : color_dummy;
     Output out;
     auto* tm_sampled = &draw_sampled();
+    auto& dsamp = draw_sampled();
     const bool tm_defer = false;
     [[maybe_unused]] bool upload_defer_ok = false;
     bool have_prev = false;

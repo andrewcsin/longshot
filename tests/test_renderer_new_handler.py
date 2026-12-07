@@ -68,7 +68,7 @@ def check_sites(main):
         raise SystemExit("FAIL: the host's out_of_memory is not hos_alloc_gave_up's line, notice and stop")
     replay = read("gpu/vk/vk_replay.cpp")
     # (the recorder's frame note may come between: it allocates nothing the check would be about)
-    if not re.search(r"presents\+\+;\n\s*(?:presents_now = presents|presents_now\.store\(presents, std::memory_order_relaxed\));\n(?:\s*rec::note_frame\(\);[^\n]*\n)?\s*new_refuse_test\(presents\);",
+    if not re.search(r"presents\+\+;\n(?:\s*census_present\(\);[^\n]*\n)?\s*(?:presents_now = presents|presents_now\.store\(presents, std::memory_order_relaxed\));\n(?:\s*rec::note_frame\(\);[^\n]*\n)?\s*new_refuse_test\(presents\);",
                      replay):
         raise SystemExit("FAIL: HOS_TEST_ALLOC_REFUSE's allocation (new_refuse_test) is not run at the replay's present")
 

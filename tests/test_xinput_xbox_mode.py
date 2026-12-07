@@ -24,7 +24,6 @@ python -I -B tests/test_xinput_xbox_mode.py [--cc gcc]
 import argparse
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,6 +31,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
+from compiler_command import compiler_command, parse_compiler   # noqa: E402
 from area_settings import HOS_SETTING_C   # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -227,19 +227,22 @@ def build(cc, tmp, name, main_src):
     src = Path(tmp) / (name + ".c")
     src.write_text(code, encoding="utf-8")
     exe = Path(tmp) / (name + ".exe")
-    subprocess.run([cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+    subprocess.run([*cc, "-std=c11", "-include", ENV_ON_H, "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                     "-Wno-unused-variable", "-o", str(exe), str(src)], check=True)
     return exe
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "cc")
+    p.add_argument("--cc", help="the C compiler (a command with its arguments too); default $CC, else gcc or clang")
     a = p.parse_args()
+    cc = parse_compiler(a.cc) if a.cc else compiler_command("CC", "gcc", "clang", "cc")
+    # (the programs check pads_read with HOS_XINPUT off, as a player has it: a setting of the caller's must not turn it on)
+    env = {k: v for k, v in os.environ.items() if k.upper() != "HOS_XINPUT"}
     failed = False
     with tempfile.TemporaryDirectory(prefix="longshot-xinput-xbox-mode-") as tmp:
         for name, src in (("xbox_mode", MAIN), ("no_api", MAIN_NO_API)):
-            r = subprocess.run([str(build(a.cc, tmp, name, src))], capture_output=True, text=True)
+            r = subprocess.run([str(build(cc, tmp, name, src))], capture_output=True, text=True, env=env)
             sys.stdout.write(r.stdout)
             sys.stderr.write(r.stderr)
             failed |= r.returncode != 0

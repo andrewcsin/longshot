@@ -511,6 +511,18 @@ static void biquad_one_input(void) {
     CHECK(fabsf(mixes[M].buf[0][0] - 0.25f) < 1e-4f && fabsf(mixes[M].buf[1][0] - 0.25f) < 1e-4f);
 }
 
+/* A delay added for six channels, given a map of three (a count it cannot take) before its first update: it runs on
+   its most, six, at that first update, on the lines made before the lock (the first echo two frames on). */
+static void delay_three_channels_first(void) {
+    reset(6);
+    CHECK(call(ADD_DELAY, 0, EFFECT, (uintptr_t)work, sizeof work, MIX, 100000000ull, 6) == 0);
+    call(DELAY_IO, EFFECT, (uintptr_t)ins, (uintptr_t)outs, 3, 0, 0, 0);
+    call(DELAY_TIME, EFFECT, 10000000ull, 0, 0, 0, 0, 0);   /* 10 ms: 2 frames */
+    with_float(DELAY_IN_GAIN, 1.0f);
+    update();
+    CHECK(echo_frame(0.5f, 10) == 2);
+}
+
 /* The update's time, which the mixer's 50 ms fallback counts from: read under the mixer's lock, after the lines it
    made (a slow allocation does not make a finished update look overdue). */
 static void update_time(void) {
@@ -550,6 +562,7 @@ int main(int argc, char **argv) {
     biquad_removed_and_released();
     biquad_one_input();
     update_time();
+    delay_three_channels_first();
     CHECK(made_locked == 0);   /* (every line made before the update took the mixer's lock) */
     puts("ok: reverb, delay and biquad filter on a sub mix");
     return 0;

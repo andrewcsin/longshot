@@ -1046,10 +1046,11 @@ static void fx_commit(void) {   /* RequestUpdateAudioRenderer: each effect's par
         const uint8_t pending = e->is_new ? FX_INITIALIZED : *rs;   /* (what the renderer has not acted on yet) */
         const uint8_t sent = *fx_state(&e->sdk, e->kind);
         e->ren = e->sdk;
-        if (e->is_new) *rs = FX_INITIALIZED;
-        else if (e->kind == FXK_BIQUAD) *rs = fx_pending(pending, sent);
-        else   /* (channels it cannot take: as the SDK, its most, the state kept) */
-            *rs = fx_fix_channels(&e->ren, e->kind) ? fx_pending(pending, sent) : pending;
+        if (e->kind == FXK_BIQUAD) *rs = e->is_new ? FX_INITIALIZED : fx_pending(pending, sent);
+        else {   /* (channels it cannot take: as the SDK, its most, the state kept; as fx_stage made its lines for) */
+            const int valid = fx_fix_channels(&e->ren, e->kind);
+            *rs = e->is_new ? FX_INITIALIZED : valid ? fx_pending(pending, sent) : pending;
+        }
         e->is_new = 0;
         e->r_enabled = e->enabled;
         *fx_state(&e->sdk, e->kind) = FX_UPDATED;

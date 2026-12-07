@@ -785,18 +785,16 @@ impl Content {
             }
             if !out.iter().any(|(k, _)| routines[*k].actor == r.actor) {
                 let schedule = files.schedule_of(game_actor).map_err(fail)?;
-                // (the patch the schedule's ops make must be one the patch reader takes: its ops and its bytes, with
-                // room for the file's own lines; a schedule of many states and settings can pass either)
-                let ops = Self::schedule_ops(r, &schedule);
-                let bytes = ops.iter().map(|o| o.len() + 4).sum::<usize>() + 4096;
-                if ops.len() > crate::patch::OPS || bytes >= crate::patch::MAX {
+                // (the patch file the stage writes for it must be one the patch reader takes, its ops and its bytes:
+                // a schedule of many states and settings can pass either)
+                let (file, ops) = schedule_patch_file(own.is_some(), r, &schedule);
+                if ops > crate::patch::OPS || file.0.len() >= crate::patch::MAX {
                     return Err(fail(format!(
-                        "the schedule of {game_actor} has too many states and settings for one patch ({} ops, about \
-                         {} KiB; a patch holds {} ops under {} KiB): fewer actions",
-                        ops.len(),
-                        bytes >> 10,
+                        "the schedule of {game_actor} has too many states and settings for one patch ({ops} ops, {} \
+                         bytes; a patch holds {} ops, under {} bytes): fewer actions",
+                        file.0.len(),
                         crate::patch::OPS,
-                        crate::patch::MAX >> 10
+                        crate::patch::MAX
                     )));
                 }
                 out.push((i, schedule));
@@ -1013,7 +1011,7 @@ impl Content {
         each.extend(s.conditional.iter().enumerate().map(|(n, has)| (format!("ConditionalSchedule/{n}"), Some(*has))));
         for (k, (at, has)) in each.into_iter().enumerate() {
             // (each action's Setting: the game's ([`game_setting`]) and the action's own over it. A value whose type
-            // the JSON tells (a bool, a string, an int) is written in the list; the others (most of the game's, U32
+            // the JSON tells (a bool, a string, an int, a null) is written in the list; the others (most of the game's, U32
             // hashes) are added after it with their type)
             let game = s.game_actions.get(k).map_or(&[][..], Vec::as_slice);
             let mut slots = Vec::new();
@@ -1030,11 +1028,12 @@ impl Content {
                 b.s("{\"Setting\": {");
                 let mut any = 0;
                 for (key, v, t) in setting {
-                    if matches!(t, "bool" | "string" | "int") {
+                    if matches!(t, "bool" | "string" | "int" | "null") {
                         b.sep(&mut any, ", ");
                         b.js(&key);
                         b.s(&format!(": {v}"));
-                    } else {
+                    } else if !key.is_empty() {
+                        // (an empty key has no path: a typed value under one stays out)
                         let key = key.replace('~', "~0").replace('/', "~1");
                         let path = json_str(format!("{at}/ActionSchedule/{i}/Setting/{key}").as_bytes());
                         later.push(format!("{{\"op\": \"add\", \"path\": {path}, \"value\": {v}, \"type\": \"{t}\"}}"));
@@ -1070,20 +1069,7 @@ impl Content {
             if own_actor(self, r.actor).is_some() {
                 continue;
             }
-            let mut b = Buf::default();
-            b.s(&format!(
-                "{{\"description\": \"the content stage: the {} of {}\", \"target\": ",
-                r.decl.kind.name(),
-                r.actor
-            ));
-            b.js(&s.file);
-            b.s(", \"ops\": [");
-            for (n, op) in Self::schedule_ops(r, s).iter().enumerate() {
-                b.s(if n > 0 { ",\n  " } else { "\n  " });
-                b.s(op);
-            }
-            b.s("\n]}\n");
-            o.emit(format!("patches/schedule-{k}.json"), b);
+            o.emit(format!("patches/schedule-{k}.json"), schedule_patch_file(false, r, s).0);
             k += 1;
         }
     }
@@ -1483,14 +1469,32 @@ impl Content {
 /// A routine's schedule as an actor's own AIScheduleRef component: its spec line and its patch.
 fn schedule_patch(o: &mut Out<'_>, e: &Decl, spec: &mut String, routine: &Routine<'_>, schedule: &GameSchedule) {
     spec.push_str(&format!("component AIScheduleRef packs/{}/AIScheduleRef.json\n", e.name));
-    let mut p = Buf::default();
-    p.s("{\"target\": \"component\", \"ops\": [");
-    for (n, op) in Content::schedule_ops(routine, schedule).iter().enumerate() {
-        p.s(if n > 0 { ",\n  " } else { "\n  " });
-        p.s(op);
+    o.emit(format!("packs/{}/AIScheduleRef.json", e.name), schedule_patch_file(true, routine, schedule).0);
+}
+
+/// A routine's schedule as the patch file the stage writes, and its ops' count: a keys patch of the game actor's
+/// schedule file, or (`own`: a mod's own actor) the ops of its pack's AIScheduleRef component
+/// ([`Content::schedule_ops`]).
+fn schedule_patch_file(own: bool, r: &Routine<'_>, s: &GameSchedule) -> (Buf, usize) {
+    let mut b = Buf::default();
+    if own {
+        b.s("{\"target\": \"component\", \"ops\": [");
+    } else {
+        b.s(&format!(
+            "{{\"description\": \"the content stage: the {} of {}\", \"target\": ",
+            r.decl.kind.name(),
+            r.actor
+        ));
+        b.js(&s.file);
+        b.s(", \"ops\": [");
     }
-    p.s("\n]}\n");
-    o.emit(format!("packs/{}/AIScheduleRef.json", e.name), p);
+    let ops = Content::schedule_ops(r, s);
+    for (n, op) in ops.iter().enumerate() {
+        b.s(if n > 0 { ",\n  " } else { "\n  " });
+        b.s(op);
+    }
+    b.s("\n]}\n");
+    (b, ops.len())
 }
 
 /// A patrol or a schedule: who walks, in which map file, and what it does through the day.
@@ -2225,6 +2229,8 @@ mod tests {
             "Action1",
             vec![
                 ("ArrivalAS", Node::string("Sit")),
+                // (an empty key: a uint under it would need a path, so it stays out)
+                ("", Node::UInt(4)),
                 ("Emotion", Node::UInt(7)),
                 ("GatheringStateType", Node::UInt(3)),
                 ("IsAlignmentWaitPosition", Node::Bool(true)),
@@ -2244,6 +2250,8 @@ mod tests {
                 ("Nested", dict(vec![])),
                 ("Nothing", Node::Null),
                 ("NotText", Node::String(vec![b'A', 0xFF])),
+                // (an empty key: a null under it is written in the list, which needs no path)
+                ("", Node::Null),
             ],
         );
         // (a key that is not UTF-8: no patch can name it)
@@ -2276,12 +2284,14 @@ mod tests {
         assert_eq!(walk.get("Nothing"), Some(&Node::Null));
         assert_eq!(walk.get("NotText"), None);
         assert_eq!(walk.get([b'K', 0xFE]), None);
+        assert_eq!(walk.get(""), Some(&Node::Null), "a null under an empty key, in the list");
         assert_eq!(walk.get("WaitMovePostTalkTime"), Some(&Node::Int(0)), "the walk's own when the game's has none");
         // (the places: from the game's place, its arrival, gathering and rain left out, the schedule's own over it)
         let there = setting(1);
         assert_eq!(there.get("ArrivalAS"), Some(&Node::string("Act_Think_Wait")));
         assert_eq!(there.get("Emotion"), Some(&Node::UInt(7)));
         assert_eq!(there.get("PostureTypeWhenWait"), Some(&Node::UInt(9)), "the posture of the game's place");
+        assert_eq!(there.get(""), None, "a uint under an empty key has no path");
         for key in ["GatheringStateType", "IsAlignmentWaitPosition", "RainyArrivalAS", "WaitArrivalAS"] {
             assert_eq!(there.get(key), None, "{key}");
         }
@@ -2317,29 +2327,47 @@ mod tests {
 
     #[test]
     fn a_schedule_too_big_for_one_patch_is_refused() {
-        // (30 schedules, each walk with 400 settings of its own: more ops than a patch holds)
-        let setting: Vec<(String, Node)> = (0..400).map(|n| (format!("Key{n}"), Node::UInt(n))).collect();
-        let walk = GameAction { kind: crate::patch::flag_hash(SCHEDULE_WANDER.as_bytes()), setting };
-        let mut game = village();
-        game.schedule = GameSchedule {
-            conditional: vec![true; 29],
-            game_actions: vec![vec![walk]; 30],
-            ..GameSchedule::named("Npc_Villager")
+        // (the game's schedule: one default schedule, its walk with these settings)
+        let game_with = |setting: Vec<(String, Node)>| {
+            let walk = GameAction { kind: crate::patch::flag_hash(SCHEDULE_WANDER.as_bytes()), setting };
+            let mut game = village();
+            game.schedule = GameSchedule { game_actions: vec![vec![walk]], ..GameSchedule::named("Npc_Villager") };
+            game
         };
-        let e = patrol_content("Npc_Villager", "00a1b2c3d4e5f607", "")
-            .outputs(&Game { files: Some(&game), ..Game::default() })
-            .unwrap_err();
-        assert_eq!(e.code(), "plan.patrol");
-        assert!(e.to_string().contains("too many states and settings for one patch"), "{e}");
-        // (the same with 300 settings a walk fits: 30 x 304 ops)
-        for list in &mut game.schedule.game_actions {
-            list[0].setting.truncate(300);
-        }
-        assert!(
+        let made = |game: &Village| {
             patrol_content("Npc_Villager", "00a1b2c3d4e5f607", "")
-                .outputs(&Game { files: Some(&game), ..Game::default() })
-                .is_ok()
-        );
+                .outputs(&Game { files: Some(game), ..Game::default() })
+        };
+        let refused = |game: &Village, why: &str| {
+            let e = made(game).unwrap_err();
+            assert_eq!(e.code(), "plan.patrol");
+            assert!(e.to_string().contains("too many states and settings for one patch"), "{e}");
+            assert!(e.to_string().contains(why), "{e}");
+        };
+        // (the patch it writes, read back by the patch reader: it takes it)
+        let taken = |game: &Village| {
+            let out = made(game).unwrap();
+            let text = output(&out, "patches/schedule-0.json").to_vec();
+            let p = crate::patch::Patch::parse(&text).unwrap_or_else(|e| panic!("{e}"));
+            (text.len(), p)
+        };
+
+        // the ops: one uint a setting is one op, beside the list's and the two names' (3); about 103 bytes each, so
+        // 10,000 ops are under the bytes
+        let uints = |n: u32| (0..n).map(|k| (format!("K{k}"), Node::UInt(1))).collect::<Vec<_>>();
+        let (bytes, p) = taken(&game_with(uints(9997)));
+        assert_eq!(p.ops.len(), crate::patch::OPS);
+        assert!(bytes < crate::patch::MAX, "{bytes}");
+        refused(&game_with(uints(9998)), "10001 ops");
+
+        // the bytes: a string is written in the list, no op of its own; the file one byte under the reader's limit
+        // is taken, at its limit refused
+        let text = |n: usize| vec![("Long".to_owned(), Node::String(vec![b'a'; n]))];
+        let (base, _) = taken(&game_with(text(0)));
+        let fits = crate::patch::MAX - 1 - base;
+        let (bytes, _) = taken(&game_with(text(fits)));
+        assert_eq!(bytes, crate::patch::MAX - 1);
+        refused(&game_with(text(fits + 1)), &format!("{} bytes", crate::patch::MAX));
     }
 
     #[test]

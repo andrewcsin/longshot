@@ -100,7 +100,15 @@ int main() {
            "the Deck's own APU by its name only");
     Facts unset;
     unset.amd = true, unset.deck = true, unset.deck_apu = true, unset.level = "auto";
-    expect(choose(unset).pstate == PEAK && looked_at(unset), "unset on the Deck's APU, its level auto: the peak by default");
+    expect(choose(unset).pstate == STANDARD && choose(unset).adapt && looked_at(unset),
+           "unset on the Deck's APU, its level auto: Adapt's rule by default, from the standard");
+    unset.render_thread = true;
+    expect(choose(unset).pstate == PEAK && !choose(unset).adapt && looked_at(unset),
+           "unset on the Deck's APU with the render thread: the peak held, not adaptive");
+    unset.render_thread = false;
+    unset.env = "peak";
+    expect(choose(unset).pstate == PEAK && !choose(unset).adapt, "RX_VK_GPU_CLOCK=peak on the Deck: the peak held throughout, as before");
+    unset.env = nullptr;
     unset.level = "manual";
     expect(choose(unset).pstate == NONE, "unset on the Deck with a level someone chose: left alone");
     unset.level = nullptr;
@@ -110,7 +118,8 @@ int main() {
     expect(choose(flagged).pstate == NONE && !looked_at(flagged),
            "unset on another handheld with SteamDeck=1: not by default, nothing read");
     flagged.env = "1";
-    expect(choose(flagged).pstate == PEAK && looked_at(flagged), "but RX_VK_GPU_CLOCK=1 there: the Deck's rule");
+    expect(choose(flagged).pstate == STANDARD && choose(flagged).adapt && looked_at(flagged),
+           "but RX_VK_GPU_CLOCK=1 there: the Deck's rule (Adapt's)");
     Facts desk;
     desk.amd = true, desk.level = "auto";
     expect(choose(desk).pstate == NONE && !looked_at(desk), "unset on another AMD GPU: the driver's own, nothing read");
@@ -122,7 +131,10 @@ int main() {
 
     Facts deck;
     deck.amd = true, deck.deck = true, deck.deck_apu = true, deck.level = "auto", deck.env = "1";
-    expect(choose(deck).pstate == PEAK, "RX_VK_GPU_CLOCK=1, the Deck, its level auto: the peak");
+    expect(choose(deck).pstate == STANDARD && choose(deck).adapt, "RX_VK_GPU_CLOCK=1, the Deck, its level auto: Adapt's rule");
+    deck.render_thread = true;
+    expect(choose(deck).pstate == PEAK && !choose(deck).adapt, "RX_VK_GPU_CLOCK=1, the Deck, the render thread: the peak");
+    deck.render_thread = false;
 
     Facts chosen = deck;
     for (const char* level : {"manual", "high", "low", "profile_standard", "profile_peak", "profile_min_sclk"}) {
@@ -203,7 +215,9 @@ int main() {
     expect(choose(asked).pstate == NONE && !choose(asked).adapt, "adaptive with the render thread, not AMD: nothing");
     Facts by_default = deck;
     by_default.env = nullptr;
-    expect(choose(by_default).pstate == PEAK && !choose(by_default).adapt, "unset on the Deck: still the peak, not adaptive");
+    expect(choose(by_default).pstate == STANDARD && choose(by_default).adapt, "unset on the Deck: adaptive by default");
+    by_default.env = "peak";
+    expect(choose(by_default).pstate == PEAK && !choose(by_default).adapt, "peak on the Deck: held, not adaptive (the old default)");
 
     const int64_t s = 1'000'000'000;
     {   // (Market and Hyrule Field as measured, their ticks spread around their share: never the peak)

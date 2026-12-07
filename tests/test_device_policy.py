@@ -49,7 +49,7 @@ pcache_fetch_lock split_before_draw astc_on_cpu inline_deku_web_loads networks_l
 maxwell_bc4_pass_split
 allowance_at_count_rule
 mirrors ub_snapshot split_ub_flush native_float_add warp64 mesh_shared_warp batch_submits mma_unroll_try mma_stage_b_try global_table_loop occ_copy
-intel_side_by_side_auto fsr4_tune fsr4_arrays_to_buffer fsr4_postpass_wave64 fsr4_compact_builds gpu_clock_peak readback_late_newest acquire_ahead present_gate vsync_auto_fifo pcache_small_pc bc_small_runs small_vram_textures astc_bc_all
+intel_side_by_side_auto fsr4_tune fsr4_arrays_to_buffer fsr4_postpass_wave64 fsr4_compact_builds gpu_clock_adapt readback_late_newest acquire_ahead present_gate vsync_auto_fifo pcache_small_pc bc_small_runs small_vram_textures astc_bc_all
 room_in_blocks_rule squeeze_damped linux_hold_caps_budget dlss_cnn auto_render_third rtx rdna4 threaded_auto_render
 threaded_auto_recorder drop_modules_small_ram native_zstd_keep_core""".split()
 # The numbers: the field and how the fixture prints it (sizes in whole MB; -1: no limit)
@@ -202,7 +202,7 @@ PCS = [
          facts=(0x1002, 0x163F, "MESA_RADV", 0, "INTEGRATED_GPU", "Mesa 25.1.0", "AMD Custom GPU 0405 (RADV VANGOGH)", 0, 1,
                 7168, 6800, 14800, 8, 8, 4, 1, 1, 1, 0, 0, 1, 1, 64, 64, 0xFF),
          on="bc_small_runs acquire_ahead fetch_bounds networks_left_out gather_offset position_invariant dma_buf_imports allowance_at_count_rule "
-            "split_ub_flush warp64 batch_submits mma_unroll_try mma_stage_b_try fsr4_tune gpu_clock_peak readback_late_newest small_vram_textures astc_bc_all "
+            "split_ub_flush warp64 batch_submits mma_unroll_try mma_stage_b_try fsr4_tune gpu_clock_adapt readback_late_newest small_vram_textures astc_bc_all "
             "squeeze_damped linux_hold_caps_budget dlss_cnn threaded_auto_render threaded_auto_recorder drop_modules_small_ram",
          num=(0, 2, 0, 1, 85, 16, 2560, 1792, 566, 106, 512, -1, 256, 0, 32, 16, 90, 1, 2, 2, 4, 4, 2, 0)),
     # (corrected, twice: mesh_mode is Automatic (0), so its own mesh shaders, as the deadlock of issue 2245 is RADV's and

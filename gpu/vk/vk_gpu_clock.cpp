@@ -86,10 +86,10 @@ bool read_line(const char* path, char* out, size_t n) {
 // clock, a tool's write to power_dpm_force_performance_level, which takes over from the context) ends the adapting, and the
 // clocks stay theirs. What it cannot tell: a write of the very level held, and one between the read and the change (the
 // driver says nothing of who set its level, and has no change-if; the start's read of auto has the same window, as the
-// peak default's does); on a kernel without amdgpu's fix to its context's teardown (stable kernels got it in 2026), the context's end
-// gives back auto over a level someone wrote meanwhile, as with the peak default. A change the driver refused may be
+// held states' does); on a kernel without amdgpu's fix to its context's teardown (stable kernels got it in 2026), the context's end
+// gives back auto over a level someone wrote meanwhile, as with a held state. A change the driver refused may be
 // part made (the Deck's driver sets the GPU's clock limits before the CPU's, and keeps the level it had): it ends the
-// adapting with the clocks as the driver left them, as the peak default's refused start does, since a request for that
+// adapting with the clocks as the driver left them, as a held state's refused start does, since a request for that
 // same level again is answered without a change. The thread lasts as long as the process, as the file does; with no
 // thread, the standard state stays
 void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {

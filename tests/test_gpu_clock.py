@@ -217,8 +217,9 @@ def check_source():
     setting = next((b for b in toml.split("[[settings]]") if 'id = "gpu_clock"' in b), "")
     need("renderer-settings: the gpu_clock setting", setting,
          ['switch = "RX_VK_GPU_CLOCK"', 'options = ["Auto", "Off", "Peak", "Standard", "Adaptive"]',
-          'switchValues = ["", "0", "peak", "standard", "adaptive"]', "Peak or Standard", "Adaptive (a test)",
-          "Peak throughout with the render thread"])
+          'switchValues = ["", "0", "peak", "standard", "adaptive"]', "Peak or Standard",
+          "Adaptive: Standard, and Peak while the game waits for the GPU", "Peak throughout with the render thread",
+          "Auto: Adaptive on the Steam Deck's APU"])
     # (and as the game reads it, not only as text: each option's switch value, Adaptive's "adaptive")
     parsed = next(s for s in tomllib.loads(toml)["settings"] if s["id"] == "gpu_clock")
     if (parsed.get("switch") != "RX_VK_GPU_CLOCK" or parsed.get("options") != ["Auto", "Off", "Peak", "Standard", "Adaptive"]

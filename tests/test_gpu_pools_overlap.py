@@ -25,8 +25,8 @@ range out of the list (nvnMemoryPoolFinalize untracked whatever its object still
 The host fixture is host/nvdrv.c's GPU address-space section as it is (the mappings, hos_gpu_track, hos_gpu_pools),
 and host/nvn_native.c's nvnMemoryPoolFinalize as it is, with stand-ins for the lock, the log and the virtual pools.
 It runs named sequences, a thousand pools, a random sequence of up to 700 at once and a pool object finalized twice,
-and after every step compares what hos_gpu_pools lists with the live pools counted by range: each listed once, in
-address order.
+and after every step compares what hos_gpu_pools lists with the live pools counted by original range: each listed
+once, in address order, including unaligned pools around the 64 MB capture limit.
 
 The renderer fixture is vk_memory.cpp's GuestPool, memory_sync, game_pool_of and gpu_pool_piece as they are, fed pool
 lists by a stand-in host: disjoint, adjacent, nested (one and several inside one), the same start, overlapping, a chain,
@@ -40,21 +40,24 @@ ranges, and the source check holds every lookup of the table to them.
 python -I -B tests/test_gpu_pools_overlap.py [--cc gcc] [--cxx clang++]
 """
 import argparse
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
+from compiler_command import parse_compiler   # noqa: E402
 from srccut import block, between   # noqa: E402
 
-RUN_ALL_ARGS = ["--cc", "gcc", "--cxx", "{cxx}"]
+RUN_ALL_ARGS = ["--cc", "{cc}", "--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
-HOST_CASES = ["same-start", "same-range", "inside", "outer-first", "ioctl-map", "order", "cap", "many", "random",
-              "finalize-twice"]
+HOST_CASES = ["same-start", "same-range", "inside", "outer-first", "ioctl-map", "order", "capture-limit", "cap",
+              "many", "random", "finalize-twice"]
 RENDERER_CASES = ["disjoint", "adjacent", "nested", "nested-many", "same-start", "overlap", "chain", "duplicate", "aligned",
                   "staircase", "staircase-over", "cap"]
 
@@ -96,20 +99,19 @@ static void game_prompts_pool_gone(uint64_t mem) { (void)mem; }
 
 /* FINALIZE */
 
-/* ---- the live pools, counted by their page-rounded range, as the game made and finalized them ---- */
-typedef struct { uint64_t lo, hi; int n; } Live;
+/* ---- the live pools, counted by their original range, as the game made and finalized them ---- */
+typedef struct { uint64_t guest, size; int n; } Live;
 static Live live[4096];
 static int nlive;
 static int failures;
 static const char *step = "";
 
 static void count(uint64_t guest, uint64_t size, int on) {
-    const uint64_t lo = guest & ~0xFFFULL, hi = (guest + size + 0xFFF) & ~0xFFFULL;
     int i = 0;
-    while (i < nlive && (live[i].lo != lo || live[i].hi != hi)) i++;
+    while (i < nlive && (live[i].guest != guest || live[i].size != size)) i++;
     if (on) {
         if (i < nlive) live[i].n++;
-        else live[nlive++] = (Live){lo, hi, 1};
+        else live[nlive++] = (Live){guest, size, 1};
     } else if (i < nlive && --live[i].n == 0) {
         live[i] = live[--nlive];
     }
@@ -137,8 +139,8 @@ static void finalized(nvn_pool *o, int live_before) {   /* (live_before: the gam
 }
 static int by_range(const void *a, const void *b) {
     const Live *x = (const Live *)a, *y = (const Live *)b;
-    if (x->lo != y->lo) return x->lo < y->lo ? -1 : 1;
-    return x->hi < y->hi ? -1 : x->hi > y->hi;
+    if (x->guest != y->guest) return x->guest < y->guest ? -1 : 1;
+    return x->size < y->size ? -1 : x->size > y->size;
 }
 /* hos_gpu_pools lists every live pool once, in address order, and nothing else */
 static void expect(void) {
@@ -148,10 +150,8 @@ static void expect(void) {
     qsort(want, (size_t)nlive, sizeof *want, by_range);
     const int n = hos_gpu_pools(out, 4096);
     int ok = n == nlive;
-    for (int i = 0; ok && i < n; i++) {
-        const uint64_t lo = out[i][0] & ~0xFFFULL, hi = (out[i][0] + out[i][1] + 0xFFF) & ~0xFFFULL;
-        ok = lo == want[i].lo && hi == want[i].hi;
-    }
+    for (int i = 0; ok && i < n; i++)
+        ok = out[i][0] == want[i].guest && out[i][1] == want[i].size;
     if (ok) return;
     if (failures++ < 4) {
         printf("FAIL %s: hos_gpu_pools listed %d pool(s), %d live\n  listed:", step, n, nlive);
@@ -159,7 +159,7 @@ static void expect(void) {
             printf(" [%#llx, +%#llx)", (unsigned long long)out[i][0], (unsigned long long)out[i][1]);
         printf("\n  live:  ");
         for (int i = 0; i < nlive && i < 8; i++)
-            printf(" [%#llx, +%#llx)", (unsigned long long)want[i].lo, (unsigned long long)(want[i].hi - want[i].lo));
+            printf(" [%#llx, +%#llx)", (unsigned long long)want[i].guest, (unsigned long long)want[i].size);
         printf("\n");
     }
 }
@@ -201,6 +201,12 @@ int main(int argc, char **argv) {
         for (int i = 7; i >= 0; i--) STEP("a pool below the last", pool(A + (uint64_t)i * 2 * MB, MB + (uint64_t)i * 4 * KB, 1));
         STEP("an odd-sized pool", pool(A + 20 * MB + 0x123, 0x2345, 1));
         for (int i = 0; i < 8; i += 2) STEP("every other one finalized", pool(A + (uint64_t)i * 2 * MB, MB + (uint64_t)i * 4 * KB, 0));
+    } else if (!strcmp(c, "capture-limit")) {
+        /* Both pools round to the same pages, but only the 64 MB one qualifies for eager capture. */
+        STEP("an unaligned pool at the limit", pool(A + 1, 64 * MB, 1));
+        STEP("a pool one byte over the limit at the same start", pool(A + 1, 64 * MB + 1, 1));
+        STEP("the pool over the limit finalized", pool(A + 1, 64 * MB + 1, 0));
+        STEP("the pool at the limit finalized", pool(A + 1, 64 * MB, 0));
     } else if (!strcmp(c, "cap")) {   /* (at most max, the lowest ones, and their count) */
         for (int i = 5; i >= 1; i--) pool(A + (uint64_t)i * MB, 64 * KB, 1);
         uint64_t out[3][2];
@@ -387,7 +393,7 @@ static void run(const char* name, std::vector<Span> pools, uint64_t pool_align =
     // a short pool past its end, into the long one around it, is held by the long one)
     int ranges_named = 0;
     for (uint64_t a = low - 8 * KB; a < high + 8 * KB; a += 4 * KB) {
-        for (const uint64_t n : {1ull, 4 * KB, 60 * KB, 64 * KB, 68 * KB, MB, 3 * MB, 16 * MB}) {
+        for (const uint64_t n : {uint64_t{1}, 4 * KB, 60 * KB, 64 * KB, 68 * KB, MB, 3 * MB, 16 * MB}) {
             const long e = expected(want, a, n);
             long got;
             bool over;
@@ -501,7 +507,7 @@ def build_and_run(command, exe, cases, label):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--source", type=Path, default=ROOT, help="the tree whose sources are run (default: this one)")
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc", default=os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or "cc")
     p.add_argument("--cxx", default="clang++")
     a = p.parse_args()
     nvdrv = (a.source / "host/nvdrv.c").read_text(encoding="utf-8")
@@ -514,7 +520,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="gpu-pools-") as temp:
         temp = Path(temp)
         (temp / "host.c").write_text(host_fixture(nvdrv, native, rx_nvn), encoding="utf-8")
-        failed += build_and_run([a.cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+        failed += build_and_run([*parse_compiler(a.cc), "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                                  "-Wno-unused-variable", "-Wno-unused-parameter", str(temp / "host.c"), "-o", str(temp / "host.exe")],
                                 temp / "host.exe", HOST_CASES, "host")
         fixture, have = renderer_fixture(memory)

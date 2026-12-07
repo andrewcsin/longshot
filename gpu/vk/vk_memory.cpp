@@ -5856,7 +5856,7 @@ struct RbPlan {
     std::vector<Run> runs;
 };
 std::atomic<int64_t> st_rb_plan_made{0}, st_rb_plan_kept{0}, st_rb_plan_checked{0}, st_rb_plan_mismatches{0}, st_rb_plan_copying{0};
-int64_t st_rb_plan_ns[2], st_rb_plan_timed[2];   // (every 16th refresh that plans, timed: [0] its plan kept, [1] made; pools_mu)
+int64_t st_rb_plan_ns[2], st_rb_plan_timed[2];   // (about a 16th of the refreshes that plan, timed: [0] its plan kept, [1] made; pools_mu)
 int rb_plan_mode() {   // (0 off, 1 on, 2 check: read once)
     static const int m = [] {
         const char* e = getenv("RX_VK_RB_REFRESH_PLAN");
@@ -5924,8 +5924,11 @@ bool rb_plan_fresh(RbPlan& plan) {
         if (s.p->lo != s.lo || s.p->hi != s.hi || (s.p->mstate == Pool::MIRROR_ON && s.p->mirror) != s.mirrored) return false;
     return true;
 }
+/// (the copy regions where both plans have them: a joined recording's, which holds its pages, has none)
 bool rb_plan_same(const RbPlan& x, const RbPlan& y) {
-    if (x.eligible != y.eligible || x.pages != y.pages || x.runs.size() != y.runs.size()) return false;   // (pages: a prune missed)
+    if (x.eligible != y.eligible || x.pages != y.pages) return false;   // (pages: a prune missed)
+    if (!x.copies || !y.copies) return true;
+    if (x.runs.size() != y.runs.size()) return false;
     for (size_t i = 0; i < x.runs.size(); i++) {
         const RbPlan::Run &a = x.runs[i], &b = y.runs[i];
         if (a.p != b.p || a.pages != b.pages || a.rs.size() != b.rs.size()) return false;
@@ -5936,13 +5939,14 @@ bool rb_plan_same(const RbPlan& x, const RbPlan& y) {
     return true;
 }
 /// RX_VK_RB_REFRESH_PLAN=check: a plan made now against the kept one, which stays as 1 keeps it (its oldest read too, found
-/// again by rb_plan_fresh's walk); the plan the refresh copies by: the one made now (its counts: rb_plan_log)
-const RbPlan& rb_plan_check(const RbPlan& kept, bool fresh) {
+/// again by rb_plan_fresh's walk); the plan the refresh copies by: the one made now (its counts: rb_plan_log). runs false:
+/// a joined recording's, which holds its pages, made without copy regions as 1's would be
+const RbPlan& rb_plan_check(const RbPlan& kept, bool fresh, bool runs) {
     if (!fresh) return kept;
     static RbPlan now;   // (its storage kept between refreshes, as =0's)
-    rb_plan_make(now, false, kept.copies);   // (copy regions where the kept plan has them: a joined recording's has none)
+    rb_plan_make(now, false, runs);
     st_rb_plan_checked++;
-    st_rb_plan_copying += now.eligible > 0;
+    st_rb_plan_copying += !now.runs.empty();
     if (!rb_plan_same(kept, now) && st_rb_plan_mismatches++ == 0)
         logf("vk: RX_VK_RB_REFRESH_PLAN=check: the first mismatch, submission %llu: the kept plan copies %lld pages of %zu "
              "pools, a plan made now %lld pages of %zu", (unsigned long long)mirror_epoch, (long long)kept.eligible,
@@ -5978,12 +5982,14 @@ bool memory_rb_refresh(VkCommandBuffer up) {
     RbPlan& plan = plan_mode ? kept : each;
     const bool hold = joined && follow_stores;   // (its pages held, no copies: below)
     static uint32_t planned = 0;
-    const bool timed = (++planned & 15) == 0;   // (the planning's replay time, every 16th refresh: the 3000th's line)
+    // (the planning's replay time, for the 3000th's line: about a 16th of the refreshes, a Weyl step's top bits, so a frame's
+    // recordings (4 a frame, the first making the plan) are each timed in turn, not one of them always)
+    const bool timed = (++planned * 0x9E3779B9u) >> 28 == 0;
     const auto t0 = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const bool fresh = plan_mode && rb_plan_fresh(kept) && (kept.copies || hold);   // (a held one's regions: at the next to copy)
     if (!fresh) rb_plan_make(plan, plan_mode != 0, !hold);
     (fresh && plan_mode == 1 ? st_rb_plan_kept : st_rb_plan_made)++;   // (=0, and check, which uses the one it makes: every refresh)
-    const RbPlan& use = plan_mode == 2 ? rb_plan_check(kept, fresh) : plan;
+    const RbPlan& use = plan_mode == 2 ? rb_plan_check(kept, fresh, !hold) : plan;
     if (timed) {
         const int k = !(fresh && plan_mode == 1);
         st_rb_plan_ns[k] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
@@ -6018,7 +6024,7 @@ bool memory_rb_refresh(VkCommandBuffer up) {
     static std::atomic<int64_t> n{0};
     if (++n % 3000 == 1)
         logf("vk: readback pages refreshed from guest memory: %lld pages so far (%lld held: may be written ahead in their submission); "
-             "their plan kept %lld times (%.2f us each), made %lld (%.2f us each; a 16th of each timed) (RX_VK_RB_REFRESH_PLAN)",
+             "their plan kept %lld times (%.2f us each), made %lld (%.2f us each; about a 16th of each timed) (RX_VK_RB_REFRESH_PLAN)",
              (long long)st_rb_refresh.load(), (long long)st_rb_held.load(), (long long)st_rb_plan_kept.load(),
              st_rb_plan_timed[0] ? st_rb_plan_ns[0] / 1e3 / st_rb_plan_timed[0] : 0.0, (long long)st_rb_plan_made.load(),
              st_rb_plan_timed[1] ? st_rb_plan_ns[1] / 1e3 / st_rb_plan_timed[1] : 0.0);

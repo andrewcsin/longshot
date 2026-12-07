@@ -370,7 +370,7 @@ def main():
                       between(text, 'int64_t st_rb_plan_ns', '\n')] + [
         block(text, marker) for marker in (
             'int rb_plan_mode() {', 'void rb_plan_make(RbPlan& plan, bool keep, bool runs = true) {', 'bool rb_plan_fresh(RbPlan& plan) {',
-            'bool rb_plan_same(const RbPlan& x, const RbPlan& y) {', 'const RbPlan& rb_plan_check(const RbPlan& kept, bool fresh) {',
+            'bool rb_plan_same(const RbPlan& x, const RbPlan& y) {', 'const RbPlan& rb_plan_check(const RbPlan& kept, bool fresh, bool runs) {',
             'void rb_plan_log() {')])
     made = reports(block(text, 'std::unique_ptr<Capture> capture_make() {'))
     taken = reports(block(text, 'bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed) {'))

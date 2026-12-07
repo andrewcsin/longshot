@@ -32,7 +32,9 @@ commands and the counters are the test's own. A joined recording that holds its 
    oldest read found again by a walk of the pages), each refresh as the one planned each time; then the same with check
    beside 1, from the same state each refresh, and page 0 no longer read: check compares exactly where 1 keeps its plan,
    through its oldest read's date passing (the walk), its plan made again once, when page 0 goes, no mismatch; and a
-   joined recording's plan has no copy regions, the next recording that copies makes them, then keeps them.
+   joined recording's plan has no copy regions, the next recording that copies makes them, then keeps them, and a held
+   one after it makes none (check: none made, none counted as copying). The random runs' pages are above 4 GB.
+   rb_plan_same compares the copy regions only where both plans have them.
 2. Broken variants, cut from the same source and changed here, must be caught: a kept plan that ignores a pool's change,
    a prune, an import coming into the table or leaving it, a new readback page. Each must differ from the plan made at every refresh, and
    check must count mismatches for it. And ones the comparison cannot see (the three refreshes share one source): copies
@@ -228,7 +230,7 @@ Out run(bool (*refresh)(VkCommandBuffer)) {
 bool same(const Out& a, const Out& b) { return a.ret == b.ret && a.cmds == b.cmds && same(a.after, b.after); }
 
 // ---- the random runs ----
-constexpr uint64_t kBase = 0x10000000, kWindow = 512;   // (the pages the pools and the readbacks fall in)
+constexpr uint64_t kBase = 0x110000000, kWindow = 512;   // (the pages the pools and the readbacks fall in: above 4 GB)
 std::mt19937_64 rng;
 uint64_t pick(uint64_t n) { return n ? rng() % n : 0; }
 bool chance(unsigned pct) { return pick(100) < pct; }
@@ -630,11 +632,19 @@ int timing(bool shadows) {
     }
     std::printf("timing (%zu readback pages, 64 imports%s): ns per refresh: %s %.0f, %s %.0f, %s %.0f\n", rb_pages.size(),
                 shadows ? ", every other one with a shadow" : "", names[0], ns[0], names[1], ns[1], names[2], ns[2]);
-    // (the refresh's own: every 16th refresh that plans, kept with 1, made with 0 and check, and before them)
+    // (the refresh's own: about a 16th of the refreshes that plan, kept with 1, made with 0 and check)
     CHECK(st_rb_plan_timed[0] > 0 && st_rb_plan_timed[1] > 0);
-    std::printf("  the refreshes' own timings (every 16th that plans): kept %lld, %.2f us each; made %lld, %.2f us each\n",
+    std::printf("  the refreshes' own timings (about a 16th of those that plan): kept %lld, %.2f us each; made %lld, %.2f us each\n",
                 (long long)st_rb_plan_timed[0], st_rb_plan_ns[0] / 1e3 / st_rb_plan_timed[0], (long long)st_rb_plan_timed[1],
                 st_rb_plan_ns[1] / 1e3 / st_rb_plan_timed[1]);
+    if (!shadows) {   // (4 recordings a frame, the first making the plan again with 1: those plans made timed too)
+        const int64_t made0 = st_rb_plan_timed[1];
+        for (int f = 0; f < 1600; f++) {
+            imports_taken++;
+            for (int part = 0; part < 4; part++) memory_rb_recording_begun(), refresh_on(5);
+        }
+        CHECK(st_rb_plan_timed[1] > made0);
+    }
     return 0;
 }
 
@@ -653,7 +663,7 @@ int fixed_cases() {
     std::puts("PASS fixed: =0 in a joined recording makes no copy regions; with copies, one run of the 8 pages");
     // (rb_plan_same, as cut: two plans alike the same; unlike in one field, each one it compares, not, either way round)
     RbPlan a;
-    a.eligible = 3, a.pages = 5;
+    a.eligible = 3, a.pages = 5, a.copies = true;
     a.runs.push_back({&p, 3, {{0x1000, 0x1000, 0x2000}, {0x8000, 0x8000, 0x1000}}});
     CHECK(rb_plan_same_cut(a, a));
     for (int f = 0; f < 9; f++) {
@@ -671,8 +681,13 @@ int fixed_cases() {
         default: r.rs[1].size += 0x1000; break;
         }
         CHECK(!rb_plan_same_cut(a, b) && !rb_plan_same_cut(b, a));
+        if (f >= 2) {   // (a plan without copy regions, a joined recording's: its runs not compared)
+            b.copies = false;
+            CHECK(rb_plan_same_cut(a, b) && rb_plan_same_cut(b, a));
+        }
     }
-    std::puts("PASS fixed: rb_plan_same: two plans alike the same, unlike in any one field it compares not (a copy's size too)");
+    std::puts("PASS fixed: rb_plan_same: two plans alike the same, unlike in any one field it compares not (a copy's size too); "
+              "a plan without copy regions compared by its pages alone");
     // (600 pages read in turn, one a submission, the pool as it is: none goes unread for 600 submissions, so once all are
     // noted the plan made then is kept, its oldest read found again by a walk of the pages when that one's date passes; the
     // kept plan's refreshes record and leave what one planned each time does)
@@ -738,9 +753,16 @@ int fixed_cases() {
             trace.clear();
             CHECK(refresh[m](5) && st_rb_plan_made.load() - m0 == 2 && st_rb_plan_kept.load() == k0);   // (its regions made)
             CHECK(refresh[m](5) && st_rb_plan_kept.load() - k0 == (m == 1 ? 1 : 0));   // (kept with 1, regions and all)
+            // (then a held recording again: its plan, fresh, kept (1) or compared (check) with no copy regions made, none
+            // counted as copying)
+            const int64_t c0 = st_rb_plan_checked.load(), y0 = st_rb_plan_copying.load();
+            mirror_epoch++, mirror_upload = true;
+            memory_rb_recording_begun();
+            CHECK(!refresh[m](5) && st_rb_plan_copying.load() == y0 && st_rb_plan_checked.load() - c0 == (m == 2 ? 1 : 0));
+            mirror_upload = false;
         }
         std::puts("PASS fixed: a joined recording's plan has no copy regions; the next recording that copies makes them, "
-                  "then keeps them (RX_VK_FOLLOW_STORES=1)");
+                  "then keeps them, and a held one after it makes none (RX_VK_FOLLOW_STORES=1)");
     }
     return 0;
 }
@@ -828,7 +850,11 @@ ABSOLUTE_BROKEN = {
     "dates its oldest read at the walk's submission (seen by check alone)": (
         "        if (oldest + 600 >= mirror_epoch) plan.oldest = oldest;",
         "        if (oldest + 600 >= mirror_epoch) plan.oldest = mirror_epoch;", ["--fixed"], {}),
-    "counts every plan check compares as copying pages": ("st_rb_plan_copying += now.eligible > 0;", "st_rb_plan_copying++;", [], {}),
+    "counts every plan check compares as copying pages": ("st_rb_plan_copying += !now.runs.empty();", "st_rb_plan_copying++;", [], {}),
+    "makes copy regions for a held recording in check": ("rb_plan_check(kept, fresh, !hold)", "rb_plan_check(kept, fresh, true)",
+                                                         ["--fixed"], {"RX_VK_FOLLOW_STORES": "1"}),
+    "times only every 16th refresh (one of a frame's four always)": ("(++planned * 0x9E3779B9u) >> 28 == 0",
+                                                                    "(++planned & 15) == 0", ["--time"], {}),
     "copies into the first recording's upload command buffer": ("    up = upload_command_buffer();\n",
                                                                 "    static const VkCommandBuffer first_up = upload_command_buffer();\n"
                                                                 "    up = first_up;\n", [], {}),
@@ -879,8 +905,8 @@ ABSOLUTE_BROKEN = {
                                                 "if (st_mirrors == st_mirrors_freed && ++unmirrored != 0) return false;", [], {}),
     "counts check's plans kept": ("(fresh && plan_mode == 1 ? st_rb_plan_kept : st_rb_plan_made)++;",
                                   "(fresh ? st_rb_plan_kept : st_rb_plan_made)++;", [], {}),
-    "compares no plan in a joined recording": ("plan_mode == 2 ? rb_plan_check(kept, fresh) : plan;",
-                                                "plan_mode == 2 && !hold ? rb_plan_check(kept, fresh) : plan;",
+    "compares no plan in a joined recording": ("plan_mode == 2 ? rb_plan_check(kept, fresh, !hold) : plan;",
+                                                "plan_mode == 2 && !hold ? rb_plan_check(kept, fresh, !hold) : plan;",
                                                 [], {"RX_VK_FOLLOW_STORES": "1"}),
     "notes a sparse shadow's pages synced from the regions asked, not those copied": (
         "    for (const VkBufferCopy& r : *use)\n        for (uint64_t pg", "    for (const VkBufferCopy& r : rs)\n        for (uint64_t pg",
@@ -915,7 +941,7 @@ ABSOLUTE_BROKEN = {
 # compared with)
 SAME_COUNTED = """bool rb_plan_same(const RbPlan& x, const RbPlan& y) {
     const bool same = rb_plan_same_cut(x, y);
-    plan_compared++, plan_differed += !same, plan_copying += y.eligible > 0;   // (y: the plan made now)
+    plan_compared++, plan_differed += !same, plan_copying += !y.runs.empty();   // (y: the plan made now)
     if (!same && plan_differed == 1) first_found_at = refresh_runs;
     return same;
 }
@@ -928,9 +954,9 @@ def source_of(text):
                       between(text, "int64_t st_rb_plan_ns", "\n")] + [
         block(text, marker) for marker in (
             "int rb_plan_mode() {", "void rb_plan_make(RbPlan& plan, bool keep, bool runs = true) {", "bool rb_plan_fresh(RbPlan& plan) {",
-            "bool rb_plan_same(const RbPlan& x, const RbPlan& y) {", "const RbPlan& rb_plan_check(const RbPlan& kept, bool fresh) {",
+            "bool rb_plan_same(const RbPlan& x, const RbPlan& y) {", "const RbPlan& rb_plan_check(const RbPlan& kept, bool fresh, bool runs) {",
             "void rb_plan_log() {")])
-    same_head, check_head = "bool rb_plan_same(const RbPlan& x, const RbPlan& y) {", "const RbPlan& rb_plan_check(const RbPlan& kept, bool fresh) {"
+    same_head, check_head = "bool rb_plan_same(const RbPlan& x, const RbPlan& y) {", "const RbPlan& rb_plan_check(const RbPlan& kept, bool fresh, bool runs) {"
     if plan.count(same_head) != 1 or plan.count(check_head) != 1:
         raise SystemExit("rb_plan_same or rb_plan_check no longer cut as `%s`, `%s`: update this check" % (same_head, check_head))
     plan = plan.replace(same_head, same_head.replace("rb_plan_same", "rb_plan_same_cut")).replace(check_head, SAME_COUNTED + check_head)

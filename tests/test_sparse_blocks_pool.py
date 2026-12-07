@@ -13,6 +13,7 @@ which pool each block is asked from. No GPU or game.
 python -I -B tests/test_sparse_blocks_pool.py [--cxx g++] [--source /path/to/source/tree]
 """
 import argparse
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -34,11 +35,14 @@ def block(text, marker):
 
 FIXTURE = r'''
 #include <algorithm>
+#include <atomic>
+#include <charconv>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <system_error>
 #include "memory_priority.h"
 constexpr int VK_SUCCESS = 0, VK_ERROR_OUT_OF_DEVICE_MEMORY = -2;
 constexpr uint32_t VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT = 1, VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT = 2;
@@ -55,15 +59,15 @@ struct Allocation { VmaPool pool; uint64_t size; };
 using VmaAllocation = Allocation*;
 struct VmaAllocationInfo { VkDeviceMemory deviceMemory{}; uint64_t offset{}; };
 struct { bool memory_budget = true; } dev;
-int vma, pool_calls, find_calls;
-bool fail_pool;
+int vma, pool_calls, find_calls, alloc_calls, size_logged;
+bool fail_pool, full_pool;   // (full_pool: the pool made, but its blocks refuse a page, as a new 8 MB block not made)
 Pool pools[4]{};
 Allocation allocations[64]{};
 int made;
 const char* block_env;
 const char* test_getenv(const char* name) { return !std::strcmp(name, "RX_VK_SPARSE_BLOCK_MB") ? block_env : nullptr; }
 #define getenv test_getenv
-void logf(const char*, ...) {}
+void logf(const char* f, ...) { size_logged += std::strstr(f, "RX_VK_SPARSE_BLOCK_MB") != nullptr; }
 const memory_priority::Tiers& memory_tiers() { static const memory_priority::Tiers t{}; return t; }
 // (the memory types the stand-in driver has: 5, for a request that allows it; else the first one of the request's bits)
 int vmaFindMemoryTypeIndex(int, uint32_t bits, const VmaAllocationCreateInfo* info, uint32_t* type) {
@@ -80,6 +84,8 @@ int vmaCreatePool(int, const VmaPoolCreateInfo* info, VmaPool* pool) {
     return VK_SUCCESS;
 }
 int vmaAllocateMemory(int, const VkMemoryRequirements* r, const VmaAllocationCreateInfo* ai, VmaAllocation* out, VmaAllocationInfo* info) {
+    alloc_calls++;
+    if (full_pool && ai->pool) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     allocations[made] = {ai->pool, r->size};
     *out = &allocations[made++];
     info->deviceMemory = out, info->offset = 0;
@@ -88,7 +94,9 @@ int vmaAllocateMemory(int, const VkMemoryRequirements* r, const VmaAllocationCre
 void buffer_count(VmaAllocation, bool) {}
 VmaPool sparse_pool{};
 uint32_t sparse_pool_type = UINT32_MAX;
+std::atomic<uint32_t> sparse_pool_refused{};
 @FUNCTIONS@
+VkMemoryRequirements req_of_test() { return {65536, 65536, 1u << 5 | 1u}; }
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL %s: %s\n", argv[1], #x); return 1; } } while (0)
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
@@ -96,6 +104,32 @@ int main(int argc, char** argv) {
     if (!std::strcmp(c, "off")) block_env = "0";
     if (!std::strcmp(c, "sized")) block_env = "4";
     fail_pool = !std::strcmp(c, "failed-pool");
+    // (a value that is not 0 or 1 to 256 MB: logged, and the measured 8 MB kept; not atoi's 0 (off), -3 or 100000 MB blocks)
+    for (const char* bad : {"abc", "-3", "100000", "4MB"}) {
+        if (std::strcmp(c, bad)) continue;
+        block_env = bad;
+        VmaAllocation a{};
+        VkDeviceMemory m{};
+        uint64_t off{};
+        CHECK(alloc_sparse_block(req_of_test(), a, m, off));
+        CHECK(pool_calls == 1 && pools[0].info.blockSize == 8ull << 20 && allocations[0].pool == &pools[0]);
+        CHECK(size_logged == 1);
+        std::printf("PASS sparse blocks: RX_VK_SPARSE_BLOCK_MB=%s\n", c);
+        return 0;
+    }
+    // (the pool made, its blocks refusing a page: the page asked again of VMA's default blocks, which may still hold room)
+    if (!std::strcmp(c, "full-pool")) {
+        full_pool = true;
+        VmaAllocation a{};
+        VkDeviceMemory m{};
+        uint64_t off{};
+        CHECK(alloc_sparse_block(req_of_test(), a, m, off));
+        CHECK(pool_calls == 1 && alloc_calls == 2 && made == 1 && a == &allocations[0] && allocations[0].pool == nullptr);
+        CHECK(allocations[0].size == 65536 && m == (VkDeviceMemory)&a);
+        CHECK(sparse_pool_refused == 1);
+        std::printf("PASS sparse blocks: %s\n", c);
+        return 0;
+    }
     const VkMemoryRequirements req{65536, 65536, 1u << 5 | 1u};
     const VkMemoryRequirements elsewhere{65536, 65536, 1u << 2};
     for (int i = 0; i < 3; i++) {
@@ -128,7 +162,7 @@ int main(int argc, char** argv) {
 def compile_fixture(source, cxx, tmp):
     vma = (source / "gpu/vk/vk_vma.cpp").read_text(encoding="utf-8")
     functions = []
-    for marker in ("static VmaPool sparse_blocks_pool(", "bool alloc_sparse_block("):
+    for marker in ("static int sparse_block_mb(", "static VmaPool sparse_blocks_pool(", "bool alloc_sparse_block("):
         if marker in vma:
             functions.append(block(vma, marker))
     fixture = tmp / "sparse.cpp"
@@ -141,12 +175,13 @@ def compile_fixture(source, cxx, tmp):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="g++")
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or "g++", help="C++ compiler (default: $CXX, else g++)")
     parser.add_argument("--source", type=Path, default=ROOT, help="source tree whose alloc_sparse_block is tested")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="sparse-blocks-") as tmp:
         exe = compile_fixture(args.source.resolve(), args.cxx, Path(tmp))
-        failures = sum(subprocess.run([str(exe), case]).returncode != 0 for case in ("default", "off", "sized", "failed-pool"))
+        failures = sum(subprocess.run([str(exe), case]).returncode != 0 for case in ("default", "off", "sized", "failed-pool", "full-pool",
+                                                                                   "abc", "-3", "100000", "4MB"))
         if failures:
             raise SystemExit(f"{failures} sparse block cases failed")
 

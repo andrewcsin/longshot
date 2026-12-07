@@ -12,13 +12,15 @@
 //!   caller can see (the callee-saved ones, FPSR), each difference in words;
 //! - [`stats`]: the counts, per thread and in total, the log's line at most every 10 s, the first mismatch said once;
 //! - [`declines`]: why records run lifted, a reason each, and its lines;
-//! - [`stock`]: whether a piece's code is the game's own, no ExeFS patch of the build writing it ([`Stock`]).
+//! - [`stock`]: whether a piece's code is the game's own, no ExeFS patch of the build writing it ([`Stock`]);
+//! - [`fp`]: the host's float control (MXCSR) around a kernel: [`fp::at_default`] enters it at the word its proof had.
 //!
 //! The text an area logs (its lines' heads, its pieces' names) is the area's own; this crate packs and writes it.
 #![allow(unsafe_code)]
 
 pub mod check;
 pub mod declines;
+pub mod fp;
 pub mod mem;
 pub mod regs;
 pub mod stats;

@@ -218,12 +218,17 @@ def check_source():
         "p.msd.reset(p.lo, p.hi, (uint64_t)p.mirror)", "p.msd.drop()"])
     need("copy_part", block(mem, "void copy_part(const CopyPart& w) {"), [
         "msync_diff::page_hashes(src, w.bh + (uint64_t)q * msync_diff::kBlocks);", "w.bh_ok[q] = 1;"])
-    need("capture_make", block(mem, "std::unique_ptr<Capture> capture_make() {"), [
-        "c->bh_ok.clear();", "bh_get(c->bh);"])
+    make = block(mem, "std::unique_ptr<Capture> capture_make() {")
+    need("capture_make", make, ["c->bh_ok.clear();", "bh_put(std::exchange(c->bh, {}));",
+                                "Capture* const hashed = msd_hash_wanted(c->buf_cached || !c->sidx.empty()) ? c.get() : nullptr;",
+                                "if (hashed) bh_get(c->bh);"])
+    if make.count("bh_get(") != 1:
+        raise SystemExit("FAIL: capture_make: a capture that hashes nothing takes a recycled hash vector")
     take = block(mem, "bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed) {")
-    need("take_capture", take, ["b.bh = std::move(c->bh), b.bh_ok = std::move(c->bh_ok);",
+    need("take_capture", take, ["bh_keep(b.bh, c->bh, c->bh_ok.size()), b.bh_ok = std::move(c->bh_ok);",
                                 "msync_diff::drop_late(b.bh_ok, c->late);", "cap_bufs.emplace(g, std::move(b));"])
-    need("vk_memory.cpp", mem, ["msd_hash_wanted(c->buf_cached || !c->sidx.empty()) ? c.get() : nullptr"])
+    if not take.index("cap_bytes += b.size;") < take.index("cap_bufs.emplace(g, std::move(b));"):
+        raise SystemExit("FAIL: take_capture: the kept buffer's size is read after it is moved into cap_bufs")
     sync = block(mem, "void mirror_sync(Pool& p) {")
     need("mirror_sync", sync, [
         "const bool by_blocks = msync_diff_pool(p);",

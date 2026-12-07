@@ -5,6 +5,8 @@ take_capture's texture shadow copies its pages on the helpers (copy_pairs), and 
 made, whatever the other caller has queued, and none may wait forever. A caller runs its own parts no helper has taken:
 with every helper busy on another caller's copies, copy_pairs (pools_mu and shadow_mu held) still returns. The shadow pass itself is checked by its shape:
 the pages copied now keep their slots and are copied through copy_pairs, the others written are erased.
+A slow link's block hashes (copy_pages(..., &cap)) are those of the bytes each slot got, and a capture's kept buffer holds
+only the part of a recycled hash vector it uses (bh_keep): a load's long vector goes back for the next captures.
 
 python -I -B tests/test_capture_copy_helpers.py [--cxx g++]
 """
@@ -42,6 +44,9 @@ def main():
             raise SystemExit("take_capture: " + why)
     if take.index("copy_pairs(pairs.data()") > take.index("const auto tk1"):
         raise SystemExit("take_capture: the shadow's copies are made after shadow_mu is let go")
+    if "void bh_keep(" not in source or "bh_keep(b.bh, c->bh, c->bh_ok.size())" not in take:
+        raise SystemExit("FAIL: take_capture keeps a capture's recycled hash vector whole in its kept buffer, however long "
+                         "(a load's 8 MB one with a small capture): no bh_keep")
     parts = [source[source.index("struct CopyPair {"):source.index("\n", source.index("struct CopyPair {"))],
              block(source, "struct CopyPart {", ";"),
              block(source, "void copy_part(const CopyPart& w)"),
@@ -50,7 +55,11 @@ def main():
              block(source, "int capture_copy_helpers()"),
              block(source, "void copy_split(CopyPart whole"),
              block(source, "void copy_pages(const uint32_t* pages"),
-             block(source, "void copy_pairs(const CopyPair* pairs")]
+             block(source, "void copy_pairs(const CopyPair* pairs"),
+             source[source.index("std::mutex bh_mu;"):source.index("void bh_get(")],
+             block(source, "void bh_get(std::vector<uint64_t>& v)"),
+             block(source, "void bh_put(std::vector<uint64_t>&& v)"),
+             block(source, "void bh_keep(")]
     fixture = r'''#include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -61,6 +70,7 @@ def main():
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::fflush(stderr); std::_Exit(1); } } while (0)
 typedef size_t SIZE_T;
@@ -182,6 +192,27 @@ int main() {
         copy_pages(pages.data(), n, out.data(), ok.data(), nullptr, nullptr, &empty);
         CHECK(empty.bh.size() == (size_t)n * msync_diff::kBlocks);
     }
+    {   // (a capture's hashes into its kept buffer, bh_keep: a recycled vector far longer than the capture needs (a load's) is not
+        // kept with it, the kept buffer gets the part used and the long one is free for the next captures; one about the right
+        // size is moved, not copied)
+        const size_t n = 40, need = n * msync_diff::kBlocks;
+        std::vector<uint64_t> big(need * 50), kept;
+        for (size_t i = 0; i < big.size(); i++) big[i] = i * 3 + 1;
+        const uint64_t* big_data = big.data();
+        bh_keep(kept, big, n);
+        CHECK(kept.size() == need && big.empty());
+        for (size_t i = 0; i < need; i++) CHECK(kept[i] == i * 3 + 1);
+        std::vector<uint64_t> back;
+        bh_get(back);
+        CHECK(back.data() == big_data && back.size() == need * 50);
+        std::vector<uint64_t> fit(need + need / 2), kept2;
+        const uint64_t* fit_data = fit.data();
+        bh_keep(kept2, fit, n);
+        CHECK(kept2.data() == fit_data && kept2.size() == need + need / 2 && fit.empty());
+        std::vector<uint64_t> none;
+        bh_get(none);
+        CHECK(none.empty());   // (nothing was given back)
+    }
     std::printf("PASS: copy_pairs and copy_pages share the helpers; each call returns with its own copies made, "
                 "its own parts run by itself when the helpers are busy\n");
     std::fflush(stdout);
@@ -197,7 +228,7 @@ int main() {
         # (_CRT_SECURE_NO_WARNINGS: the MSVC CRT's getenv deprecation, as the game's own Windows build passes)
         subprocess.run([a.cxx, "-std=c++20", "-O2", "-pthread", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS",
                         "-include", str(ROOT / "gpu" / "vk" / "compat" / "longshot_env.h"), str(cpp), "-o", str(exe)], check=True)   # (env_on: RX_VK_LOW_SPEC)
-        subprocess.run([str(exe)], check=True, timeout=120, env={**os.environ, "RX_VK_CAPTURE_THREADS": "2"})
+        subprocess.run([str(exe)], check=True, timeout=120, env={**os.environ, "RX_VK_CAPTURE_THREADS": "2", "RX_VK_LOW_SPEC": ""})
 
 
 if __name__ == "__main__":

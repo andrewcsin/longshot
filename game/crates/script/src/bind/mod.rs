@@ -1329,6 +1329,7 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
     let outer = std::mem::replace(&mut m.bind.borrow_mut().call, CallFrame { callback: cb, ..CallFrame::default() });
     let t0 = now_ns();
     let api0 = m.api_cpu_ns();
+    let excused0 = m.excused_cpu_ns();
     let (mut res, mut key) = run_thunk(m, f.call, &vals);
     if let Err(e) = &res
         && refused_bytes_or_handle(e)
@@ -1362,6 +1363,8 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
     }
     let promise = frame_state.promise;
     let kept_as = frame_state.kept_as;
+    let excuse_result = m.excused_cpu_ns() > excused0;
+    let (rc0, rw0) = if excuse_result { (thread_user_ns(), now_ns()) } else { (0, 0) };
     let out: JsResult<Val> = if let Some(exc) = frame_state.threw {
         // (a callback the service called threw: its exception stands)
         Err(cx.throw(exc))
@@ -1373,6 +1376,9 @@ pub(crate) fn api_call(m: &ModState, fi: usize, this_handle: Option<Handle>, arg
         (Ok(v), Some(key)) => Ok(held_value(m, key, v)),
         (out, _) => out,
     };
+    if excuse_result {
+        m.deadline_push(thread_user_ns() - rc0, now_ns() - rw0);
+    }
     if let Some((_, id)) = promise.as_ref().filter(|_| out.is_err()) {
         // (never handed out)
         m.bind.borrow_mut().promises.retain(|p| p.id != *id);
@@ -2021,7 +2027,9 @@ mod tests {
         let go = m.cx.get(&m.cx.global(), "go").expect("the global");
         let excused_before = m.excused_cpu_ns();
         let services = api::services::Services::for_tests(std::sync::Arc::new(api::disk::MemDisk::default()));
+        host_sys::fake::set_tick(1_000);
         let ok = shared.services.lend(&services, || m.call(&go, &[], "a test", crate::limits::CALLBACK_NS));
+        host_sys::fake::set_tick(0);
         assert!(ok, "{}", m.last_error.borrow());
         assert!(
             m.excused_cpu_ns() > excused_before + 1,

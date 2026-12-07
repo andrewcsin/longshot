@@ -676,12 +676,17 @@ impl Services {
                 let mut g = self.ui.borrow_mut();
                 let Some(u) = g.mods.get_mut(id) else { continue };
                 let Some(cb) = u.flush.take() else { continue };
-                let first = !u.flushed;
-                u.flushed = true;
-                (cb, first)
+                (cb, !u.flushed)
             };
             if first {
+                let c0 = host_sys::time::thread_user_ns();
                 scripts.call_kept_long(main, self, id, cb, &[], "longshot/ui flush", FIRST_FLUSH_NS);
+                let spent = host_sys::time::thread_user_ns() - c0;
+                if let Some(u) = self.ui.borrow_mut().mods.get_mut(id)
+                    && (u.shadow.len() > u.shadow.mounts().count() || spent > 5_000_000)
+                {
+                    u.flushed = true;
+                }
             } else {
                 scripts.call_kept(main, self, id, cb, &[], "longshot/ui flush");
             }

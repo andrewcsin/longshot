@@ -1638,6 +1638,21 @@ impl Core {
         if !can {
             self.pop_want.clear();
         }
+        // (a window its mod gave `titleBar={false}` or `popOut={false}` since it popped out: back in the picture)
+        let kept_in: Vec<Key> = self
+            .pop_want
+            .keys()
+            .copied()
+            .filter(|k| {
+                self.mods
+                    .get(&k.0)
+                    .and_then(|d| d.nodes.get(&k.1))
+                    .is_some_and(|n| n.props.no_title_bar || n.props.no_pop_out)
+            })
+            .collect();
+        for k in kept_in {
+            self.pop_want.remove(&k);
+        }
         for p in input.popouts.iter().filter(|p| p.close) {
             self.pop_want.remove(&key(p.key));
         }
@@ -1693,12 +1708,24 @@ impl Core {
             return None;
         }
         let n = self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1))?;
-        if !matches!(n.mount, Some(Surface::Window { .. })) || n.props.fullscreen {
+        if !matches!(n.mount, Some(Surface::Window { .. }))
+            || n.props.fullscreen
+            || n.props.no_title_bar
+            || n.props.no_pop_out
+        {
             return None;
         }
         let s = self.scale_of(w);
         let f = self.window_frame(w)?;
         Some([f[2] - 2.0 * TITLE_BAR * s, f[1], f[2] - TITLE_BAR * s, f[1] + TITLE_BAR * s])
+    }
+
+    /// Window `w` has its title bar (and its close box): not the hosted page (its host draws its frame), not one with
+    /// `titleBar={false}`.
+    #[must_use]
+    pub fn has_title_bar(&self, w: Key) -> bool {
+        !self.hosted.is_some_and(|h| h.0 == w)
+            && !self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.no_title_bar)
     }
 
     /// The pop-out box pressed: window `w` asked of the host popped out, or popped back in.
@@ -2364,12 +2391,14 @@ impl Core {
             let s = self.scale_of(w);
             let frame = self.window_frame(w).unwrap_or_default();
             let node = self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1));
-            if inside([frame[2] - TITLE_BAR * s, frame[1], frame[2], frame[1] + TITLE_BAR * s], p)
-                || self.pop_box(w).is_some_and(|b| inside(b, p))
+            let bar = self.has_title_bar(w);
+            if bar
+                && (inside([frame[2] - TITLE_BAR * s, frame[1], frame[2], frame[1] + TITLE_BAR * s], p)
+                    || self.pop_box(w).is_some_and(|b| inside(b, p)))
             {
                 return c::POINTER; // (its close box, its pop-out box)
             }
-            if inside([frame[0], frame[1], frame[2], frame[1] + TITLE_BAR * s], p) {
+            if bar && inside([frame[0], frame[1], frame[2], frame[1] + TITLE_BAR * s], p) {
                 return c::DEFAULT;
             }
             if node.is_some_and(|n| n.props.resizable)
@@ -3891,11 +3920,13 @@ impl Core {
                 // (the hosted page has no title bar, close box or grip of its own: its host draws its frame, and a
                 //  click at its top is its first row's)
                 let chrome = !self.hosted.is_some_and(|h| h.0 == w);
-                if chrome && inside(close, p) {
+                // (a window with `titleBar={false}`: no close box or bar to drag, a click at its top is its contents')
+                let titled = chrome && self.has_title_bar(w);
+                if titled && inside(close, p) {
                     self.close_box(w);
-                } else if chrome && self.pop_box(w).is_some_and(|b| inside(b, p)) {
+                } else if titled && self.pop_box(w).is_some_and(|b| inside(b, p)) {
                     self.toggle_pop(w);
-                } else if chrome
+                } else if titled
                     && inside(bar, p)
                     && !self.popped_out(w) // (its system window is moved by its host: `PopoutAsk::drag`)
                     && !self.mods.get(&w.0).and_then(|d| d.nodes.get(&w.1)).is_some_and(|n| n.props.fullscreen)
@@ -4069,7 +4100,13 @@ impl Core {
             Some(Drag::Resize(k, _)) => {
                 if let Some(r) = self.roots.get(&k) {
                     let size = r.layout.size;
-                    self.post_if(k, want::RESIZE, Ev::Resize, Payload::Size(size[0], size[1] - TITLE_BAR));
+                    // (its height under its title bar, as its `height` prop says it: all of it with no title bar)
+                    let bar = self
+                        .mods
+                        .get(&k.0)
+                        .and_then(|d| d.nodes.get(&k.1))
+                        .map_or(TITLE_BAR, |n| layout::title_bar(&n.props));
+                    self.post_if(k, want::RESIZE, Ev::Resize, Payload::Size(size[0], size[1] - bar));
                 }
             }
             Some(Drag::Slider(k)) => {
@@ -4773,7 +4810,8 @@ impl Core {
     }
 
     /// Where the player presses on a window, target px: its title bar's middle, its close box's and its resize
-    /// grip's (what `game.ui.close`, `move` and `resize` press); none until it is drawn.
+    /// grip's (what `game.ui.close`, `move` and `resize` press; a window with no title bar has only its grip); none
+    /// until it is drawn.
     #[must_use]
     pub fn window_handles(&self, k: Key) -> Option<[[f32; 2]; 3]> {
         let f = self.window_frame(k)?;

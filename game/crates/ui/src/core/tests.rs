@@ -2908,6 +2908,73 @@ fn close_box(u: &Ui) -> [f32; 4] {
 }
 
 #[test]
+fn a_window_with_title_bar_false_has_no_bar_box_or_drag_and_back_still_closes_it() {
+    let mut u = Ui::new();
+    window(&mut u);
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    u.tick(&can);
+    let was = u.core.window_frame((1, 1)).unwrap();
+    let top = u.core.hit((1, 2)).unwrap().rect[1];
+    u.commit(json!([["set", 1, {"title": "W", "onClose": true, "titleBar": false}]]));
+    u.tick(&can);
+    assert!(!u.core.has_title_bar((1, 1)));
+    assert_eq!(u.core.pop_box((1, 1)), None, "no bar: no pop-out box, even where the host can pop windows out");
+    let f = u.core.window_frame((1, 1)).unwrap();
+    let s = u.core.scale_of((1, 1));
+    // (its contents a bar higher in it: from its top)
+    let moved_up = (top - was[1]) - (u.core.hit((1, 2)).unwrap().rect[1] - f[1]);
+    assert!((moved_up - TITLE_BAR * s).abs() < 0.01, "its contents start at its top: {moved_up}");
+    assert!((was[3] - was[1]) - (f[3] - f[1]) > TITLE_BAR * s - 0.01, "as much shorter: {was:?} {f:?}");
+    u.core.take_events();
+    // (where its close box was: its contents', no close)
+    click(&mut u, &can, [f[2] - 4.0, f[1] + 4.0]);
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Close));
+    assert!(!u.core.widgets.closed.get(&(1, 1)).copied().unwrap_or(false));
+    // (a drag from its top moves nothing: no bar to drag it by)
+    let held = |p: [f32; 2], pressed: u32| Input {
+        pointer: p,
+        pressed,
+        buttons: button::LEFT,
+        flags: flag::POPOUTS | flag::POINTER_IN,
+        ..Input::default()
+    };
+    let at = [f[0] + 20.0, f[1] + 4.0];
+    u.tick(&held(at, button::LEFT));
+    u.tick(&held([at[0] + 120.0, at[1] + 90.0], 0));
+    u.tick(&Input { released: button::LEFT, ..held([at[0] + 120.0, at[1] + 90.0], 0) });
+    assert_eq!(u.core.window_frame((1, 1)), Some(f), "not moved");
+    // (Back, while it has the focus, closes it)
+    u.core.take_events();
+    u.tick(&Input { nav: navb::BACK, ..can.clone() });
+    assert!(u.core.take_events().iter().any(|e| e.node == 1 && e.kind == Ev::Close));
+}
+
+#[test]
+fn pop_out_false_takes_the_pop_out_box_away_keeps_the_close_box_and_brings_a_popped_out_window_back() {
+    let mut u = Ui::new();
+    window(&mut u);
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    u.tick(&can);
+    let was = u.core.window_frame((1, 1)).unwrap();
+    pop_box_pressed(&mut u, &can);
+    let shown = Input { popouts: vec![Popout { key: POPPED, scale: 1.5, close: false }], ..can.clone() };
+    u.tick(&shown);
+    assert_eq!(u.core.output().popouts.len(), 1, "popped out");
+    // (its mod says popOut={false}: asked no more, back where it was in the game's picture, open)
+    u.commit(json!([["set", 1, {"title": "W", "onClose": true, "popOut": false}]]));
+    u.tick(&shown);
+    assert!(u.core.output().popouts.is_empty(), "asked no more: its host closes its system window");
+    u.tick(&can);
+    assert_eq!(u.core.window_frame((1, 1)), Some(was), "back where it was");
+    assert_eq!(u.core.pop_box((1, 1)), None, "no pop-out box");
+    assert!(u.core.has_title_bar((1, 1)), "its title bar kept");
+    u.core.take_events();
+    let p = middle(close_box(&u));
+    click(&mut u, &can, p);
+    assert!(u.core.take_events().iter().any(|e| e.node == 1 && e.kind == Ev::Close), "its close box closes it");
+}
+
+#[test]
 fn the_close_box_or_back_of_a_popped_out_window_brings_it_back_open_and_closes_it_once_back() {
     let mut u = Ui::new();
     window(&mut u);

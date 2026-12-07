@@ -736,6 +736,8 @@ impl P<'_, '_> {
                     );
                 }
             }
+            // (a window with `titleBar={false}` has none: its contents from its top)
+            Kind::Window if props.no_title_bar => {}
             Kind::Window => {
                 let bar = rect(r[0], r[1], r[2], r[1] + TITLE_BAR * s);
                 let top_radii = [radii[0], radii[1], 0.0, 0.0];

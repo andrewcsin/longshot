@@ -430,6 +430,11 @@ impl FakeUi {
             // (the player on a window: its close box pressed; its title bar dragged by { dx, dy }; its grip by them)
             "close" | "move" | "resize" => {
                 let key = self.window(&a["target"])?;
+                if op != "resize" && !with(|g| g.core.has_title_bar(key)) {
+                    return Err(format!(
+                        "game.ui.{op}: the window has no title bar (titleBar false): press Back to close it"
+                    ));
+                }
                 let hs = with(|g| g.core.window_handles(key)).ok_or("game.ui: the window is not drawn")?;
                 let at = match op {
                     "close" => hs[1],

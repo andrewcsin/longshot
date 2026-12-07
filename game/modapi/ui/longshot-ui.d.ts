@@ -430,6 +430,11 @@ declare module "longshot/ui" {
     /** The whole screen, between its title bar and the edges: neither dragged nor resized. */
     fullscreen?: boolean;
     dock?: "top" | "bottom" | "start" | "end"; passInput?: boolean;
+    /** false: no title bar (no title, close box or pop-out box), its contents from its top: the player cannot drag it,
+     *  and closes it with Back (Esc, B) or its closeOn key while it has the focus. Place it with x, y or dock. */
+    titleBar?: boolean;
+    /** false: no pop-out box in its title bar, so it stays in the game's picture (one popped out comes back). */
+    popOut?: boolean;
     /** Everything in it at this scale, 0.5 to 1 (1 left out): its text, controls, paddings and its own width and
      *  height, as the compact Insert menu's page is. No text goes under 11 px of the screen for it: it wraps, is cut or
      *  scrolls instead. */

@@ -381,9 +381,7 @@ pub fn compile(u: &Unit, base: Option<&str>, keys: &Keys, ticket: Option<&Ticket
         }
         // (not at its start: llvm-mingw's clang.exe has not started its compiler yet, and a compile over before the
         // next look would learn the driver's few MB as its peak; one that short keeps its estimate)
-        if t.elapsed() >= Duration::from_millis(200) {
-            *peak = (*peak).max(build_core::memory::compiler_mb(pid).unwrap_or(0));
-        }
+        *peak = learnt(*peak, t.elapsed(), || build_core::memory::compiler_mb(pid));
         std::thread::sleep(Duration::from_millis(200));
     };
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
@@ -526,9 +524,32 @@ pub fn since(t: Instant) -> f64 {
     t.elapsed().as_secs_f64()
 }
 
+/// The peak a compile has learnt after `elapsed`: unchanged before 200 ms (`reading` is not asked) or when it reads
+/// nothing, else the larger of it and the reading.
+fn learnt(peak: u64, elapsed: Duration, reading: impl FnOnce() -> Option<u64>) -> u64 {
+    if elapsed < Duration::from_millis(200) {
+        return peak;
+    }
+    peak.max(reading().unwrap_or(0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_peak_is_learnt_only_from_a_compile_past_200_ms_that_was_read() {
+        let soon = Duration::from_millis(199);
+        let late = Duration::from_millis(200);
+        assert_eq!(
+            learnt(0, soon, || panic!("read at the start: the driver's few MB")),
+            0,
+            "a short compile keeps its estimate"
+        );
+        assert_eq!(learnt(0, late, || None), 0, "no reading: nothing learnt");
+        assert_eq!(learnt(300, late, || Some(100)), 300, "the largest reading");
+        assert_eq!(learnt(300, late, || Some(900)), 900);
+    }
 
     #[test]
     fn a_depfile_s_prerequisites() {

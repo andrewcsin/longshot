@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0xbe0ddb7f6ade5e47ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0x2e6acd4a8b0b4a2full   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -147,6 +147,7 @@ typedef struct LsSettings {
     int32_t dlss_model;                      /* dlss_model (graphics: renderer) */
     int32_t fsr4_model;                      /* fsr4_model (graphics: renderer) */
     int32_t dlss_pre_bloom;                  /* dlss_pre_bloom (graphics: renderer) */
+    int32_t game_aa;                         /* game_aa (graphics: renderer) */
     int32_t skip_upscaler_wait;              /* skip_upscaler_wait (graphics: renderer) */
     int32_t drs_min_scale;                   /* drs_min_scale (graphics: renderer) */
     int32_t resolution;                      /* resolution (graphics: renderer) */
@@ -208,6 +209,7 @@ typedef struct LsSettings {
     int32_t mirror_small_pct;                /* mirror_small_pct (memory-settings: renderer, at the next start) */
     int32_t buffer_mirrors;                  /* buffer_mirrors (memory-settings: renderer, at the next start) */
     int32_t sparse_keep;                     /* sparse_keep (memory-settings: renderer, at the next start) */
+    int32_t mirror_small;                    /* mirror_small (memory-settings: renderer, at the next start) */
     int32_t texture_capture_max_mb;          /* texture_capture_max_mb (memory-settings: renderer, at the next start) */
     int32_t staging_idle_seconds;            /* staging_idle_seconds (memory-settings: renderer, at the next start) */
     int32_t staging_keep_mb;                 /* staging_keep_mb (memory-settings: renderer, at the next start) */
@@ -440,6 +442,7 @@ typedef struct LsSettings {
     X(dlss_model, "dlss_model") \
     X(fsr4_model, "fsr4_model") \
     X(dlss_pre_bloom, "dlss_pre_bloom") \
+    X(game_aa, "game_aa") \
     X(skip_upscaler_wait, "skip_upscaler_wait") \
     X(drs_min_scale, "drs_min_scale") \
     X(resolution, "resolution") \
@@ -500,6 +503,7 @@ typedef struct LsSettings {
     X(mirror_small_pct, "mirror_small_pct") \
     X(buffer_mirrors, "buffer_mirrors") \
     X(sparse_keep, "sparse_keep") \
+    X(mirror_small, "mirror_small") \
     X(texture_capture_max_mb, "texture_capture_max_mb") \
     X(staging_idle_seconds, "staging_idle_seconds") \
     X(staging_keep_mb, "staging_keep_mb") \

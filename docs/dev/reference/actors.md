@@ -330,10 +330,15 @@ read with its reader count). Which of the two a hit goes through is said in the 
   (filled before the write and kept after it, so it is left out of a write with no external part): a projectile, or
   the attacker for a blow;
 - its owner: the source's Shootable component's creator link (+0x70), else its own creator link (+0x438, what
-  QueryActorGetCreatorLink reads), else the source itself;
+  QueryActorGetCreatorLink reads), else the source itself, but only when neither link names a creator (its id all
+  ones, or no handle: never filled in): a creator
+  link that is set but stale, being deleted or unreadable leaves the owner unknown (`rules::link_source`), never the
+  source itself;
 - the source kind: `player` when the internal part is marked Link's (bit 0 of +0x1370, written with the internal part
   and copied to +0x18b8 after the write, which QueryGetLastInternalDamageIsDamagedFromPlayer reads) or the external
-  part's owner is Link (`Player`); unknown when the external part's owner cannot be read; `other` otherwise. The game
+  part's owner is Link (`Player`); unknown when the external part's attacker link is set but stale, being deleted or
+  unreadable, or its owner cannot be read; `other` otherwise, an empty attacker link included (its id all ones: the
+  game names no attacker, as for a Deku stick breaking). The game
   marks only its internal hits: a run read the old source kind (the mark alone) `other` for Link's sword, charged
   sword and slingshot;
 - what it was dealt with, only with an external part: the external damage's kinds (+0x2c0, its ExternalDamageTypes,
@@ -361,8 +366,13 @@ Master Sword `smallWeapon`, the Biggoron's Sword `largeWeapon` (4 a blow, 8 a ju
 source `Item_Bombchu`, its owner Link) `bomb`, Din's Fire `fire` (6, tripled to 18), each `player`. A fall on Link,
 fire on the ground under him, and a ReDead's bite while it holds him (1 a bite, again for as long as it holds) each
 `other`, no source, no kind: they are internal hits, which carry neither. The boomerang and the hookshot only stunned
-the enemies they hit: no damage, so no `actors.damaged`. Not run: a hit by either that deals damage, a scripted hit,
-Linux.
+the enemies they hit: no damage, so no `actors.damaged`.
+
+A third and a fourth run (the same PC, 2026-12-05): the boomerang and the hookshot each killed an Octorok, `player`
+with Link as the source and owner, `boomerang` and `hookshot`; a Deku stick on a pot `player`, `largeWeapon`. On a build
+that tells an empty attacker link from one that cannot be read, a Deku stick breaking read `other`, no source,
+`durability` (the game leaves its attacker link empty), and a mod's scripted hit (`actors.damage(1, link.actor)` on an
+Octorok) read `player`, no source, no kind: an internal hit, marked Link's. Not run: Linux.
 
 The damage watch (`actors.damaged`) publishes the table even with no rule,
 and notes each hit after the rules in a ring the main thread takes at the acquire phase.
@@ -371,6 +381,63 @@ How the rules combine for one hit: the rules of the hit's side whose `where` all
 `scale` in order and rounded to the nearest quarter heart; every `add` added; clamped to the largest `min` and the
 smallest `max` and never below 0; the life written is the life loaded less that hit, within 0 and the maximum. A write
 that does not lower the life, and a hit of 0, are never changed.
+
+### A blocked hit
+
+`actors.guarded` is told from the core's site `actors.guard` (`game_core::guard`: its callback only reads, and is set
+only while a mod listens, so with none the site is dormant and a hit costs its flag's load), at the function the game hands a blocked hit to the actor that blocked with (`f_80addb90(record, hit)` in build e0f3ccfa), the
+same for Link's shield, his Nayru's Love and an enemy's guard. Found from the game's own queries and runs (Windows 10,
+Radeon RX 7800 XT, 2026-12-05):
+
+- The life component answers three guard queries (the defender's guard type, the attacker's, and where the defender
+  that guarded is); the code index (`scripts/re.py`: a query's work is slot `0x138` of its class's vtable) gives the
+  fields they read: the defender's guard type at life `+0xf4`, the attacker's at `+0xf0`, two flags at
+  `+0xde` and `+0xdf`, and a link to the defender that guarded at `+0xc0`.
+- The write-watch on Link's life component while he blocked an Octorok's rock named one writer, the guard function: x0
+  is a guard record inside the life component (`+0x88`), x1 the hit. It keeps the hit's guard type (hit `+0x58`) as the
+  defender's (after changing one value: the site reads it before), copies hit `+0x8a` to `+0xdf`, and a sequence that
+  rises by one at each block. A per-frame clear zeroes the record's attacker side; the defender's guard type is cleared
+  later by something the watch does not see, so it is read at the site, never from the field later.
+- The guard type is the reaction the block gives the actor that blocked. The API names only the values runs saw in a
+  block, by what the block did (`game_core::layout::guard::REACTIONS`, the enum `GuardReaction`): 3 `held` for a rock on
+  Link's Deku or Hylian Shield, a hit his Nayru's Love took, and a Wolfos blocking his sword; 4 `staggered` for a
+  Skulltula turning his sword away; 5 `knockedBack` for a block that knocked him back. Any other value is told as null
+  until a run shows what it does.
+- The function also takes a hit that landed, with guard type 0: a run of the event told each of a Wolfos's
+  landed hits as a block. What tells them apart is hit `+0x64` (kept at life `+0xd8`): non-zero for every block (2; 0xc
+  once, a block that knocked Link back), 0 for every one of 13 hits that landed (a dump of hit `+0x50..+0xa0` at the
+  site). Only a hit with it set is told. A run of this branch's own build (Windows 10, RX 7800 XT, 2026-12-05, a mod
+  logging `damaged` and `guarded`): no landed hit was told as a block (9 of Link's on Wolfos, a cut of grass, 3 scripted
+  hits, 2 on Link); each block was told once: 16 of a Wolfos blocking his sword (3), 2 of his shield (3), 3 that
+  knocked him back (5), 7 his Nayru's Love took (3, or 5 for a heavy blow, with `nayrusLove`). Bit 5 of hit `+0x8a` was
+  set for each Nayru's Love block and clear for a shield's (`nayrusLove`). The record does not say which shield.
+- The site runs on the game's worker threads; its notes go through a bounded queue (a sequence a slot: a slot is
+  written again only after the main thread has taken it, so a writer held up across a wrap cannot overwrite a newer
+  note; past 256 notes between two frames the newest are dropped and counted). The main thread takes them after the
+  frame's other events (`guarded` is order 32, the last).
+- Who dealt it: the hit's first field (`+0x00`, `game_core::layout::guard::HIT_SOURCE_AT`) is an actor link to what
+  hit. A run that logged every live actor link in the hit's first `0xa0` bytes and the record's first `0x100` at each
+  block (Windows 10, Radeon RX 7800 XT, 2026-12-06, two runs, 43 blocks) found it alone in the hit, and the same link
+  kept in the record at `+0x80` (life `+0x108`): Link's sword when a Wolfos blocked it (the Master Sword 18, Biggoron's
+  Sword 5), a Wolfos on his shield (8), a rock on his shield (2), a Tektite his Nayru's Love took (6) or his shield
+  took (4). It is read at the site as the damage's write reads its attacker (`rules::link_source`: the actor, then its
+  owner from the Shootable component's creator, else its creator link, else itself when neither names a creator, as
+  above) and told as `sourceKind`,
+  `sourceKey`, `sourceType`, `ownerKey` and `ownerType`, as `actors.damaged` has them. At a block they are read on the
+  game's worker with copies that never fault (`rules::Reads::Copied`, `host_sys::mem::copy_out`): the attacker or its
+  creator may have been released since, and on Windows a plain read of a page the game gave back would fault and commit
+  it. The actor's serial is read while its handle still names it (the handle is read again after), so a handle given to
+  another actor between the reads is unknown rather than the new actor. Link's blow is told by his
+  sword's actor (a blocked hit's link names the weapon), where `damaged` names him; its owner is Link.
+- A run of this reading (same PC, 2026-12-06, 31 blocks, a mod logging each `guarded`): a Wolfos blocking Link's
+  Master Sword (19) read `player`, source `Weapon_Sword_Master`, owner `Player`; his shield on a Wolfos's blow (5)
+  `other`, source and owner `Enemy_Wolfos`; his shield or Nayru's Love on an Octorok's rock (3) `other`, source
+  `ScrubDeku_DekuNut`, owner `Enemy_Octorok`; Nayru's Love on a Tektite (4) `other`, source and owner
+  `Enemy_Tektite_Blue`. Not run: a hit with no attacker at a block (an empty link: its id all ones, or no handle; read as `other` with no source), a
+  stale link (unknown), Linux.
+- Not told: what it was dealt with. At every block of the logging runs the defender's external damage (its attacker
+  link, its hit and its kinds of damage) was empty, so `damageType` has nothing fresh to read there.
+- In the Hall of Fallen Foes (a dream stage) a run saw neither Link nor any hit, so neither event may be told there.
 
 ### An actor's life at spawn
 
@@ -417,8 +484,8 @@ also after a map change; turned off in play, the next hit landed.
 
 - Whether the game freezes far actors, and how far: such an actor is removed and spawned again with a new key.
 - The fields marked read from the code (`lifter`, `target`, `action`, velocity, ground) on a few actors.
-- `sourceKind` and `damageType` on what a run has not had yet: a boomerang or hookshot hit that deals damage (on the
-  enemies tried they only stun), a scripted hit (internal, marked Link's), and Linux.
+- `sourceKind` and `damageType` on Linux.
+- `actors.guarded` on Linux.
 - Writes: a life, a position and `shown` set on an Octorok hold, and a scripted hit kills it the game's way.
 - A lit bomb lights, counts down and blows up; an answered `isDead` changes what its tree does, and nothing else.
 - Attaching: which bones follow as expected, each mode, and a child that lasts (an unbreakable one, such as

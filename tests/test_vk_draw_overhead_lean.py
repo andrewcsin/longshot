@@ -1,7 +1,8 @@
 """RX_VK_DRAW_OVERHEAD_LEAN (gpu/vk/draw_overhead_lean.h): lean draw/descriptor/pass guards and parity checks.
 
 Compiles gpu/vk/draw_overhead_lean.h + gpu/vk/draw_key.h verbatim against Vulkan headers, with vk_draw.cpp's
-bind_descriptors_lean(), bind_descriptors_ubo_delta() and lean_words_same_store() cut out of the source (srccut) and run
+bind_descriptors_lean(), bind_descriptors_ubo_delta(), lean_words_same_store() and pushed_words_store() cut out of the
+source (srccut) and run
 against a fake vkCmdPushDescriptorSetKHR that records each push's writes. Verifies:
 - parse_mode("0"/"off"/"false"/"no"/"check"/"2"/unset)
 - all draw() fast-skip predicates (stats_tick_needed, mesh_indirect_convert_needed, scene_draw_ubo_ready,
@@ -58,8 +59,11 @@ MUST_FAIL = [
      'return env_fsr3_active || opts_dlss == fsr3_row_val || opts_framegen != 0;',
      'return (void)opts_framegen, env_fsr3_active || opts_dlss == fsr3_row_val;'),
     ("skin_check_ignore_framegen", "h",
-     'return env_skin_active || (opts_dlss != 0 && opts_dlss != off_row_val) || opts_framegen != 0;',
-     'return (void)opts_framegen, env_skin_active || (opts_dlss != 0 && opts_dlss != off_row_val);'),
+     'return env_skin_active || (opts_dlss != 0 && opts_dlss != off_row_val && opts_dlss != mako_row_val) || opts_framegen != 0;',
+     'return (void)opts_framegen, env_skin_active || (opts_dlss != 0 && opts_dlss != off_row_val && opts_dlss != mako_row_val);'),
+    ("skin_check_ignore_mako", "h",   # (#3211: MAKO Scaler is spatial, as Off: it takes nothing from the skinned draws)
+     'return env_skin_active || (opts_dlss != 0 && opts_dlss != off_row_val && opts_dlss != mako_row_val) || opts_framegen != 0;',
+     'return (void)mako_row_val, env_skin_active || (opts_dlss != 0 && opts_dlss != off_row_val) || opts_framegen != 0;'),
     ("hidden_depth_ignore_tracker", "h",
      'return hidden_mode != 0 && (has_skinned_depth || tracker_active);',
      'return (void)tracker_active, hidden_mode != 0 && has_skinned_depth;'),
@@ -203,6 +207,11 @@ bool bind_descriptors(VkCommandBuffer, VkPipelineBindPoint, const Program&) {
 
 @LEAN_WORDS@
 
+int push_words_bulk_mode = 1;   // (RX_VK_PUSH_WORDS_BULK: tests/test_push_words_bulk.py runs its modes)
+uint64_t push_words_checks = 0, push_words_mismatches = 0;
+void logf(const char*, ...) {}
+@PUSH_WORDS@
+
 @BIND_LEAN@
 
 @BIND_UBO_DELTA@
@@ -258,12 +267,13 @@ static void test_parse_and_guards() {
         }
     }
     for (int e = 0; e < 2; ++e) {
-        for (int d : {0, 1, 3, 6}) {
+        for (int d : {0, 1, 3, 6, 10}) {
             for (int fg : {0, 1, 2}) {
                 const bool expect = (e != 0) || (d == 3) || (fg != 0);
                 CHECK(fsr3_note_scene_needed(e != 0, d, fg, 3) == expect);
-                const bool expect_skin = (e != 0) || (d != 0 && d != 6) || (fg != 0);
-                CHECK(skin_check_needed(e != 0, d, fg, 6) == expect_skin);
+                const bool expect_skin = (e != 0) || (d != 0 && d != 6 && d != 10) || (fg != 0);   // (10: MAKO Scaler's row)
+                CHECK(skin_check_needed(e != 0, d, fg, 6, 10) == expect_skin);
+                CHECK(skin_check_needed(e != 0, d, fg, 6) == (expect_skin || (d == 10 && e == 0 && fg == 0)));
             }
         }
     }
@@ -649,6 +659,7 @@ def cut_bind_functions():
     return {
         "@PUSHED@": block(vk_draw, "struct Pushed {"),
         "@LEAN_WORDS@": block(vk_draw, "inline int lean_words_same_store("),
+        "@PUSH_WORDS@": block(vk_draw, "void push_words_bulk_check(") + "\n" + block(vk_draw, "inline void pushed_words_store("),
         "@BIND_LEAN@": block(vk_draw, "bool bind_descriptors_lean("),
         "@BIND_UBO_DELTA@": block(vk_draw, "bool bind_descriptors_ubo_delta("),
     }

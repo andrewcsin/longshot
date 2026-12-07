@@ -152,9 +152,94 @@ void submit_give_back(int tried, VkResult res) {
              "the reaper's queue freed at the next present; made again (try %d of %d)", (int)res,
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), tried + 1, submit_retry::kTries);
 }
+// (longshot) The present gate (device_policy.h present_gate; RX_VK_PRESENT_GATE). NVIDIA's driver on Linux does a present's own
+// GPU work on the queue it is given and waits for it on the CPU. On the replay's queue that work came behind whatever of the next
+// frame's work was submitted first, and with Skip Upscaler Wait the game is a frame ahead, so a part of the next frame always
+// was: each frame went out 0-9 ms late, a different amount each time, and the presenter's wait held the render thread's next
+// present as long. With the gate each game frame is presented on a queue of its own (vk_main.cpp: the replay family's second),
+// and the first replay submit after its hand-over (present_hand_off) waits on the GPU for present_gate's value, which the
+// presenter signals on the presents' queue right after the present (presenter_loop). No CPU thread waits for it: the next
+// frame's work is submitted as before and only starts on the GPU once the present is made, ~0.15 ms after the copy. The copy
+// itself is before the gate (it is submitted before the hand-over), and every hand-over's value is signalled whatever its
+// present did, so a submit never waits for a value nothing will signal.
+// Measured: Kokiri Forest, 4K DLSS from 1080p, V-Sync off, an RTX 3090 on Linux: fps the same (109.5 -> 108.9), 1% low 80 ->
+// 100 fps, real present intervals p99 18.1 -> 9.7 ms
+VkSemaphore present_gate = VK_NULL_HANDLE;
+std::atomic<uint64_t> present_gate_pending{0};   // (the value the next replay submit waits for, 0 none)
+std::atomic<uint64_t> present_gate_handed{0};    // (the newest value handed to the presenter: present_hand_off)
+uint64_t present_gate_upto = 0;
+bool present_gate_wanted();   // (below)                  // (the newest value signalled; dev.present_queue_mu held to read or write it)
+/// (dev.present_queue_mu held) Signals the gate's value v unless a later one already was, on the presents' queue: every signal
+/// of the gate goes there, in increasing values, so they run in order (a CPU signal could overtake one still queued). Refused,
+/// the presents' queue is waited for (its signals before this one done) and v signalled from the CPU; refused again, the device
+/// is taken as lost. present_gate_upto moves only once v is signalled or queued, so nothing waits for a value never signalled
+void present_gate_signal_locked(uint64_t v) {
+    if (!present_gate || v <= present_gate_upto) return;
+    VkSemaphoreSubmitInfo sig{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+    sig.semaphore = present_gate, sig.value = v, sig.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    si.signalSemaphoreInfoCount = 1, si.pSignalSemaphoreInfos = &sig;
+    VkResult r = vkQueueSubmit2(dev.present_queue, 1, &si, VK_NULL_HANDLE);
+    if (r == VK_ERROR_DEVICE_LOST) device_lost();
+    if (r != VK_SUCCESS) {
+        logf("vk: the present gate: its signal was refused (VkResult %d): signalled from the CPU", (int)r);
+        if (vkQueueWaitIdle(dev.present_queue) == VK_SUCCESS) {
+            VkSemaphoreSignalInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
+            ci.semaphore = present_gate, ci.value = v;
+            r = vkSignalSemaphore(dev.device, &ci);
+        }
+    }
+    if (r == VK_SUCCESS) {
+        present_gate_upto = v;
+        return;
+    }
+    device_lost("the present gate's signal was refused twice: the game's next frame would wait for it forever");
+}
+/// (dev.present_queue_mu held) Before an idle-wait of the whole device: every value handed over signalled now, on the presents'
+/// queue after its earlier signals. A submit held for a present the presenter has not made yet would otherwise wait for the
+/// presenter, which waits for this lock to make it: the idle-wait would never end. For that frame the next frame's work may
+/// start before its present
+void present_gate_release_locked() { present_gate_signal_locked(present_gate_handed.load()); }
+/// (dev.present_mu held, right after the frame's copy is submitted and before the lock is let go) The gate's value for the
+/// present about to be handed over, 0 without the gate: the next replay submit waits for it, whichever thread makes it. The
+/// semaphore made at the first, under dev.present_queue_mu, as its readers read it
+uint64_t present_gate_arm() {
+    if (!present_gate_wanted()) return 0;
+    std::lock_guard pq(dev.present_queue_mu);
+    if (!present_gate) {
+        VkSemaphoreTypeCreateInfo ti{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+        ti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        ci.pNext = &ti;
+        if (vkCreateSemaphore(dev.device, &ci, nullptr, &present_gate) != VK_SUCCESS) {
+            present_gate = VK_NULL_HANDLE;
+            return 0;
+        }
+        logf("vk: the present gate: on, each game frame presented on a queue of its own and the next frame's work held on the GPU until it is made (RX_VK_PRESENT_GATE=0: off)");
+    }
+    const uint64_t v = present_gate_handed.fetch_add(1) + 1;
+    present_gate_pending.store(v);
+    return v;
+}
+/// Whether this present goes through the gate: the policy's, and the presents on a queue of the replay's own family, which
+/// vk_main.cpp makes for it (a compute family's queue, the Present queue row's, is not gated)
+bool present_gate_wanted() {
+    return dev.policy.present_gate && dev.present_queue && dev.present_queue_supported && dev.present_family == dev.queue_family;
+}
 /// vkQueueSubmit2 of one submit (dev.present_mu held), made again after submit_give_back while the driver refuses it for want
-/// of memory (submit_retry.h)
-VkResult submit_or_retry(const VkSubmitInfo2& si, VkFence fence) {
+/// of memory (submit_retry.h) (the present gate's wait added to the first after a hand-over)
+VkResult submit_or_retry(const VkSubmitInfo2& si_in, VkFence fence) {
+    VkSubmitInfo2 gated = si_in;
+    VkSemaphoreSubmitInfo gate_waits[17];
+    if (const uint64_t k = si_in.waitSemaphoreInfoCount < 16 ? present_gate_pending.exchange(0) : 0) {
+        for (uint32_t i = 0; i < si_in.waitSemaphoreInfoCount; i++) gate_waits[i] = si_in.pWaitSemaphoreInfos[i];
+        VkSemaphoreSubmitInfo& w = gate_waits[si_in.waitSemaphoreInfoCount];
+        w = {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        w.semaphore = present_gate, w.value = k, w.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        gated.waitSemaphoreInfoCount = si_in.waitSemaphoreInfoCount + 1;
+        gated.pWaitSemaphoreInfos = gate_waits;
+    }
+    const VkSubmitInfo2& si = gated;
     int tries = 0;
     VkResult last = VK_SUCCESS;
     const VkResult res = submit_retry::submit(
@@ -446,12 +531,14 @@ void queue_flush() {
 void device_wait_idle_locked() {   // (dev.present_mu held)
     queue_flush_locked();
     std::lock_guard pq(dev.present_queue_mu);
+    present_gate_release_locked();   // (the present gate's held submits let go: the presenter cannot signal while this lock is held)
     std::lock_guard pr(dev.presenter_queue_mu);   // (the presenter thread's queue too: every queue is idle-waited)
     vkDeviceWaitIdle(dev.device);
 }
 bool device_idle_for_probe_locked() {   // (same locks, but retirement needs to know the wait succeeded)
     queue_flush_locked();
     std::lock_guard pq(dev.present_queue_mu);
+    present_gate_release_locked();
     std::lock_guard pr(dev.presenter_queue_mu);
     return vkDeviceWaitIdle(dev.device) == VK_SUCCESS;
 }
@@ -2331,17 +2418,18 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             }
             break;
         }
-        case NOP_BARRIER:
+        case NOP_BARRIER: {
+            const int32_t bits = payload<int32_t>(a, avail);
             {
-                const int32_t bits = payload<int32_t>(a, avail);
                 std::lock_guard lk(st_barrier_flags_mu);
                 st_barrier_flags[bits]++;
             }
             end_pass(cmd);
-            full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
+            if (!game_fragment_barrier(cmd, bits)) full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
             st_barriers++;
             mesh_conv_at_barrier(cmd, p + h.size, end);   // (RX_VK_MESH_CONV=2)
             break;
+        }
         // ---- work ----
         case NOP_CLEAR_COLOR:
             if (s.render_enabled) {
@@ -4901,8 +4989,12 @@ uint64_t vk_retirement_value() {
                   why ? why
                       : "the GPU device was lost (VK_ERROR_DEVICE_LOST): the driver stopped or reset the GPU, and nothing sent "
                         "to it runs any more (on Linux, dmesg or journalctl -k around this time names the reset)",
-                  dev.present_queue_supported ? ". The presents were on a queue of their own: the Debug tab's Present queue "
-                                                "row Off turns that off; please report your GPU and driver" : "");
+                  !dev.present_queue_supported ? ""
+                  : dev.present_family == dev.queue_family
+                      ? ". The presents were on a queue of their own, the present gate's: RX_VK_PRESENT_GATE=0 turns it off; please "
+                        "report your GPU and driver"
+                      : ". The presents were on a queue of their own: the Debug tab's Present queue row Off turns that off; please "
+                        "report your GPU and driver");
     replay_fatal(lost);
 }
 
@@ -5198,12 +5290,12 @@ void log_frame_stats() {
             static int64_t l_made, l_left;
             int64_t made = 0, left = 0;
             barrier_stats(&made, &left);
-            static int64_t l_relaxed;
-            const int64_t relaxed = pass_barriers_relaxed();
+            static int64_t l_relaxed, l_game_frag;
+            const int64_t relaxed = pass_barriers_relaxed(), game_frag = game_barriers_relaxed();
             logf("vk: a frame: %.1f full barriers recorded, %.1f left out (nothing recorded since the one before), %.1f pass starts "
-                 "ordered in their fragment stages only (draw passes after draw passes)", (made - l_made) / 120.0, (left - l_left) / 120.0,
-                 (relaxed - l_relaxed) / 120.0);
-            l_made = made, l_left = left, l_relaxed = relaxed;
+                 "and %.1f of the game's barriers ordered in their fragment stages only (draw passes after draw passes)",
+                 (made - l_made) / 120.0, (left - l_left) / 120.0, (relaxed - l_relaxed) / 120.0, (game_frag - l_game_frag) / 120.0);
+            l_made = made, l_left = left, l_relaxed = relaxed, l_game_frag = game_frag;
             std::string fl;   // (NVN's barrier bits: ORDER_PRIMITIVES 1, ORDER_FRAGMENTS 2, ORDER_FRAGMENTS_TILED 4, ORDER_INDIRECT_DATA 8, INVALIDATE_TEXTURE 0x10, _SHADER 0x20, _TEXTURE_DESCRIPTOR 0x40, _ZCULL 0x80)
             std::lock_guard lk(st_barrier_flags_mu);
             for (const auto& [bits, n] : st_barrier_flags) {
@@ -5889,7 +5981,15 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
             logf("vk: present texture %#llx %ux%u format %#x: %s", (unsigned long long)(t ? t->gpu : 0),
                  t ? t->d.width : 0, t ? t->d.height : 0, t ? t->d.format : 0,
                  tex ? (tex->gpu_written ? "rendered" : "never rendered") : "no image");
+        // (RX_VK_RECORDER_RETIRED: every route below names its image in this recording, the headless blit and the window's own
+        // after texture_frame's sweep: its end waits for this present and past what the sweep reads as done (a held present runs
+        // after later values are done, its own among them), so the sweep cannot pool it, its destroys then let go by its ring
+        // mark, or give its memory back, ahead of them: a later present's does. Off, or the recorder broken: the sweep reads
+        // the GPU at its call, as before)
+        const bool retired = rec::retired_on();
+        const uint64_t swept_upto = retired ? completed() : 0;   // (the sweep's reading, below)
         if (tex) src = tex->image, sw = tex->width, sh = tex->height;
+        if (tex && retired) tex->last_value = std::max(tex->last_value, std::max(value, swept_upto + 1));
         if (t && !dropped_output) temporal_note_present(t->d.width, t->d.height);   // (RX_VK_DLSS_PREWARM: the size its feature is made for)
         if (trial.generation && t) {
             trial.serial = t->serial;
@@ -5947,7 +6047,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         interpolated = !preview && framegen_on() && tex && fg_inline &&
                        framegen_record(r.cmd, texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample), sw,
                                        sh, crop, present_native_pq.load(std::memory_order_relaxed), game_at, game_wait);
-        texture_frame(completed());
+        texture_frame(retired ? swept_upto : completed());
         full_barrier(r.cmd);
         presents++;
         presents_now = presents;
@@ -6563,7 +6663,8 @@ namespace {
 static bool acquire_ahead_wanted();   // (acquire ahead: every driver, acquire_ahead; after present_image)
 static void acquire_ahead(VkSwapchainKHR sc, uint64_t generation);
 bool present_thread_on();
-void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial);
+void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial, uint64_t gate);
+uint64_t present_gate_arm();
 void present_finish(VkResult res, bool on_presenter);
 std::atomic<bool> presenter_surface_lost{false};   // (the presenter thread's present: VK_ERROR_SURFACE_LOST_KHR, for present_image)
 
@@ -6722,7 +6823,7 @@ void probe_main() {
     std::fclose(probe.file);   // (flushed first)
 }
 /// The queue family of present_out's presents: the presents' own queue's, else the replay's
-uint32_t probe_family() { return dev.present_queue_supported ? dev.present_family : dev.queue_family; }
+uint32_t probe_family() { return dev.present_queue_supported && dev.present_family != dev.queue_family ? dev.present_family : dev.queue_family; }
 /// Whether present_out's present on a queue of `family` is probed: the probe made at the first ask, the first copy presented
 /// ahead's (present_image_mu held). None once closed
 bool probe_ready(uint32_t family) {
@@ -6800,8 +6901,8 @@ bool probe_ready(uint32_t family) {
         hz = q.QuadPart;
 #endif
         logf("vk: present probe: %s, presents on the %s queue (family %u), clock %lld Hz", path,
-             dev.present_queue_supported ? "presents' own" : "replay's", family, (long long)hz);
-        probe.stamp_copies = dev.host_query_reset || !dev.present_queue_supported;
+             family != dev.queue_family ? "presents' own" : "replay's", family, (long long)hz);
+        probe.stamp_copies = dev.host_query_reset || family == dev.queue_family;
         if (!probe.stamp_copies)
             logf("vk: present probe: no copy timestamps: the presents' own queue does not wait for the copies, and this device "
                  "cannot reset queries from the CPU (hostQueryReset): gpu_copy_ns -1");
@@ -7682,8 +7783,9 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
         // (AMD Anti-Lag 2: snapshot the frame index now before the next input stage advances it; presenter_loop fires PRESENT right before vkQueuePresentKHR; skip the lock when unavailable)
         const uint64_t antilag_id = !antilag_available() ? 0
             : antilag_present_frame == kAntiLagThisFrame ? antilag_frame() : antilag_present_frame;
+        const uint64_t gate = present_gate_arm();   // (before the lock is let go: no submit comes between the copy and the gate)
         qk.unlock();
-        present_hand_off(index, present_copy_done, reflex_id, antilag_id, frame);
+        present_hand_off(index, present_copy_done, reflex_id, antilag_id, frame, gate);
         return true;   // (taken as shown: only present_commit's presents, never handed over, read it)
     }
     if (present_thread_on()) {   // (one handed over before, made first: the presents in order; the queue's lock let go meanwhile)
@@ -7713,7 +7815,9 @@ static bool present_out(uint32_t index, std::unique_lock<decltype(dev.present_mu
     // (RX_VK_PRESENT_PROBE: with the probe's two timestamps around it)
     const bool probed = probe_ready(probe_family());
     probe_note(probed);
-    if (dev.present_queue_supported) {
+    // (frame generation's presents on the Present queue row's compute queue only: the present gate's queue, the replay family's
+    // second, is for the presenter's game frames; a second graphics queue made frame generation's presents later, above)
+    if (dev.present_queue_supported && dev.present_family != dev.queue_family) {
         qk.unlock();
         std::lock_guard pq(dev.present_queue_mu);
         res = probed ? probe_present(dev.present_queue, pi, index, reflex_present_frame) : vkQueuePresentKHR(dev.present_queue, &pi);
@@ -7798,6 +7902,7 @@ struct Presenter {
     bool ahead = false;              // (acquire ahead after it: present_image's present_acquire_ahead; a drain that gave up clears it)
     OutputTrialFrame trial;
     int64_t copy_done_at = 0;        // (fps_clock() when the presenter's wait for it ended: the FPS counter's Breakdown)
+    uint64_t gate_value = 0;         // (present_gate's value to signal once the present is made, 0 none)
     bool started = false;
 };
 Presenter presenter;
@@ -7892,6 +7997,15 @@ void presenter_loop() {
         const uint64_t generation = presenter.generation;
         const int64_t game_at = presenter.game_at, game_wait = presenter.game_wait, pace_period = presenter.pace_period;
         const OutputTrialFrame trial = presenter.trial;
+        const uint64_t gate_value = presenter.gate_value;
+        bool gate_signalled = !gate_value;
+        // (the present gate: the next frame's work, held on the GPU, goes on; signalled on the presents' queue right after the
+        // present, before any wait for it to be shown, so under FIFO it is held for the present alone)
+        const auto gate_signal = [&] {
+            gate_signalled = true;
+            std::lock_guard q(dev.present_queue_mu);
+            present_gate_signal_locked(gate_value);   // (none when an idle-wait signalled it already)
+        };
         lk.unlock();
         const auto t0 = std::chrono::steady_clock::now();
         const bool copied = !done || presenter_wait_copy(done);
@@ -7937,6 +8051,7 @@ void presenter_loop() {
                 std::lock_guard pq(dev.presenter_queue_mu);
                 res = vkQueuePresentKHR(own ? dev.present_queue : dev.queue, &pi);
             }
+            if (!gate_signalled) gate_signal();
             if (res == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) res = VK_ERROR_OUT_OF_DATE_KHR;
             if (reflex) reflex_present_end(id);
             if (res == VK_ERROR_DEVICE_LOST) device_lost();
@@ -7986,6 +8101,7 @@ void presenter_loop() {
                 fence_ms = present_ms = shown_sum = 0, shown_n = 0;
             }
         }
+        if (!gate_signalled) gate_signal();   // (a present not made: the next frame's work goes on all the same)
         if (copied) present_finish(res, true);
         lk.lock();
         // (acquire ahead: the next present's image asked for now, while the swapchain is still this thread's and presenter.mu is
@@ -8034,7 +8150,7 @@ bool presenter_wait_idle(std::unique_lock<std::mutex>& lk, int limit_ms = 0) {
     return true;
 }
 /// The present of image index, whose copy signals done, to the presenter thread (started at the first), once the one before is made
-void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial) {
+void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t antilag_id, OutputTrialFrame trial, uint64_t gate) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("present_hand_off");
 #endif
@@ -8050,6 +8166,7 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
     presenter.generation = dev.swapchain_generation, presenter.ahead = present_acquire_ahead;
     presenter.trial = trial;
     presenter.copy_done_at = 0;
+    presenter.gate_value = gate;   // (the present gate: present_gate_arm, presenter_loop signals it)
     presenter.game_at = present_shown_at;   // (do_present's, on this thread: the game's present of this frame)
     presenter.game_wait = present_shown_wait;
     presenter.pace_period = pace_cap_period();
@@ -8406,6 +8523,7 @@ void bh_log() {
          (long long)bh_st.tex_exact.exchange(0), (long long)bh_st.rb_exact.exchange(0), bh_st.lag_ns.exchange(0) / 1e6 / frames,
          bh_st.lag_max.exchange(0) / 1e6);
     bh_st.held = 0;
+    memory_capture_buffers_log();   // (RX_VK_CAP_READY: the capture buffers made, taken and let go)
     fo_log(frames);
 }
 int presents_ahead() {   // (RX_VK_PRESENTS_AHEAD=<n>: how many presents the game may hand over ahead of the replay; 1)
@@ -8620,8 +8738,8 @@ bool async_on() {
 }
 // (the recorder's half of the Threaded rendering row: with RX_VK_RECORDER unset, vk_recorder.h's mode_from_env asks the row
 // through this, set before anything runs; the checks that build vk_recorder.h alone leave it null, the recorder off. The
-// recorder thread's half (recorder_thread_wanted: On, Auto from 4 cores with mirrored pools, or Auto alone with 4 or more cores
-// when only buffer-pool mirrors are absent), not the render thread's: each reader keeps its own half so the rule alone
+// recorder thread's half (recorder_thread_wanted: On, or Auto where the run is safe), not the render thread's: each reader
+// keeps its own half so the rule alone
 // decides)
 [[maybe_unused]] const bool rec_setting_hooked = (rec::g_setting_thread = recorder_thread_wanted, true);
 

@@ -43,13 +43,13 @@ ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
 
 # The yes/no fields, in DevicePolicy's order
-BOOLS = """fetch_bounds nan_bits mesh_fallback_strict_fmul bc_copy_per_layer a2c_in_pipeline sparse_keep bc_array_no_cube gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer
+BOOLS = """fetch_bounds nan_bits mesh_fallback_strict_fmul bc_copy_per_layer a2c_in_pipeline sparse_keep mirror_small bc_array_no_cube gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer
 amd_retry_no_optimizer amd_cloth_no_optimizer fault_gate_serial task_mesh_fallback intel_compile_gate compute_builds_serial
 pcache_fetch_lock split_before_draw astc_on_cpu inline_deku_web_loads networks_left_out dma_buf_imports nv_checkpoints
 maxwell_bc4_pass_split
 allowance_at_count_rule
 mirrors ub_snapshot split_ub_flush native_float_add warp64 mesh_shared_warp batch_submits mma_unroll_try mma_stage_b_try global_table_loop occ_copy
-intel_side_by_side_auto fsr4_tune fsr4_arrays_to_buffer fsr4_postpass_wave64 fsr4_compact_builds gpu_clock_peak readback_late_newest acquire_ahead pcache_small_pc bc_small_runs small_vram_textures astc_bc_all
+intel_side_by_side_auto fsr4_tune fsr4_arrays_to_buffer fsr4_postpass_wave64 fsr4_compact_builds gpu_clock_peak readback_late_newest acquire_ahead present_gate pcache_small_pc bc_small_runs small_vram_textures astc_bc_all
 room_in_blocks_rule squeeze_damped linux_hold_caps_budget dlss_cnn auto_render_third rtx rdna4 threaded_auto_render
 threaded_auto_recorder drop_modules_small_ram native_zstd_keep_core""".split()
 # The numbers: the field and how the fixture prints it (sizes in whole MB; -1: no limit)
@@ -101,16 +101,16 @@ PCS = [
     dict(name="RTX 3090 (24 GB), NVIDIA's Linux driver, 24 threads",
          facts=(0x10DE, 0x2204, "NVIDIA_PROPRIETARY", 0, "DISCRETE_GPU", "580.105.08", "NVIDIA GeForce RTX 3090", 0, 0,
                 24576, 24000, 32768, 24, 24, 12, 1, 1, 1, 1, 1, 1, 1, 32, 32, 0),
-         on="bc_small_runs acquire_ahead inline_deku_web_loads nv_checkpoints allowance_at_count_rule mirrors split_ub_flush native_float_add "
+         on="bc_small_runs acquire_ahead present_gate inline_deku_web_loads nv_checkpoints allowance_at_count_rule mirrors split_ub_flush native_float_add "
             "room_in_blocks_rule rtx threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 1, 85, 4, 11000, 3072, 768, 512, 3000, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
+         num=(0, 0, 0, 1, 85, 4, 11000, 3072, 768, 128, 3000, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
     # (an 8 GB card: every large ASTC texture as BC3, the squeeze damped, 12 blocks at the start and the 32 MB blocks)
     dict(name="RTX 4070 Laptop (8 GB), NVIDIA's Windows driver",
          facts=(0x10DE, 0x2860, "NVIDIA_PROPRIETARY", 0, "DISCRETE_GPU", "581.57", "NVIDIA GeForce RTX 4070 Laptop GPU", 1, 0,
                 8188, 7400, 16200, 16, 16, 8, 1, 1, 1, 1, 1, 1, 1, 32, 32, 0),
          on="bc_small_runs acquire_ahead inline_deku_web_loads nv_checkpoints allowance_at_count_rule mirrors split_ub_flush native_float_add "
             "astc_bc_all room_in_blocks_rule squeeze_damped rtx threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 1, 85, 4, 4776, 2047, 616, 462, 925, -1, 256, 12, 32, 16, 97, 3, 6, 4, 8, 6, 4, 0)),
+         num=(0, 0, 0, 1, 85, 4, 4776, 2047, 616, 115, 925, -1, 256, 12, 32, 16, 97, 3, 6, 4, 8, 6, 4, 0)),
     # (a 4 GB card. The rules that ask the vendor take NVK for NVIDIA's compiler: no invariant positions, no fetch bounds,
     # the Deku web's loads inlined; the study doubts each. And it doubts the mirrors' 1365 MB here,
     # a third of the card, where mirror_budget.h argues for 256)
@@ -120,7 +120,7 @@ PCS = [
          on="acquire_ahead inline_deku_web_loads dma_buf_imports allowance_at_count_rule mirrors split_ub_flush "
             "small_vram_textures astc_bc_all room_in_blocks_rule squeeze_damped dlss_cnn threaded_auto_render "
             "threaded_auto_recorder drop_modules_small_ram",
-         num=(0, 0, 0, 1, 85, 4, 2200, 1365, 325, 243, 487, 32, 128, 10, 32, 16, 97, 1, 2, 2, 4, 4, 2, 0)),
+         num=(0, 0, 0, 1, 85, 4, 2200, 1365, 325, 64, 487, 32, 128, 10, 32, 16, 97, 1, 2, 2, 4, 4, 2, 0)),
     # (Navi 22: task + mesh draws on the compute fallback, and with it the retry without the optimizer)
     dict(name="RX 6700 XT, AMD's Windows driver (RDNA 2 compiler)",
          facts=(0x1002, 0x73DF, "AMD_PROPRIETARY", 0x800161, "DISCRETE_GPU", "26.10.1 " + AMD_OLD, "AMD Radeon RX 6700 XT", 1, 0,
@@ -128,7 +128,7 @@ PCS = [
          on="bc_small_runs acquire_ahead fetch_bounds networks_left_out nan_bits mesh_fallback_strict_fmul bc_copy_per_layer gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer "
             "amd_retry_no_optimizer amd_cloth_no_optimizer fault_gate_serial task_mesh_fallback allowance_at_count_rule "
             "mirrors split_ub_flush warp64 fsr4_tune fsr4_arrays_to_buffer fsr4_compact_builds room_in_blocks_rule threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 2, 0, 4, 7158, 2048, 768, 512, 1437, -1, 256, 24, 64, 32, 97, 4, 4, 4, 6, 6, 3, 0)),
+         num=(0, 0, 0, 2, 0, 4, 7158, 2048, 768, 128, 1437, -1, 256, 24, 64, 32, 97, 4, 4, 4, 6, 6, 3, 0)),
     # (the card has the float add, but no run on AMD has shown it right: the loop. RDNA 4 tries the software matrix
     # multiplies' unrolled forms on AMD's proprietary driver; the study doubts the fragment shuffles' fallback and the
     # unoptimized mesh programs on LLPC, where neither was measured)
@@ -138,7 +138,7 @@ PCS = [
          on="bc_small_runs acquire_ahead fetch_bounds networks_left_out bc_copy_per_layer gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer amd_cloth_no_optimizer "
             "fault_gate_serial allowance_at_count_rule mirrors split_ub_flush warp64 mma_unroll_try fsr4_tune fsr4_postpass_wave64 fsr4_compact_builds room_in_blocks_rule rdna4 "
             "threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 2, 0, 4, 11000, 3072, 768, 512, 1912, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
+         num=(0, 0, 0, 2, 0, 4, 11000, 3072, 768, 128, 1912, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
     # (detected by device ID 0x7551 even though the name lacks "RX 9" and "GFX12")
     dict(name="Radeon AI PRO R9700, AMD's Windows driver (LLPC)",
          facts=(0x1002, 0x7551, "AMD_PROPRIETARY", 0x800161, "DISCRETE_GPU", "26.10.1 (LLPC)", "AMD Radeon AI PRO R9700", 1, 0,
@@ -146,7 +146,7 @@ PCS = [
          on="bc_small_runs acquire_ahead fetch_bounds networks_left_out bc_copy_per_layer gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer amd_cloth_no_optimizer "
             "fault_gate_serial allowance_at_count_rule mirrors split_ub_flush warp64 mma_unroll_try fsr4_tune fsr4_postpass_wave64 fsr4_compact_builds room_in_blocks_rule rdna4 "
             "threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 2, 0, 4, 11000, 3072, 768, 512, 1912, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
+         num=(0, 0, 0, 2, 0, 4, 11000, 3072, 768, 128, 1912, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
     # (AMDGPU-PRO on Linux reports VK_DRIVER_ID_AMD_PROPRIETARY as well: mma_unroll_try follows the proprietary driver ID)
     dict(name="Radeon AI PRO R9700, AMD's proprietary driver on Linux (AMDGPU-PRO)",
          facts=(0x1002, 0x7551, "AMD_PROPRIETARY", 0x800161, "DISCRETE_GPU", "26.10.1 (LLPC)", "AMD Radeon AI PRO R9700", 0, 0,
@@ -154,7 +154,7 @@ PCS = [
          on="acquire_ahead fetch_bounds networks_left_out gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer "
             "fault_gate_serial dma_buf_imports allowance_at_count_rule mirrors split_ub_flush warp64 mma_unroll_try fsr4_tune room_in_blocks_rule rdna4 "
             "threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 1, 85, 4, 11000, 3072, 768, 512, 1912, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
+         num=(0, 0, 0, 1, 85, 4, 11000, 3072, 768, 128, 1912, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
     # (Compute for its mesh programs, with no Mesa version that ends it, which the study doubts.
     # Corrected: fault_gate_serial is off, as issue 996 is AMD's Windows driver's; by the vendor it was on here)
     dict(name="RX 6800 XT, RADV",
@@ -163,7 +163,7 @@ PCS = [
          on="bc_small_runs acquire_ahead fetch_bounds networks_left_out gather_offset position_invariant dma_buf_imports allowance_at_count_rule mirrors "
             "split_ub_flush warp64 batch_submits mma_unroll_try mma_stage_b_try fsr4_tune room_in_blocks_rule "
             "threaded_auto_render threaded_auto_recorder",
-         num=(0, 2, 0, 1, 85, 4, 11000, 3072, 768, 512, 2000, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
+         num=(0, 2, 0, 1, 85, 4, 11000, 3072, 768, 128, 2000, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
     # (RDNA 4 on RADV: no batched submits, the gaps between held submits let its clock drop)
     dict(name="RX 9070 XT, RADV",
          facts=(0x1002, 0x7550, "MESA_RADV", 0, "DISCRETE_GPU", "Mesa 26.2.6", "AMD Radeon RX 9070 XT (RADV GFX1201)", 0, 0,
@@ -171,7 +171,7 @@ PCS = [
          on="acquire_ahead bc_small_runs fetch_bounds networks_left_out gather_offset position_invariant dma_buf_imports allowance_at_count_rule mirrors "
             "split_ub_flush warp64 mma_unroll_try mma_stage_b_try fsr4_tune room_in_blocks_rule rdna4 "
             "threaded_auto_render threaded_auto_recorder",
-         num=(0, 2, 0, 1, 85, 4, 11000, 3072, 768, 512, 1912, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
+         num=(0, 2, 0, 1, 85, 4, 11000, 3072, 768, 128, 1912, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
     # (GCN: no batched submits, the phi limit. Its heap is 8192 MB exactly: the small blocks (<= 8 GB) and the large
     # card's 15% of blocks at the start (< 8 GB is the other branch), the two comparators the study names.
     # Corrected: fault_gate_serial is off on RADV. Its compute stages run at 64 lanes only, but RADV compiles and draws the
@@ -182,7 +182,7 @@ PCS = [
          on="bc_small_runs acquire_ahead fetch_bounds networks_left_out gather_offset position_invariant dma_buf_imports allowance_at_count_rule mirrors "
             "split_ub_flush warp64 mma_unroll_try fsr4_tune astc_bc_all room_in_blocks_rule squeeze_damped "
             "threaded_auto_render threaded_auto_recorder drop_modules_small_ram",
-         num=(0, 2, 50000, 1, 85, 4, 4778, 2048, 666, 500, 1000, -1, 256, 24, 32, 16, 97, 1, 2, 2, 4, 4, 2, 0)),
+         num=(0, 2, 50000, 1, 85, 4, 4778, 2048, 666, 125, 1000, -1, 256, 24, 32, 16, 97, 1, 2, 2, 4, 4, 2, 0)),
     # (corrected: batched submits are on. Vega is GFX9, not GCN 1-4: it has 16-bit stage inputs, which is the one
     # definition of GCN (DeviceFacts::radv_gcn); batch_on's own, no stage pinned to 32 lanes and 64-lane waves, took it
     # for GCN and left them off. Nothing was measured on Vega either way. Its CPU here has 8 cores without SMT: Threaded
@@ -193,7 +193,7 @@ PCS = [
          on="bc_small_runs acquire_ahead fetch_bounds networks_left_out gather_offset position_invariant dma_buf_imports allowance_at_count_rule mirrors split_ub_flush "
             "warp64 batch_submits mma_unroll_try fsr4_tune astc_bc_all room_in_blocks_rule squeeze_damped "
             "threaded_auto_render threaded_auto_recorder drop_modules_small_ram",
-         num=(0, 2, 0, 1, 85, 4, 4769, 2044, 658, 493, 987, -1, 256, 12, 32, 16, 97, 1, 2, 2, 4, 4, 2, 0)),
+         num=(0, 2, 0, 1, 85, 4, 4769, 2044, 658, 123, 987, -1, 256, 12, 32, 16, 97, 1, 2, 2, 4, 4, 2, 0)),
     # (no mirrors, so 16 MB chunks; the mirrors' budget is worked out all the same, by the heap. Uniform updates are still
     # written at each part's end and no snapshot is taken, which the study doubts for every GPU without mirrors.
     # Corrected: fault_gate_serial is off on RADV. Its 4 cores and 8 threads: Threaded rendering's Auto by the 4 cores is the
@@ -204,7 +204,7 @@ PCS = [
          on="bc_small_runs acquire_ahead fetch_bounds networks_left_out gather_offset position_invariant dma_buf_imports allowance_at_count_rule "
             "split_ub_flush warp64 batch_submits mma_unroll_try mma_stage_b_try fsr4_tune gpu_clock_peak readback_late_newest small_vram_textures astc_bc_all "
             "squeeze_damped linux_hold_caps_budget threaded_auto_render threaded_auto_recorder drop_modules_small_ram",
-         num=(0, 2, 0, 1, 85, 16, 2560, 1792, 566, 425, 512, -1, 256, 0, 32, 16, 90, 1, 2, 2, 4, 4, 2, 0)),
+         num=(0, 2, 0, 1, 85, 16, 2560, 1792, 566, 106, 512, -1, 256, 0, 32, 16, 90, 1, 2, 2, 4, 4, 2, 0)),
     # (corrected, twice: mesh_mode is Automatic (0), so its own mesh shaders, as the deadlock of issue 2245 is RADV's and
     # the rule now asks for RADV; "AMD off Windows" gave AMDVLK Compute. And fault_gate_serial is off, as on RADV.
     # LLPC's task and mesh programs still go unoptimized here, which the study doubts)
@@ -214,7 +214,7 @@ PCS = [
          on="acquire_ahead fetch_bounds networks_left_out gather_offset position_invariant mesh_no_optimizer dma_buf_imports "
             "allowance_at_count_rule mirrors split_ub_flush warp64 fsr4_tune room_in_blocks_rule "
             "threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 1, 85, 4, 11000, 3072, 768, 512, 2000, -1, 256, 24, 64, 32, 97, 5, 4, 4, 6, 6, 3, 0)),
+         num=(0, 0, 0, 1, 85, 4, 11000, 3072, 768, 128, 2000, -1, 256, 24, 64, 32, 97, 5, 4, 4, 6, 6, 3, 0)),
     # (4 threads beside an integrated GPU: Auto's 33%. It reports the float add, but its family is not on the list. The
     # part split before a plain draw is on though it has no mesh shaders, which the study doubts)
     dict(name="UHD Graphics (i3-1115G4, 16 GB, 4 threads), Intel's Windows driver",
@@ -222,8 +222,8 @@ PCS = [
                 8100, 7402, 16100, 4, 4, 2, 0, 1, 1, 0, 0, 1, 1, 32, 32, 0xFF),
          on="acquire_ahead fetch_bounds networks_left_out gather_offset position_invariant intel_compile_gate compute_builds_serial pcache_fetch_lock "
             "split_before_draw allowance_at_count_rule ub_snapshot small_vram_textures astc_bc_all squeeze_damped "
-            "auto_render_third native_zstd_keep_core",
-         num=(64, 0, 0, 2, 0, 16, 2560, 2025, 616, 462, 512, -1, 256, 0, 32, 16, 90, 1, 2, 2, 2, 2, 2, 0)),
+            "auto_render_third threaded_auto_recorder native_zstd_keep_core",
+         num=(64, 0, 0, 2, 0, 16, 2560, 2025, 616, 115, 512, -1, 256, 0, 32, 16, 90, 1, 2, 2, 2, 2, 2, 0)),
     # (Lunar Lake's Arc 140V, the facts its log gives. No margin on the colour passes' EQUAL: with the game's EQUAL the
     # ground has no holes in Kokiri Forest, and the margin's LESS_OR_EQUAL drew the ivy's, leaves' and grass's whole quads)
     dict(name="Arc 140V (Core Ultra 7 258V, Lunar Lake), Intel's Windows driver 101.8991",
@@ -232,7 +232,7 @@ PCS = [
          on="acquire_ahead fetch_bounds networks_left_out gather_offset position_invariant intel_compile_gate compute_builds_serial "
             "pcache_fetch_lock split_before_draw allowance_at_count_rule ub_snapshot native_float_add astc_bc_all "
             "threaded_auto_render threaded_auto_recorder native_zstd_keep_core",
-         num=(0, 0, 0, 2, 0, 16, 4096, 3072, 768, 512, 512, -1, 256, 0, 64, 32, 90, 1, 2, 2, 4, 4, 2, 0)),
+         num=(0, 0, 0, 2, 0, 16, 4096, 3072, 768, 128, 512, -1, 256, 0, 64, 32, 90, 1, 2, 2, 4, 4, 2, 0)),
     # (Battlemage from 101.9154: side by side, so no gate, and the float add; equal_depth_bias stays 0 so alpha-tested
     # Z-prepass cutouts do not render opaque. Compute builds stay one at a time though the gate is open, which the study
     # doubts and a B580 would have to say)
@@ -242,7 +242,7 @@ PCS = [
          on="acquire_ahead fetch_bounds networks_left_out gather_offset position_invariant compute_builds_serial pcache_fetch_lock split_before_draw "
             "allowance_at_count_rule mirrors ub_snapshot split_ub_flush native_float_add occ_copy intel_side_by_side_auto "
             "room_in_blocks_rule threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 2, 0, 4, 7126, 2048, 768, 512, 1450, -1, 256, 24, 64, 32, 97, 4, 6, 4, 8, 6, 4, 0)),
+         num=(0, 0, 0, 2, 0, 4, 7126, 2048, 768, 128, 1450, -1, 256, 24, 64, 32, 97, 4, 6, 4, 8, 6, 4, 0)),
     # (Battlemage Arc B570 on Windows 101.9175: equal_depth_bias stays 0 so Z-prepass alpha cutouts do not render opaque)
     dict(name="Arc B570, Intel's Windows driver 101.9175",
          facts=(0x8086, 0xE20C, "INTEL_PROPRIETARY_WINDOWS", INTEL | 9175, "DISCRETE_GPU", "101.9175", "Intel(R) Arc(TM) B570 Graphics",
@@ -250,7 +250,7 @@ PCS = [
          on="acquire_ahead fetch_bounds networks_left_out gather_offset position_invariant compute_builds_serial pcache_fetch_lock split_before_draw "
             "allowance_at_count_rule mirrors ub_snapshot split_ub_flush native_float_add occ_copy intel_side_by_side_auto "
             "room_in_blocks_rule threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 2, 0, 4, 5876, 2048, 768, 512, 1163, -1, 256, 24, 64, 32, 97, 3, 4, 4, 6, 6, 3, 0)),
+         num=(0, 0, 0, 2, 0, 4, 5876, 2048, 768, 128, 1163, -1, 256, 24, 64, 32, 97, 3, 4, 4, 6, 6, 3, 0)),
     # (an Arc A card: the gate, and the loop for float adds, which the study doubts on Intel's Windows driver)
     dict(name="Arc A750, Intel's Windows driver 101.9175",
          facts=(0x8086, 0x56A1, "INTEL_PROPRIETARY_WINDOWS", INTEL | 9175, "DISCRETE_GPU", "101.9175", "Intel(R) Arc(TM) A750 Graphics",
@@ -258,7 +258,7 @@ PCS = [
          on="acquire_ahead fetch_bounds networks_left_out gather_offset position_invariant intel_compile_gate compute_builds_serial pcache_fetch_lock "
             "split_before_draw allowance_at_count_rule mirrors ub_snapshot split_ub_flush occ_copy astc_bc_all "
             "room_in_blocks_rule squeeze_damped threaded_auto_render threaded_auto_recorder",
-         num=(64, 0, 0, 2, 0, 4, 4741, 2032, 641, 481, 962, -1, 256, 12, 32, 16, 97, 3, 4, 4, 6, 6, 3, 0)),
+         num=(64, 0, 0, 2, 0, 4, 4741, 2032, 641, 120, 962, -1, 256, 12, 32, 16, 97, 3, 4, 4, 6, 6, 3, 0)),
     # (corrected: compute_builds_serial is off, as issue 496 is the compiler of Intel's Windows driver; by the vendor it
     # was on here. No equal-depth margin either: the game's EQUAL holds on Mesa's compiler (Iris Xe, Mesa 26.2.7:
     # Kakariko, the Death Mountain gate and trail without a hole), and the margin's LESS_OR_EQUAL let the terrain draw
@@ -271,7 +271,7 @@ PCS = [
          on="acquire_ahead fetch_bounds networks_left_out gather_offset position_invariant split_before_draw dma_buf_imports "
             "allowance_at_count_rule ub_snapshot mesh_shared_warp global_table_loop small_vram_textures astc_bc_all linux_hold_caps_budget "
             "threaded_auto_render threaded_auto_recorder drop_modules_small_ram native_zstd_keep_core",
-         num=(0, 0, 20000, 1, 85, 16, 2560, 2048, 768, 512, 512, -1, 256, 0, 64, 32, 90, 1, 2, 2, 4, 4, 2, 0)),
+         num=(0, 0, 20000, 1, 85, 16, 2560, 2048, 768, 128, 512, -1, 256, 0, 64, 32, 90, 1, 2, 2, 4, 4, 2, 0)),
     # (neither discrete nor integrated: no mirrors, yet a dedicated card's budgets, blocks at the start and 97% line.
     # The study doubts it: the two tests are not a partition)
     dict(name="llvmpipe",
@@ -279,7 +279,7 @@ PCS = [
                 32000, 25600, 32000, 16, 16, 8, 0, 1, 0, 0, 0, 1, 1, 8, 8, 0),
          on="acquire_ahead fetch_bounds networks_left_out position_invariant dma_buf_imports allowance_at_count_rule split_ub_flush room_in_blocks_rule "
             "threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 1, 85, 16, 11000, 3072, 768, 512, 3200, -1, 256, 24, 64, 32, 97, 1, 6, 4, 8, 6, 4, 0)),
+         num=(0, 0, 0, 1, 85, 16, 11000, 3072, 768, 128, 3200, -1, 256, 24, 64, 32, 97, 1, 6, 4, 8, 6, 4, 0)),
     # (a 6 GB card: the small spares and staging, the CNN model. The study doubts its 1700 MB of mirrors, set before
     # mirror_budget.h's rule is reached)
     dict(name="RTX 3060 Laptop (6 GB), NVIDIA's Windows driver",
@@ -288,23 +288,23 @@ PCS = [
          on="bc_small_runs acquire_ahead inline_deku_web_loads nv_checkpoints allowance_at_count_rule mirrors split_ub_flush native_float_add "
             "astc_bc_all room_in_blocks_rule squeeze_damped dlss_cnn rtx "
             "threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 1, 85, 4, 3584, 1700, 475, 356, 712, 32, 128, 12, 32, 16, 97, 2, 6, 4, 8, 6, 4, 0)),
+         num=(0, 0, 0, 1, 85, 4, 3584, 1700, 475, 89, 712, 32, 128, 12, 32, 16, 97, 2, 6, 4, 8, 6, 4, 0)),
     dict(name="RTX 4090 (24 GB), NVIDIA's Windows driver",
          facts=(0x10DE, 0x2684, "NVIDIA_PROPRIETARY", 0, "DISCRETE_GPU", "581.57", "NVIDIA GeForce RTX 4090", 1, 0,
                 24564, 23500, 65000, 32, 32, 16, 1, 1, 1, 1, 1, 1, 1, 32, 32, 0),
          on="bc_small_runs acquire_ahead inline_deku_web_loads nv_checkpoints allowance_at_count_rule mirrors split_ub_flush native_float_add "
             "room_in_blocks_rule rtx threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 1, 85, 4, 11000, 3072, 768, 512, 2937, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
+         num=(0, 0, 0, 1, 85, 4, 11000, 3072, 768, 128, 2937, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
     # (Polaris on AMD's Windows driver, Longshot issue 2520: alpha-to-coverage in the pipeline, the BC arrays without cube
     # compatibility; no mesh shaders)
     dict(name="RX 580 2048SP (8 GB), AMD's Windows driver (GCN)",
          facts=(0x1002, 0x6FDF, "AMD_PROPRIETARY", 0x800117, "DISCRETE_GPU", "26.5.2 " + AMD_OLD, "AMD Radeon RX 580 2048SP", 1, 0,
                 8176, 7378, 16300, 12, 12, 6, 0, 1, 0, 0, 0, 1, 1, 64, 64, 0),
          on="bc_small_runs acquire_ahead fetch_bounds networks_left_out nan_bits mesh_fallback_strict_fmul bc_copy_per_layer a2c_in_pipeline "
-            "sparse_keep bc_array_no_cube gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer mesh_shared_warp amd_cloth_no_optimizer "
+            "mirror_small bc_array_no_cube gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer mesh_shared_warp amd_cloth_no_optimizer "
             "fault_gate_serial allowance_at_count_rule mirrors split_ub_flush warp64 fsr4_tune fsr4_arrays_to_buffer fsr4_compact_builds astc_bc_all "
             "room_in_blocks_rule squeeze_damped threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 2, 0, 4, 4769, 2044, 614, 461, 922, -1, 256, 12, 32, 16, 97, 1, 4, 4, 6, 6, 3, 0)),
+         num=(0, 0, 0, 2, 0, 4, 4769, 2044, 614, 115, 922, -1, 256, 12, 32, 16, 97, 1, 4, 4, 6, 6, 3, 0)),
     # (no mesh shaders: Minimum, and no task + mesh fallback to choose)
     dict(name="RX 5700 (8 GB), AMD's Windows driver (RDNA 1 compiler)",
          facts=(0x1002, 0x731F, "AMD_PROPRIETARY", 0x800161, "DISCRETE_GPU", "25.9.1 " + AMD_OLD, "AMD Radeon RX 5700", 1, 0,
@@ -312,7 +312,7 @@ PCS = [
          on="bc_small_runs acquire_ahead fetch_bounds networks_left_out nan_bits mesh_fallback_strict_fmul bc_copy_per_layer gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer "
             "amd_cloth_no_optimizer fault_gate_serial allowance_at_count_rule mirrors split_ub_flush warp64 fsr4_tune fsr4_arrays_to_buffer fsr4_compact_builds "
             "astc_bc_all room_in_blocks_rule squeeze_damped threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 2, 0, 4, 4769, 2044, 614, 461, 922, -1, 256, 12, 32, 16, 97, 1, 4, 4, 6, 6, 3, 0)),
+         num=(0, 0, 0, 2, 0, 4, 4769, 2044, 614, 115, 922, -1, 256, 12, 32, 16, 97, 1, 4, 4, 6, 6, 3, 0)),
     # (ASTC on the GPU in bounded chunks: 4,096 MB cap for 32 GB RAM; RX_VK_ASTC_CPU=1 raises it to 7,162 MB. The process may
     # use 8 of the PC's 24 threads: the workers go by the 24, Threaded rendering's Auto by the 4 cores of those 8 (both
     # threads), which the study names as two ways of counting)
@@ -322,7 +322,7 @@ PCS = [
          on="bc_small_runs acquire_ahead fetch_bounds networks_left_out nan_bits mesh_fallback_strict_fmul bc_copy_per_layer gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer "
             "amd_cloth_no_optimizer fault_gate_serial allowance_at_count_rule split_ub_flush warp64 fsr4_tune fsr4_arrays_to_buffer fsr4_compact_builds "
             "astc_bc_all threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 2, 0, 16, 4096, 3072, 768, 512, 512, -1, 256, 0, 64, 32, 90, 1, 6, 4, 8, 6, 4, 0)),
+         num=(0, 0, 0, 2, 0, 16, 4096, 3072, 768, 128, 512, -1, 256, 0, 64, 32, 90, 1, 6, 4, 8, 6, 4, 0)),
     # (Krackan Point gfx1152: native mesh and native float atomics from 0x8001a0 on Windows)
     dict(name="Radeon 860M (0x1002:0x1114), AMD's Windows driver 26.10.1 (LLPC)",
          facts=(0x1002, 0x1114, "AMD_PROPRIETARY", 0x8001a0, "INTEGRATED_GPU", "26.10.1 (LLPC)", "AMD Radeon(TM) 860M Graphics", 1, 0,
@@ -330,7 +330,7 @@ PCS = [
          on="bc_small_runs acquire_ahead fetch_bounds networks_left_out bc_copy_per_layer gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer "
             "amd_cloth_no_optimizer fault_gate_serial allowance_at_count_rule split_ub_flush native_float_add warp64 fsr4_tune fsr4_postpass_wave64 fsr4_compact_builds "
             "astc_bc_all dlss_cnn threaded_auto_render threaded_auto_recorder",
-         num=(0, 0, 0, 2, 0, 16, 4096, 1700, 768, 512, 512, -1, 256, 0, 32, 16, 90, 1, 6, 4, 8, 6, 4, 0)),
+         num=(0, 0, 0, 2, 0, 16, 4096, 1700, 768, 128, 512, -1, 256, 0, 32, 16, 90, 1, 6, 4, 8, 6, 4, 0)),
 ]
 
 # The switches (device_policy_env). The fields a switch can set, in the Sw enum's order (its bit in set_by_switch), and what
@@ -338,13 +338,14 @@ PCS = [
 SW = ["astc_on_cpu", "batch_submits", "compute_builds_serial", "pcache_fetch_lock", "split_before_draw", "ub_snapshot",
       "split_ub_flush", "occ_copy", "mirrors", "fsr4_tune", "position_invariant", "equal_depth_bias", "cap_spare_max",
       "staging_keep", "workers", "acquire_ahead", "mesh_fallback_strict_fmul", "bc_copy_per_layer",
-      "a2c_in_pipeline", "replay_queue_priority", "fetch_bounds", "nan_bits", "gather_offset", "sparse_keep"]
+      "a2c_in_pipeline", "replay_queue_priority", "fetch_bounds", "nan_bits", "gather_offset", "sparse_keep", "mirror_small",
+      "present_gate"]
 # (the settings device_policy_settings reads, by key: its choices (0 Auto, 1 Off, 2 On; the two that only turn their rule
 # off: 0 Auto, 1 Off) and its numbers (0 Auto). A case's lower-case keys are these, its upper-case ones switches)
 SETTINGS = ["buffer_mirrors", "split_ub_flush", "ub_snapshot", "batch_submits", "compute_builds_serial", "pcache_fetch_lock",
             "split_before_draw", "occlusion_copy", "acquire_ahead", "mesh_strict_fmul", "bc_copy_per_layer", "a2c_in_pipeline",
             "fsr4_tune", "position_invariant", "capture_spare_mb", "staging_keep_mb", "background_workers", "fetch_bounds",
-            "nan_bits", "gather_offset", "equal_depth_bias", "sparse_keep"]
+            "nan_bits", "gather_offset", "equal_depth_bias", "sparse_keep", "mirror_small"]
 NUMBER_SETTINGS = {"capture_spare_mb", "staging_keep_mb", "background_workers", "equal_depth_bias"}
 ENV_FIELDS = SW + ["import_chunk_mb", "texture_budget"]
 
@@ -393,6 +394,9 @@ ENV = [
     (GCN_WIN, {"sparse_keep": 1}, {"sparse_keep": 0}, ["sparse_keep"], []),
     (GCN_WIN, {"sparse_keep": 0}, {}, [], []),
     (AMD_WIN, {"sparse_keep": 2}, {"sparse_keep": 1}, ["sparse_keep"], []),
+    (GCN_WIN, {"mirror_small": 1}, {"mirror_small": 0}, ["mirror_small"], []),
+    (GCN_WIN, {"mirror_small": 0}, {}, [], []),
+    (AMD_WIN, {"mirror_small": 2}, {"mirror_small": 1}, ["mirror_small"], []),
     (NVIDIA, {"pcache_fetch_lock": 2, "split_before_draw": 2, "ub_snapshot": 2},
      {"pcache_fetch_lock": 1, "split_before_draw": 1, "ub_snapshot": 1}, ["pcache_fetch_lock", "split_before_draw", "ub_snapshot"], []),
     (B580, {"pcache_fetch_lock": 1, "split_before_draw": 1, "ub_snapshot": 1, "occlusion_copy": 1},
@@ -435,6 +439,12 @@ ENV = [
     (SMALL, {"acquire_ahead": 2}, {}, ["acquire_ahead"], []),
     (RADV, {"acquire_ahead": 1}, {"acquire_ahead": 0}, ["acquire_ahead"], []),
     (UHD, {"acquire_ahead": 1}, {"acquire_ahead": 0}, ["acquire_ahead"], []),
+    # the present gate (RX_VK_PRESENT_GATE, a kill switch): on by default with NVIDIA's driver on Linux alone; 0 turns it off
+    # there, 1 on anywhere, empty is the default
+    (NVIDIA, {"RX_VK_PRESENT_GATE": "0"}, {"present_gate": 0}, ["present_gate"], []),
+    (NVIDIA, {"RX_VK_PRESENT_GATE": ""}, {}, [], []),
+    (RADV, {"RX_VK_PRESENT_GATE": "1"}, {"present_gate": 1}, ["present_gate"], []),
+    (AMD_WIN, {"RX_VK_PRESENT_GATE": "on"}, {"present_gate": 1}, ["present_gate"], []),
     # the translation's three fixes, either way on any GPU
     (NVIDIA, {"fetch_bounds": 2, "nan_bits": 2, "gather_offset": 2}, {"fetch_bounds": 1, "nan_bits": 1, "gather_offset": 1},
      ["fetch_bounds", "nan_bits", "gather_offset"], []),
@@ -587,12 +597,14 @@ RULES = [
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x73DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; const DevicePolicy p = device_policy(f); return p.a2c_in_pipeline || p.bc_array_no_cube; }()", 0),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = false; const DevicePolicy p = device_policy(f); return p.a2c_in_pipeline || p.bc_array_no_cube; }()", 0),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.windows = false; const DevicePolicy p = device_policy(f); return p.a2c_in_pipeline || p.bc_array_no_cube; }()", 0),
-    # (sparse_keep: the same devices, Vega (GFX9) not among them; the driver that crashed in the page-table updates its give-backs made)
-    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).sparse_keep; }()", 1),
-    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x687F; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).sparse_keep; }()", 0),
-    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x73DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).sparse_keep; }()", 0),
-    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = false; return (int)device_policy(f).sparse_keep; }()", 0),
-    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.windows = false; return (int)device_policy(f).sparse_keep; }()", 0),
+    # (mirror_small: the same devices, Vega (GFX9) not among them; the driver that crashed in the page-table updates; sparse_keep
+    # off by its rule everywhere, on by its setting alone)
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).mirror_small; }()", 1),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x687F; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).mirror_small; }()", 0),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x73DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).mirror_small; }()", 0),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = false; return (int)device_policy(f).mirror_small; }()", 0),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.windows = false; return (int)device_policy(f).mirror_small; }()", 0),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).sparse_keep; }()", 0),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x73DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return f.amd_win() && f.rdna2() && !f.rdna3() && !f.rdna4(); }()", 1),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x73DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = false; return f.amd_win(); }()", 0),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x731F; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return f.rdna1(); }()", 1),
@@ -800,13 +812,13 @@ static void env_case(int i, const D& d) {
     std::printf("ENV %d astc_on_cpu=%d batch_submits=%d compute_builds_serial=%d pcache_fetch_lock=%d split_before_draw=%d "
                 "ub_snapshot=%d split_ub_flush=%d occ_copy=%d mirrors=%d fsr4_tune=%d position_invariant=%d equal_depth_bias=%g "
                 "cap_spare_max=%lld staging_keep=%lld workers=%u acquire_ahead=%d mesh_fallback_strict_fmul=%d bc_copy_per_layer=%d a2c_in_pipeline=%d "
-                "replay_queue_priority=%lld fetch_bounds=%d nan_bits=%d gather_offset=%d sparse_keep=%d import_chunk_mb=%u texture_budget=%lld set=%u "
+                "replay_queue_priority=%lld fetch_bounds=%d nan_bits=%d gather_offset=%d sparse_keep=%d mirror_small=%d present_gate=%d import_chunk_mb=%u texture_budget=%lld set=%u "
                 "notes=%s\n",
                 i, (int)p.astc_on_cpu, (int)p.batch_submits, (int)p.compute_builds_serial, (int)p.pcache_fetch_lock,
                 (int)p.split_before_draw, (int)p.ub_snapshot, (int)p.split_ub_flush, (int)p.occ_copy, (int)p.mirrors, (int)p.fsr4_tune,
                 (int)p.position_invariant, (double)p.equal_depth_bias, mbs(p.cap_spare_max), mbs(p.staging_keep), p.workers, (int)p.acquire_ahead,
                 (int)p.mesh_fallback_strict_fmul, (int)p.bc_copy_per_layer, (int)p.a2c_in_pipeline, queue_priority_of(p),
-                (int)p.fetch_bounds, (int)p.nan_bits, (int)p.gather_offset, (int)p.sparse_keep, (unsigned)p.import_chunk_mb, mbs(p.texture_budget), (unsigned)p.set_by_switch, p.switch_notes);
+                (int)p.fetch_bounds, (int)p.nan_bits, (int)p.gather_offset, (int)p.sparse_keep, (int)p.mirror_small, (int)p.present_gate, (unsigned)p.import_chunk_mb, mbs(p.texture_budget), (unsigned)p.set_by_switch, p.switch_notes);
     if (i == 0 || p.set_by_switch) log_block(1000 + i, p, f);   // (the block with switches set: still six lines under their length)
 }
 template <class P>

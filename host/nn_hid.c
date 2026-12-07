@@ -607,8 +607,9 @@ static void stick_max(int32_t stick[4], const int32_t v[4]) {
    Here only a copy is read, taken again when the game's count moves (game_binds_generation); a read of the controllers
    keeps the one it began with. Keys only, after the Switch's buttons: the left stick's and the camera's directions, and
    Walk; the ocarina's five note controls take a gamepad input too, and so do the HUD shortcut and Sprint. A key can be a
-   mouse button (1 2 4 5 6: left, right, middle, 4, 5), which counts only while the mouse is captured; 4 and 5 also while
-   one of the game's menus has it (mouse_buttons_arm) ---- */
+   mouse button (1 2 4 5 6: left, right, middle, 4, 5), which counts from a press made while the mouse is captured,
+   until it is let go; 4 and 5 also from a press made while one of the game's menus has the mouse
+   (mouse_buttons_arm) ---- */
 _Static_assert(sizeof((GameBinds *)0)->pad / sizeof(((GameBinds *)0)->pad[0]) == HOS_KEY_N, "the game's controls are these");
 #ifndef VK_XBUTTON1
 #define VK_XBUTTON1 0x05
@@ -854,6 +855,43 @@ static void xinput_read(int64_t now, uint64_t *raw, int32_t s[4], int *pads) {
 #endif
 }
 
+/* (longshot) Whether Windows' Xbox mode (its gaming full screen experience) is on, asked of Windows at most once a
+   second. In it a controller's input goes only to the process in front: the builder reads the pads from the background,
+   and its SDL3 opens them but reads them at rest whichever way it asks (XInput, Windows.Gaming.Input, GameInput), so
+   nothing pressed reached the game (#3399: an MSI Claw 8 EX; an Xbox pad the same). The game, in front, gets XInput's
+   presses, so pads_read reads XInput beside SDL while it is on. Through its API set, loaded once: a Windows without it is
+   never in Xbox mode. On pads_read's thread, as its own statics. tests/test_xinput_xbox_mode.py */
+typedef int(WINAPI *XboxModeFn)(void);
+#define XBOX_MODE_ASK_NS 1000000000LL
+static int xbox_mode_on(int64_t now) {
+#ifdef __EMSCRIPTEN__
+    (void)now;
+    return 0;
+#else
+    static XboxModeFn active;
+    static int looked, on;
+    static int64_t asked;
+    if (asked && now - asked < XBOX_MODE_ASK_NS) return on;
+    asked = now;
+    if (!looked) {
+        looked = 1;
+#ifdef _WIN32   /* (System32's) */
+        HMODULE m = LoadLibraryExA("api-ms-win-gaming-experience-l1-1-0.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+#else
+        HMODULE m = LoadLibraryA("api-ms-win-gaming-experience-l1-1-0.dll");
+#endif
+        if (m) active = (XboxModeFn)GetProcAddress(m, "IsGamingFullScreenExperienceActive");
+    }
+    const int was = on;
+    on = active && active();
+    if (on != was)
+        hos_log(on ? "hid: Windows' Xbox mode is on: XInput's controllers are read in the game too (Windows gives their "
+                     "input only to the window in front, not to the builder's SDL)"
+                   : "hid: Windows' Xbox mode is off: XInput's controllers are left to SDL again");
+    return on;
+#endif
+}
+
 /* (longshot) The right stick pushed past half way, by its main axis, as an input of its own (HOS_PAD_RS_*), the way the
    player holds it: the Invert camera rows undone, so up is up. Only the Ocarina controls row's N64 / GameCube plays them
    (oc_notes); no control binds them */
@@ -864,6 +902,22 @@ static uint64_t pad_right_stick_way(const int32_t s[4]) {
     const int32_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
     if (ax <= 16384 && ay <= 16384) return 0;
     return 1ULL << (ax > ay ? (x > 0 ? HOS_PAD_RS_RIGHT : HOS_PAD_RS_LEFT) : (y > 0 ? HOS_PAD_RS_UP : HOS_PAD_RS_DOWN));
+}
+
+/* (longshot) The left stick pushed one way, as an input of its own (HOS_PAD_LS_*) the Insert menu moves on as on the
+   D-pad (gpu/vk/vk_ui_keys.h pad_ways); no control binds it. x and y as the game has them (dead zone and range applied,
+   y up). A way is taken once the stick is past half its travel, the way it leans most, and held (held: the last read's)
+   until that axis comes back under 30 percent, so a stick resting near the line or turning toward a diagonal does not
+   press again */
+static uint64_t pad_left_stick_way(int32_t x, int32_t y, uint64_t held) {
+    enum { ON = 16384, OFF = 9830 };
+    if (held & 1ULL << HOS_PAD_LS_UP && y > OFF) return 1ULL << HOS_PAD_LS_UP;
+    if (held & 1ULL << HOS_PAD_LS_DOWN && y < -OFF) return 1ULL << HOS_PAD_LS_DOWN;
+    if (held & 1ULL << HOS_PAD_LS_LEFT && x < -OFF) return 1ULL << HOS_PAD_LS_LEFT;
+    if (held & 1ULL << HOS_PAD_LS_RIGHT && x > OFF) return 1ULL << HOS_PAD_LS_RIGHT;
+    const int32_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+    if (ax <= ON && ay <= ON) return 0;
+    return 1ULL << (ax > ay ? (x > 0 ? HOS_PAD_LS_RIGHT : HOS_PAD_LS_LEFT) : (y > 0 ? HOS_PAD_LS_UP : HOS_PAD_LS_DOWN));
 }
 
 static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
@@ -898,13 +952,15 @@ static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_inp
     }
     /* Polling XInput alongside SDL causes double-reads and conflicting button mappings when Steam Input
        or controller wrappers emulate an XInput controller for a pad SDL is already reading.
-       Only poll XInput when SDL has no open controllers, unless HOS_XINPUT=1 is explicitly requested. */
+       Only poll XInput when SDL has no open controllers, unless HOS_XINPUT=1 is explicitly requested, or in Windows'
+       Xbox mode, where SDL's read at rest and only the game, in front, gets XInput's presses (xbox_mode_on, #3399). */
     static int poll_xinput_env = -1;
     if (poll_xinput_env < 0) poll_xinput_env = env_on("HOS_XINPUT");
     int xinput_pads = 0;
-    if (!sdl_pads || poll_xinput_env) xinput_read(now, &raw, s, &xinput_pads);
+    if (!sdl_pads || poll_xinput_env || xbox_mode_on(now)) xinput_read(now, &raw, s, &xinput_pads);
     if (!sdl_pads && xinput_pads > 0) controlled = xinput_pads;   /* (XInput-only: no SDL pad to count it) */
     raw |= pad_right_stick_way(s);
+    raw |= pad_left_stick_way(s[0], s[1], (uint64_t)(uint32_t)pad_raw_now & HOS_PAD_LS_MASK);
     /* (while the ocarina waits for a note and the stick plays them: the stick is the notes', not the camera's) */
     if (oc_consumed_pads & HOS_PAD_RS_MASK) s[2] = s[3] = 0;
     InterlockedExchange(&pad_raw_now, (LONG)raw);
@@ -980,20 +1036,28 @@ static int motion_counts(int front, const char *env, int menu) {
 #define VK_XBUTTON1 0x05
 #define VK_XBUTTON2 0x06
 #endif
-/* A mouse button counts only while the mouse is captured, and one held when the capture began only after it was let go
-   (the click that captures never reaches the game). menu: one of the game's menus has the mouse (host/display.c
-   hos_mouse_in_game_menu; Windows). Its left, right and middle buttons are that menu's clicks there; the side buttons
-   are no menu's, so they stay their controls' as a key does (Mouse 4 on A must confirm in the text box's choices) */
+/* A mouse button counts from a press made while the mouse is captured, and one held when the capture began only after it
+   was let go (the click that captures never reaches the game). Once it counts it does until it is let go, as a key
+   does, also when the capture ends meanwhile: one of the game's menus taking the mouse (game-core's menus.rs). The
+   ocarina's song sheet is one, shown while ZL is held: dropped as the capture ended, the right button (ZL) that opened
+   it closed it again at once. A press made while the mouse is free is that menu's click, never the game's. menu: one
+   of the game's menus has the mouse (host/display.c hos_mouse_in_game_menu; Windows). Its left, right and middle
+   buttons are that menu's clicks there; the side buttons are no menu's, so they stay their controls' as a key does
+   (Mouse 4 on A must confirm in the text box's choices) */
 static int mouse_vk_slot(int vk) {
     return vk == VK_LBUTTON ? 0 : vk == VK_RBUTTON ? 1 : vk == VK_MBUTTON ? 2 : vk == VK_XBUTTON1 ? 3 : vk == VK_XBUTTON2 ? 4 : -1;
 }
-static int mouse_armed[5];
+static int mouse_armed[5], mouse_counts[5];   /* (counts: down, from a press the game got) */
 static void mouse_buttons_arm(int captured, int menu) {   /* (once a read) */
     static const int vks[5] = {VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2};
-    for (int i = 0; i < 5; i++) mouse_armed[i] = (captured || (menu && i >= 3)) && (mouse_armed[i] || !key(vks[i]));
+    for (int i = 0; i < 5; i++) {
+        const int down = key(vks[i]), game = captured || (menu && i >= 3);   /* (game: the mouse's press is the game's) */
+        mouse_armed[i] = game && (mouse_armed[i] || !down || mouse_counts[i]);   /* (a press that counts: still armed) */
+        mouse_counts[i] = down && (game ? mouse_armed[i] : mouse_counts[i]);
+    }
 }
-/* whether a control's key is down: a key always (kmap_down: not Enter with Alt), a mouse button only with mouse (the
-   mouse captured or a game menu's, and the button armed) */
+/* whether a control's key is down: a key always (kmap_down: not Enter with Alt), a mouse button only with mouse (after
+   mouse_buttons_arm, when it counts) */
 static int bound_down(int i, int mouse) {
     for (int k = 0; k < 2; k++) {
         const int vk = sampled_key(i, k);
@@ -1002,7 +1066,7 @@ static int bound_down(int i, int mouse) {
             (oc_consumed_keys[vk] || vk == sampled_key(HOS_KEY_TOGGLE_HUD, 0) || vk == sampled_key(HOS_KEY_TOGGLE_HUD, 1)))
             continue;
         const int m = mouse_vk_slot(vk);
-        if (m >= 0 ? mouse && mouse_armed[m] && key(vk) : kmap_down(vk, key)) return 1;
+        if (m >= 0 ? mouse && mouse_counts[m] : kmap_down(vk, key)) return 1;
     }
     return 0;
 }
@@ -1243,6 +1307,8 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     if (control_exclusive) {
         sprint_excluded = 1;
         hud_shortcut(0, 0);
+        memset(mouse_counts, 0, sizeof mouse_counts);   /* (the player's mouse is not read in this one: no press counts, and the click that brings it back is nobody's) */
+        memset(mouse_armed, 0, sizeof mouse_armed);
         goto done;
     }
     oc_notes();   /* (marks the note rows' inputs consumed before the pads and keys below are read) */
@@ -1257,6 +1323,8 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     if (exclusive && npresses > 0 && script_elapsed_ms(hos_now_ns()) < script_end_ms + 5000) {
         sprint_excluded = 1;
         hud_shortcut(0, 0);
+        memset(mouse_counts, 0, sizeof mouse_counts);
+        memset(mouse_armed, 0, sizeof mouse_armed);
         goto done;
     }
     /* (longshot) A scripted press (HOS_INPUT_SCRIPT, HOS_INPUT_LIVE) and the control bridge's are the test's
@@ -1293,6 +1361,8 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
             sprint_now = pad_sprint_down();
         }
         hud_shortcut(0, 0);
+        memset(mouse_counts, 0, sizeof mouse_counts);   /* (behind: a held press stops counting; the click that brings the window back is nobody's) */
+        memset(mouse_armed, 0, sizeof mouse_armed);
         game_walk_read(0, 0);   /* (behind: a toggled walk is kept) */
         goto done;
     }
@@ -1376,36 +1446,40 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     /* (the Deck's built-in controls put gameplay actions on the mouse's buttons as well: in its desktop layout R2 is
        a left click and L2 a right one, and the pad's own buttons already carry those actions, so the mouse interface
        must not fire them too. Menus keep their pointer and clicks. Arm every read, so a button held while this
-       applies is let go before counting again.) */
+       applies is let go before counting again: a press that counted is forgotten too, which a key never has to be.) */
+    if (deck_builtin_input) memset(mouse_counts, 0, sizeof mouse_counts);
     mouse_buttons_arm(captured && !deck_builtin_input, menu_mouse);
-    hud_shortcut(!hos_input_held(), captured || menu_mouse);
-    captured |= menu_mouse;   /* (from here on: whether a mouse button can be a control; the armed ones are) */
-    if (captured)
-        for (int i = 0; i < HOS_SW_N; i++)
-            if (bound_down(i, 1)) *buttons |= 1ULL << i;
+    hud_shortcut(!hos_input_held(), 1);   /* (as for the other controls: the held presses decide, mouse_counts) */
+    for (int i = 0; i < HOS_SW_N; i++)   /* (captured or not: a press held as the capture ended still counts) */
+        if (bound_down(i, 1)) *buttons |= 1ULL << i;
     last_buttons = *buttons;   /* (the mouse's bound buttons included: the next read's native camera gate) */
-    if (bound_down(HOS_KEY_SPRINT, captured)) sprint_now |= SPRINT_KEY, player_used();
+    if (bound_down(HOS_KEY_SPRINT, 1)) sprint_now |= SPRINT_KEY, player_used();
     /* (the left stick's and the camera's keys: WASD and the arrows or IJKL by default; the movement keys tilt the stick
        less while Link walks: game_walk_read) */
-    const int walk = game_walk_read(bound_down(HOS_KEY_WALK, captured), !hos_input_held());
+    const int walk = game_walk_read(bound_down(HOS_KEY_WALK, 1), !hos_input_held());
     int32_t move[2];
-    game_walk_stick(bound_down(HOS_KEY_MOVE_RIGHT, captured) - bound_down(HOS_KEY_MOVE_LEFT, captured),
-                    bound_down(HOS_KEY_MOVE_UP, captured) - bound_down(HOS_KEY_MOVE_DOWN, captured), walk, move);
-    const int cx = bound_down(HOS_KEY_CAM_RIGHT, captured) - bound_down(HOS_KEY_CAM_LEFT, captured),
-              cy = bound_down(HOS_KEY_CAM_UP, captured) - bound_down(HOS_KEY_CAM_DOWN, captured);
+    game_walk_stick(bound_down(HOS_KEY_MOVE_RIGHT, 1) - bound_down(HOS_KEY_MOVE_LEFT, 1),
+                    bound_down(HOS_KEY_MOVE_UP, 1) - bound_down(HOS_KEY_MOVE_DOWN, 1), walk, move);
+    const int cx = bound_down(HOS_KEY_CAM_RIGHT, 1) - bound_down(HOS_KEY_CAM_LEFT, 1),
+              cy = bound_down(HOS_KEY_CAM_UP, 1) - bound_down(HOS_KEY_CAM_DOWN, 1);
     const int32_t keys[4] = {move[0], move[1], cx * 32767, cy * 32767};
     stick_max(stick, keys);
     if (keys[0] || keys[1] || keys[2] || keys[3]) player_used();
-    /* (longshot, mouse_native.c) the keys and the pads are the right stick too: while they turn the camera, its angles are
-       the native mouse's new start, so the two do not undo each other */
-    hos_mouse_native_stick(stick[2] != 0 || stick[3] != 0);
 done:
+    /* (longshot, mouse_native.c) the keys and the pads are the right stick too: while they turn the camera, its angles are
+       the native mouse's new start, so the two do not undo each other. On every way out, behind another window too: there
+       the pads alone (Controller in background) turned it, and the native camera put its angles back each frame, so the
+       stick only wiggled it (Longshot #3334) */
+    hos_mouse_native_stick(stick[2] != 0 || stick[3] != 0);
     return;   /* (the report still needs this snapshot for oc_pad_word) */
 }
 
 static void vibration_send(uint64_t handle, uint64_t value);
 volatile int64_t hos_hid_last_read;
-volatile uint64_t hos_hid_buttons;   /* (the buttons the game was last given: HidNpadButton bits) */
+volatile uint64_t hos_hid_buttons;   /* (the player's buttons at the last read, before the taps and toggles: cheats.c) */
+/* (the word the game was last given, HidNpadButton bits: the player's, the taps (the menus' mouse, a mod's presses), the
+   toggles, the mods' controller and a recording all in, as the game reads it; host_sys::input::buttons_given) */
+volatile uint64_t hos_hid_given;
 
 /* GetNpadStates(State* out, int count, unsigned int const& npadId): the latest state first */
 static void npad_states(Ctx *c) {
@@ -1552,6 +1626,7 @@ static void npad_states(Ctx *c) {
     }
     if (connected) oc_track(word);   /* (the note buttons of the try, for the songs: game-core's ocarina) */
     game_menu_input(word);
+    if (connected) __atomic_store_n(&hos_hid_given, word, __ATOMIC_RELAXED);   /* (read as an AtomicU64: host-sys's buttons_given) */
     int64_t s = ++sampling;
     for (int i = 0; i < count; i++) {
         uint64_t e = out + (uint64_t)i * STATE_SIZE;

@@ -20,7 +20,9 @@ pub mod mem;
 
 pub mod flag_exp;
 pub mod flags;
+pub mod guard;
 
+pub mod action_prompt;
 pub mod actors;
 pub mod anim;
 pub mod attach;
@@ -30,6 +32,7 @@ pub mod debug;
 pub mod heart_protection;
 pub mod invincible;
 pub mod items;
+pub mod layouts;
 pub mod menus;
 pub mod narration;
 pub mod nav;

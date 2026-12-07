@@ -364,6 +364,9 @@ bool software_dot2_extension_wanted(VkDriverId driver, const VkPhysicalDevicePro
 /// network's program),
 /// RX_VK_CHECKPOINTS
 void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind);
+/// A marker of a ray tracing pass, by its name (kind R: the report prints the name), RX_VK_CHECKPOINTS. `name` is a
+/// string literal (rt_mark, vk_rt.h): it is kept, and printed after the frame that set it
+void checkpoint_name_mark(VkCommandBuffer cmd, const char* name);
 
 void memory_pool_created(uint64_t gpu, uint64_t size);
 /// Whether guest memory in [lo, hi) is in an imported pool, live or retired (the GPU may read or write it)
@@ -377,6 +380,7 @@ void memory_collect_written();
 /// RX_VK_CAPTURE (on with the mirrors; =0 off): at a submit, on the submitting thread, the pages the CPU wrote since the
 /// last one, and a copy of them as they are then; the replay stamps them and fills the mirrors from that copy
 void memory_capture_submit();
+void memory_capture_buffers_log();   // (longshot, RX_VK_CAP_READY: every 600 presents, the render thread)
 /// The replay of the next submit: its capture (false: none, the pages are collected now as before)
 bool memory_take_capture(uint64_t value, uint64_t completed);
 int64_t memory_late_wait_ns();   // (longshot: RX_VK_FRAME_TRACE's late_wait_ms)
@@ -412,6 +416,8 @@ struct SubmittedRead { uint64_t gpu; void* dst; uint64_t n; };
 void memory_read_as_submitted_many(const SubmittedRead* reads, size_t count);   // (pools_mu once for all of them)
 bool pools_mirrored();   // (vk_memory.cpp mirror_on: the buffer pools have VRAM mirrors)
 bool memory_sparse_wait(VkSemaphoreSubmitInfo* w);   // (vk_memory.cpp, RX_VK_MIRROR_SPARSE: a submission's wait for the sparse binds; dev.present_mu held)
+VkResult memory_sparse_bind(const VkBindSparseInfo& si, bool idle, uint64_t* signaled);   // (vk_memory.cpp: a sparse texture's binds on that timeline; takes dev.present_mu)
+void memory_sparse_done(uint64_t value);   // (vk_memory.cpp: the CPU waits until the binds' timeline reaches it)
 uint64_t memory_capture_view();          // (bumped when a capture is published or any page is stamped)
 uint64_t memory_page_stamp(uint64_t gpu); // (that address's page only)
 uint64_t gpu_pool_end(uint64_t gpu);   // (longshot) where the memory pool holding that address ends, 0: in none (vk_memory.cpp)
@@ -616,6 +622,7 @@ uint64_t images_made_bytes(bool in_vram);
 /// and the capture spares are looked at for it)
 uint64_t buffers_made_bytes(bool in_vram);
 void memory_account_sample(uint64_t known[2]);
+void memory_capture_arena_pressure();
 bool allocation_in_vram(VmaAllocation allocation);
 bool system_heap_exists();
 // (longshot, RX_VK_TARGET_REUSE_MEMORY) a render target's image on the memory of a pooled one: vk_texture.cpp's pool_take_memory
@@ -638,6 +645,13 @@ bool create_aliasing_image(const VkImageCreateInfo& ci, VmaAllocation allocation
 bool create_buffer(uint64_t size, VkBufferUsageFlags usage, bool host_visible, VkBuffer& buffer,
                    VmaAllocation& allocation, void** mapped, bool dedicated = false, uint64_t min_align = 0);
 void destroy_buffer(VkBuffer buffer, VmaAllocation allocation);
+// (longshot, RX_VK_CAP_ARENA_MB) the capture arena: `blocks` blocks of `block` bytes made, kept mapped and touched (stop: the exit);
+// a capture buffer made inside it (false: not ready, or no room); whether an allocation is one of its; its size and what is used
+bool cap_arena_make(uint64_t block, int blocks, VkBufferUsageFlags usage, const std::atomic<bool>* stop, double* touch_ms);
+bool cap_arena_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, void** mapped);
+bool cap_arena_owns(VmaAllocation allocation);
+void cap_arena_usage(uint64_t* bytes, uint64_t* used, int* blocks);
+uint64_t cap_arena_give_back();   // (longshot: under memory pressure, the arena's blocks that hold no capture's buffer)
 /// A buffer in VRAM only (within the driver's budget), or false
 bool create_device_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation, bool dedicated = false);
 // (vk_vma.cpp, RX_VK_MIRROR_SPARSE: a sparse-resident buffer, and its blocks' memory one at a time)

@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0xbe0ddb7f6ade5e47;
+pub const LAYOUT: u64 = 0x2e6acd4a8b0b4a2f;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -151,6 +151,7 @@ pub struct LsSettings {
     pub dlss_model: i32,
     pub fsr4_model: i32,
     pub dlss_pre_bloom: i32,
+    pub game_aa: i32,
     pub skip_upscaler_wait: i32,
     pub drs_min_scale: i32,
     pub resolution: i32,
@@ -212,6 +213,7 @@ pub struct LsSettings {
     pub mirror_small_pct: i32,
     pub buffer_mirrors: i32,
     pub sparse_keep: i32,
+    pub mirror_small: i32,
     pub texture_capture_max_mb: i32,
     pub staging_idle_seconds: i32,
     pub staging_keep_mb: i32,
@@ -335,7 +337,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub static SETTINGS: [(&str, &str, &[&str], bool); 309] = [
+pub static SETTINGS: [(&str, &str, &[&str], bool); 311] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -464,6 +466,7 @@ pub static SETTINGS: [(&str, &str, &[&str], bool); 309] = [
     ("dlss_model", "int", &["renderer"], false),
     ("fsr4_model", "int", &["renderer"], false),
     ("dlss_pre_bloom", "int", &["renderer"], false),
+    ("game_aa", "int", &["renderer"], false),
     ("skip_upscaler_wait", "int", &["renderer"], false),
     ("drs_min_scale", "int", &["renderer"], false),
     ("resolution", "int", &["renderer"], false),
@@ -525,6 +528,7 @@ pub static SETTINGS: [(&str, &str, &[&str], bool); 309] = [
     ("mirror_small_pct", "int", &["renderer"], true),
     ("buffer_mirrors", "int", &["renderer"], true),
     ("sparse_keep", "int", &["renderer"], true),
+    ("mirror_small", "int", &["renderer"], true),
     ("texture_capture_max_mb", "int", &["renderer"], true),
     ("staging_idle_seconds", "int", &["renderer"], true),
     ("staging_keep_mb", "int", &["renderer"], true),
@@ -789,6 +793,7 @@ impl LsSettings {
             dlss_model: 0,
             fsr4_model: 0,
             dlss_pre_bloom: 0,
+            game_aa: 0,
             skip_upscaler_wait: 0,
             drs_min_scale: 0,
             resolution: 0,
@@ -850,6 +855,7 @@ impl LsSettings {
             mirror_small_pct: 0,
             buffer_mirrors: 0,
             sparse_keep: 0,
+            mirror_small: 0,
             texture_capture_max_mb: 0,
             staging_idle_seconds: 0,
             staging_keep_mb: 0,
@@ -1104,6 +1110,7 @@ impl LsSettings {
             "dlss_model" => self.dlss_model = v,
             "fsr4_model" => self.fsr4_model = v,
             "dlss_pre_bloom" => self.dlss_pre_bloom = v,
+            "game_aa" => self.game_aa = v,
             "skip_upscaler_wait" => self.skip_upscaler_wait = v,
             "drs_min_scale" => self.drs_min_scale = v,
             "resolution" => self.resolution = v,
@@ -1165,6 +1172,7 @@ impl LsSettings {
             "mirror_small_pct" => self.mirror_small_pct = v,
             "buffer_mirrors" => self.buffer_mirrors = v,
             "sparse_keep" => self.sparse_keep = v,
+            "mirror_small" => self.mirror_small = v,
             "texture_capture_max_mb" => self.texture_capture_max_mb = v,
             "staging_idle_seconds" => self.staging_idle_seconds = v,
             "staging_keep_mb" => self.staging_keep_mb = v,
@@ -1421,6 +1429,7 @@ impl LsSettings {
             "dlss_model" => self.dlss_model,
             "fsr4_model" => self.fsr4_model,
             "dlss_pre_bloom" => self.dlss_pre_bloom,
+            "game_aa" => self.game_aa,
             "skip_upscaler_wait" => self.skip_upscaler_wait,
             "drs_min_scale" => self.drs_min_scale,
             "resolution" => self.resolution,
@@ -1482,6 +1491,7 @@ impl LsSettings {
             "mirror_small_pct" => self.mirror_small_pct,
             "buffer_mirrors" => self.buffer_mirrors,
             "sparse_keep" => self.sparse_keep,
+            "mirror_small" => self.mirror_small,
             "texture_capture_max_mb" => self.texture_capture_max_mb,
             "staging_idle_seconds" => self.staging_idle_seconds,
             "staging_keep_mb" => self.staging_keep_mb,

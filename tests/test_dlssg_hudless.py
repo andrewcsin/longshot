@@ -324,6 +324,7 @@ enum class FgMaker { None, BuiltIn, Dlss, Fsr3, DlssPaused, Fsr4 };
 FgMaker last_maker = FgMaker::None;
 void note_maker(FgMaker m) { last_maker = m; }
 bool dlss_fg_holds() { return false; }
+bool fg_holds() { return false; }
 // (NVIDIA Streamline's DLSS-G, vk_dlssg.cpp: dlssg_making 1 while it makes the frames, 2 paused, 0 not asked; and its
 // RX_VK_DLSSG_HUDLESS, read once as there)
 int sl_making = 0;
@@ -905,7 +906,7 @@ def fixture(source):
                             + ("bool hud_source(", "void framegen_hud_before(") + SL_OPTIONAL
                             if m in fg or m not in HUD_OPTIONAL + SL_OPTIONAL)
     record = "".join(block(fg, m) + "\n" for m in ("void fixed_dues(", "ClockPlace fixed_clock(", "int64_t pace_lead(",
-                                                  "int64_t fixed_hand_due(", "bool framegen_record("))
+                                                  "int64_t fixed_hand_due(", "int pick_frame_ring(", "bool framegen_record("))
     return (SETTINGS_CXX + PREFIX + decls + NGX + DLSS_STUBS + dlss_part + structs + FG_STUBS + gate + hud + hud_functions + record +
             CASES)
 

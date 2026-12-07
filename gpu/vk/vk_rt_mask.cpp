@@ -64,6 +64,13 @@
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
+namespace mkwvk {
+// (longshot, a stutter: built through the pipeline cache kept across runs, with the turn and Intel's gate the game's
+// compute pipelines take. Made with none, each pass was compiled again at every start, on the render thread, inside the
+// first frame that wanted it)
+VkResult shared_compute_pipeline(const VkComputePipelineCreateInfo* ci, VkPipeline* out);   // (vk_draw.cpp)
+} // namespace mkwvk
+
 namespace mkwvk::rt {
 namespace {
 
@@ -140,6 +147,10 @@ struct State {
     float last_vp[16]{};      // (the frame before's view-projection, as drawn)
     float last_eye[3]{};      // (and its eye: a jump is a cut, View::cut_epoch)
     uint64_t cut_base = 0;    // (View::cut_epoch as the frames before this one left it)
+    int cut_why = 0;          // (the last judgment's reasons: 1 frames missed, 2 the camera jumped, 4 the rows; logged at the next frame)
+    float cut_moved = 0;      // (and how far the eye moved, how many frames since the one before)
+    uint64_t cut_ago = 0;
+    int cuts_told = 0;
     uint64_t mode_now = 0, mode_was = 0;   // (rt::mode_epoch() at this frame's start and the one before's)
     float last_jitter[2]{};
     uint64_t last_frame = 0;
@@ -359,7 +370,7 @@ bool make_pipe(Pipe& p, const uint32_t* code, size_t size, const VkDescriptorTyp
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
     ci.layout = p.layout;
-    const VkResult r = vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipe);
+    const VkResult r = shared_compute_pipeline(&ci, &p.pipe);
     vkDestroyShaderModule(dev.device, m, nullptr);
     if (r != VK_SUCCESS) {
         logf("vk: rt mask: the %s pipeline was not made (%d)", what, (int)r);
@@ -703,6 +714,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
         if (scene_alpha()) b.alpha(hit::table(), hit::bits());
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, b.n, b.w);
+        rt_mark(cmd, "rt mask: rays");   // (RX_VK_CHECKPOINTS: each stage named in a lost device's report)
         vkCmdDispatch(cmd, gx, gy, 1);
     }
     full_barrier(cmd, "rt mask");
@@ -713,6 +725,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
         b.stored(P.hist[nxt].view);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.temporal.pipe);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.temporal.layout, 0, b.n, b.w);
+        rt_mark(cmd, "rt mask: history");
         vkCmdDispatch(cmd, gx, gy, 1);
     }
     P.hist_at = nxt;
@@ -729,6 +742,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
             const int32_t pc[2] = {steps ? 1 << i : 0, i == std::max(steps, 1) - 1 && !early ? 1 : 0};
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.apply.layout, 0, b.n, b.w);
             vkCmdPushConstants(cmd, k.apply.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+            rt_mark(cmd, "rt mask: filter and write");
             vkCmdDispatch(cmd, gx, gy, 1);
         }
     }
@@ -741,6 +755,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
             b.params(up.buffer), b.sampled(P.tmp[(std::max(kFilter, 1) - 1) & 1].view), b.stored(k.ssao_view);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.ssao_write.pipe);
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.ssao_write.layout, 0, b.n, b.w);
+            rt_mark(cmd, "rt mask: into the SSAO image");
             vkCmdDispatch(cmd, (sw + 7) / 8, (sh + 7) / 8, 1);
             texture_written(k.ssao, "rt mask: the AO into the game's SSAO image");
             k.ssao_written = now, k.ssao_written_image = k.ssao->image;
@@ -777,8 +792,11 @@ const View& view() { return st().view; }
 /// the projection at 0x70 (its w row 0 0 -1 0), the target's size at 0x120. The largest such target of a frame is the scene;
 /// the depth pre-pass draws into it first (colour bound, not written), so the view is this frame's before the mask is made
 void mask_note_draw(const NvnState& s, const Program& p, const DrawArgs&, const DrawTargets& at) {
-    // (the scene's colour: B10G11R11, or Native HDR's RGBA16F, rt_scene_format.h)
-    if (!at.n || !at.color[0] || !at.depth || !scene_color(at.color_format[0]) || at.width < 64) return;
+    // (the scene's colour: B10G11R11, or Native HDR's RGBA16F, rt_scene_format.h. And no target under kSceneMinArea: the
+    // Market's 128 x 128 probe at the player, drawn first, was the view until the scene's draw, and its camera a cut each frame)
+    if (!at.n || !at.color[0] || !at.depth || !scene_color(at.color_format[0]) || at.width < 64 ||
+        (uint64_t)at.width * at.height < kSceneMinArea)
+        return;
     State& k = st();
     const uint64_t now = texture_frame_no();
     if (k.view.valid && k.view.frame == now && (uint64_t)at.width * at.height <= (uint64_t)k.view.width * k.view.height) return;
@@ -838,6 +856,12 @@ void mask_note_draw(const NvnState& s, const Program& p, const DrawArgs&, const 
         // (the frame before's final camera, and the cuts counted up to it: the cut of this frame is judged on the camera this
         // frame ends with, as another scene-sized target may draw first with a camera of its own)
         for (int i = 0; i < 3; i++) k.last_eye[i] = v.eye[i];
+        // (that frame's cut, said once by the camera it ended with: the judgment below is made again by each camera it took)
+        if (v.cut_epoch != k.cut_base && k.cuts_told++ < 40)
+            logf("vk: rt: a cut (frame %llu): %s%s%s, the eye moved %.2f m since the frame before (%llu frames ago)",
+                 (unsigned long long)v.frame, k.cut_why & 1 ? "frames missed " : "", k.cut_why & 2 ? "the camera jumped " : "",
+                 k.cut_why & 4 ? "the rows, the scene's format or the area changed" : "", k.cut_moved,
+                 (unsigned long long)k.cut_ago);
         k.cut_base = v.cut_epoch;
         k.mode_was = k.mode_now, k.mode_now = history_epoch();   // (the rows, the scene's format, an area loaded again)
     }
@@ -861,13 +885,10 @@ void mask_note_draw(const NvnState& s, const Program& p, const DrawArgs&, const 
         const float moved = std::abs(v.eye[0] - k.last_eye[0]) + std::abs(v.eye[1] - k.last_eye[1]) + std::abs(v.eye[2] - k.last_eye[2]);
         const bool rows = k.mode_now != k.mode_was;
         const bool cut = !near_frame || moved > 3.0f || rows;
-        const uint64_t was = v.cut_epoch;
         v.cut_epoch = k.cut_base + (cut ? 1 : 0);
-        static int told = 0;
-        if (cut && v.cut_epoch != was && told++ < 40)
-            logf("vk: rt: a cut (frame %llu): %s%s%s, the eye moved %.2f m since the frame before (%lld frames ago)", (unsigned long long)now,
-                 near_frame ? "" : "frames missed ", moved > 3.0f ? "the camera jumped " : "", rows ? "the rows, the scene's format or the area changed" : "", moved,
-                 (long long)(now - k.last_frame));
+        // (logged when the next frame starts, by the camera this one ends with: a second camera drawn before the scene's
+        // judges a cut that the scene's camera then takes back)
+        k.cut_why = (near_frame ? 0 : 1) | (moved > 3.0f ? 2 : 0) | (rows ? 4 : 0), k.cut_moved = moved, k.cut_ago = now - k.last_frame;
     }
     v.depth = at.depth, v.width = at.width, v.height = at.height, v.frame = now, v.valid = true;
     k.depth_gen = texture_destroy_generation();

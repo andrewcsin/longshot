@@ -184,6 +184,7 @@ int hos_mouse_in_game_menu(void) { return 0; }
 int hos_mouse_item_choice(void) { return 0; }   /* (the item carousel not shown) */
 void hos_mouse_native_free(int free) { (void)free; }
 void hos_mouse_native_stick(int held) { (void)held; }
+void hos_mouse_native_held(int zr, int wheel) { (void)zr, (void)wheel; }   /* (#352: ZR and the item wheel, held) */
 static void mouse_setup(void) {}
 static void mouse_sens_keys(void) {}
 static int mouse_stick(int32_t *x, int32_t *y, int pointing) {
@@ -405,7 +406,7 @@ class WalkKeyTests(unittest.TestCase):
         default = int(re.search(r"pub const WALK_SPEED_DEFAULT: i64 = (\d+);", rows).group(1))
         speed = (lo, hi)
         read_input = block(hid, "static void read_input(")
-        self.assertIn("game_walk_read(bound_down(HOS_KEY_WALK, captured), !hos_input_held())", read_input)
+        self.assertIn("game_walk_read(bound_down(HOS_KEY_WALK, 1), !hos_input_held())", read_input)
         self.assertIn("game_walk_stick(", read_input)
         self.assertIn("game_walk_read(0, 0);", read_input, "behind another window a toggled walk is not kept")
         # (documented where the rows and the ini's keys are)

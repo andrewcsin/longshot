@@ -509,6 +509,18 @@ declare module "longshot/ui" {
    *  characters, three of a mod's at once and five in all, the oldest making way. A mod's go when it stops. */
   export function notify(text: string, options?: NotifyOptions): void;
   export function hideGameHud(): Handle;
+  /** The Switch's buttons the action ring has a place for: the controls put each where its pad input is. */
+  export type ActionButton = "A" | "B" | "X" | "Y";
+  /** Shows `command` on the game's action ring, on the Switch button `button`, in place of what the game shows there,
+   *  while the handle is held (`ui.hud`): the ring's own icon, place and animation, and the command's text in the
+   *  player's language. `command` is a label of the game's `LayoutMsg/DoCommand_00.msbt` (`"Talk"`, `"Check"`,
+   *  `"Open"`, `"FatalBlow"` ..., or a label of your own added with longshot/content's `text`: letters, digits and `_`,
+   *  at most 63); one the file does not have sets no text (the label keeps its last). Where the game shows no ring, it
+   *  opens for the prompt. Only the picture changes: take the press yourself with longshot/input's `pad.intercept`.
+   *  The newest prompt held, of all mods, shows; releasing it gives the ring back to the one before, or to the game.
+   *  A mod's go when it stops. Throws ArgumentError for another button or such a name, and NotAvailableError on a
+   *  game build whose ring cannot show one (leave the button to the game there). */
+  export function showActionPrompt(button: ActionButton, command: string): Handle;
   export function project(position: WorldPoint): Projected | null;
   /** The game's picture as the UI last laid it out: its width and height in pixels, and `scale`, its pixels a virtual
    *  px (height / 1080, or width / 1920 on a picture narrower than 16:9); null before the first present. For what is
@@ -679,8 +691,8 @@ declare module "longshot/ui/kit" {
     onSubmit?: (value: string) => void; label: string; placeholder?: string; help?: string; keyboardLabel: string;
     spaceLabel: string; deleteLabel: string; layouts?: readonly (readonly string[])[]; focusKey?: string;
     style?: StyleRef }): UiNode;
-  /** The items `query` finds, the best first: by the label, then with `keywords`, then with `help`; case and accents
-   *  aside, every word of the query. An empty query finds nothing. */
+  /** The items `query` finds, the best first: by the label, then with `keywords`, then with `help`; case, accents and
+   *  hyphens aside, every word of the query. An empty query finds nothing. */
   export function searchItems<T extends { readonly label: string; readonly keywords?: string; readonly help?: string }>(
     query: string, items: readonly T[]): T[];
   /** One value of a few, each a button of its own across the page, under headings (each before the option whose value is
@@ -741,6 +753,9 @@ declare module "longshot/settings-host/store" {
   export function keptRow(key: string): SettingsHostRow | null;
   /** A page's declarations laid out, once read for this generation; undefined until then (read over the next frames). */
   export function decls(page: string, lay?: Lay, keysOf?: KeysOf, first?: boolean): SettingsHostDecl[] | undefined;
+  /** Pages to have laid out by `lay` before they are wanted: one a frame while the menu is closed, again after each new
+   *  generation (their rows read as they are shown). */
+  export function warm(list: readonly string[], lay?: Lay, keysOf?: KeysOf): void;
   /** The page shown is the one whose rows are `keys`: the renderer told by a read of its first row, unless told already. */
   export function showing(keys: readonly string[]): void;
   /** The status the game last gave. */

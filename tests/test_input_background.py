@@ -15,6 +15,12 @@ confirms a choice, Longshot #1306); the left button stays that menu's click.
 held-input: an input held down is the player's input (the game menus' cursor hides by it) when it goes down, not at every
 read while it stays down, so the mouse's hover works while ZL is held for the ocarina's song sheet (Longshot #1253).
 
+background-stick: with Mouse camera on Native and Controller in background on, the pads' right stick turns the camera
+with the game's window behind another one: the native camera is told the stick turns it, as in front, instead of putting
+its own angles back every frame (Longshot #3334). Behind with the pads kept out, the player's pads don't turn it (a
+script or the bridge still can). background-stick-exclusive: the two other ways out of the read, the control bridge's
+exclusive input and HOS_INPUT_EXCLUSIVE's scripted run, tell it the same.
+
 Every Npad state is checked to carry the buttons alone, with no stick direction bits (16-23) whatever the sticks: with
 them, the left stick pushed forward (bit 17) reached the game's controllers as a held D-pad bit, and A pressed while
 running forward did not roll (sprint's cases: A with the stick fully forward). stick-directions: each stick pushed all the
@@ -47,7 +53,7 @@ CASES = ("foreground", "script-background", "script-background-switch", "headles
          "no-script-background", "exclusive-foreground", "exclusive-background", "pads-env", "pads-menu", "pads-off",
          "frame-hold", "live-frame", "reuse-frame", "wall", "zero", "empty", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle",
          "hold-taps", "menu-side-buttons", "deck-mouse", "deck-motion", "item-choice-motion", "held-input", "sprint-toggle",
-         "stick-directions")
+         "stick-directions", "background-stick", "background-stick-exclusive")
 
 
 def main():
@@ -61,6 +67,10 @@ def main():
     read = block(hid, "static void read_input(")
     behind = read[read.index("if (!input_in_front)"):]
     behind = behind[:behind.index("goto done;") + len("goto done;")]
+    # (forget counted presses and disarm buttons so they must be released before counting again. It reads nothing of
+    # the player's devices; any other mention of them still fails below)
+    behind = behind.replace("memset(mouse_counts, 0, sizeof mouse_counts);", "")
+    behind = behind.replace("memset(mouse_armed, 0, sizeof mouse_armed);", "")
     if "pads_in_background(" not in behind or "pads_read(" not in behind:
         raise SystemExit("behind another window the pads are never read")
     if "key(" in behind or "mouse" in behind:
@@ -137,7 +147,7 @@ void game_walk_stick(int x, int y, int walking, int32_t out[2]) {
 int game_note_wait(void) { return hos_oc_wait; }
 int game_note_wait_poll(void) { return hos_oc_wait; }
 int game_note_kind(void) { return hos_oc_last_kind; }
-void hos_gameplay_hud_toggle(void) { CHECK(!"unexpected HUD toggle with the shortcut unbound"); }
+void hos_gameplay_hud_toggle(void) { CHECK(hud_on_mouse && "unexpected HUD toggle with the shortcut unbound"); hud_toggles++; }
 """
     # (the host's own stick, for the game's menus' mouse (game_core::menus): none here; the player's input time it hides
     # the mouse by: not looked at. Its presses, hos_hid_tap and host_taps, are production's, below)
@@ -167,8 +177,8 @@ static void game_menu_input(uint64_t buttons) { (void)buttons; }   /* (the panel
         re.search(r"^static SRWLOCK tap_lock = SRWLOCK_INIT;\nstatic char tap_text\[256\];", hid, re.M).group(0),
         block(hid, "void hos_hid_tap("), block(hid, "static void host_taps(void) {"), block(hid, "static void stick_max("), block(hid, "static void pads_stick_in("),
         block(hid, "static int pads_in_background("),
-        # (the bound keys' helpers read_input calls: a mouse button counts only while the mouse is captured)
-        block(hid, "static int mouse_vk_slot("), re.search(r"^static int mouse_armed\[5\];", hid, re.M).group(0),
+        # (the bound keys' helpers read_input calls: a mouse button counts from a press made while the mouse is captured)
+        block(hid, "static int mouse_vk_slot("), re.search(r"^static int mouse_armed\[5\], mouse_counts\[5\];", hid, re.M).group(0),
         block(hid, "static void mouse_buttons_arm("), block(hid, "static int bound_down("),
         block(hid, "static uint64_t hud_pad_mask("), block(hid, "static void hud_shortcut("),
         block(hid, "static void oc_notes("), block(hid, "static uint64_t oc_pad_word("),
@@ -207,8 +217,11 @@ static void game_menu_input(uint64_t buttons) { (void)buttons; }   /* (the panel
             + ([] if os.name == "nt" else ["-lm"]))   # (sqrt, the stick's length: libm is its own library on Linux)
         for case in ((a.case,) if a.case else CASES):
             case_env = dict(env)
-            if case not in ("live-background", "no-script-background", "live-frame", "reuse-frame", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle", "hold-taps", "menu-side-buttons", "deck-mouse", "deck-motion", "item-choice-motion", "held-input", "sprint-toggle", "stick-directions"):
+            if case not in ("live-background", "no-script-background", "live-frame", "reuse-frame", "hold-toggle", "hold-mouse", "hold-background", "walk-toggle", "hold-taps", "menu-side-buttons", "deck-mouse", "deck-motion", "item-choice-motion", "held-input", "sprint-toggle", "stick-directions", "background-stick", "background-stick-exclusive"):
                 case_env["HOS_INPUT_SCRIPT"] = "0:A+LUP/200"
+            if case == "background-stick-exclusive":   # (the script's own press, the run kept to it, #3334)
+                case_env["HOS_INPUT_SCRIPT"] = "0:RRIGHT/200"
+                case_env["HOS_INPUT_EXCLUSIVE"] = "1"
             if case in ("frame-hold", "live-frame", "reuse-frame"):
                 case_env["HOS_INPUT_FRAME_CLOCK"] = "1"
             elif case in ("zero", "empty"):

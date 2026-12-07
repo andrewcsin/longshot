@@ -80,7 +80,11 @@ which sample that mask. The translucents (the water too) come after the fog's co
 Every draw is shown to the parts before it is recorded (`scene_note_draw`, `mask_note_draw`, `gi_note_draw`), and
 after (`*_after_draw`). `rt::view()` is the frame's camera (view, projection, jitter, the frame before's
 view-projection), depth target and sun, taken from the first draw into the scene's colour and depth targets, the
-pre-pass. The sun is minus the depth row of cascade 0's matrix in the scene block, turned to the world.
+pre-pass; a larger target drawn later in the frame takes it over. No target under 320 x 180 (`rt::kSceneMinArea`, the
+scene part's floor too) is the scene: in Market_Child the game draws a 128 x 128 environment probe at the player before
+the scene on most frames, and its camera, 3.8 m from the scene's, was the view until the scene's draw. The cut is judged
+again by each camera a frame takes, and logged (`vk: rt: a cut (frame N): ...`, the first 40) when the next frame starts,
+by the camera the frame ended with. The sun is minus the depth row of cascade 0's matrix in the scene block, turned to the world.
 `rt::scene_tlas(cmd)` builds the frame's top level on its first call and returns the same one after; AO and sun shadows
 call it at the light mask's combine, GI and reflections before the first lit draw into the scene's colour.
 
@@ -145,7 +149,7 @@ after a loading screen that let casters go with no new batch, the area before's 
 
 Not taken: blended draws (the water's surface), the camera's instanced quads (sprites), terrain patches with another
 placement rule, characters in the cascades (they would be in twice). A small environment probe the game renders some frames with
-cameras of its own is not a scene: nothing under 320 x 180 is, and mesh draws must have the scene's camera block.
+cameras of its own is not a scene: nothing under 320 x 180 (`rt::kSceneMinArea`) is, and mesh draws must have the scene's camera block.
 
 Builds are limited a frame (400000 triangles), so a new area fills over a few frames. Bottom
 levels unused for 900 frames (the terrain's strips, the leaves' cuts and the
@@ -722,7 +726,7 @@ GPU time a frame, 4K scene with DLAA, RTX 5090, `RX_VK_PASS_TIMING=1` and the lo
 | GI | 0.94 ms of passes (1 ray, 3 x 3 filter; 1.4 ms with 2 rays and 5 x 5); +1.9 ms on the frame with the structure at the old settings | Kokiri Forest |
 | Reflections | +1.6-1.8 ms; +0.8-1.0 ms | Lake Hylia; Kakariko and the Market |
 | Lantern lights | not measured (a half-size pass of one ray a light in the pixel's cell, a plane-aware upsample) | |
-| AO (Ultra), sun shadows, GI and reflections (Max) together | +8.5 ms (the GPU's 8.7-9.3 ms a frame to 17.3-17.4 ms; 60 to 39.8 fps) | Kokiri Forest ([the run](../../tested/2026-11-17-ray-tracing-winterelfeas-ab-dlaa.md)) |
+| AO (Ultra), sun shadows, GI and reflections (Max) together | +8.5 ms (the GPU's 8.7-9.3 ms a frame to 17.3-17.4 ms; 60 to 39.8 fps) | Kokiri Forest |
 
 The reflections run inside the game's lit passes, so the pass report cannot name them apart.
 

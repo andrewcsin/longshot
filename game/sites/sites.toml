@@ -946,6 +946,190 @@ signature_offset = 0x20
 signature = "91005008 aa0103f3 b8bfc109 35000009/ff00001f b9406808 f9403809"
 builds.e0f3ccfa = { fn = "f_802a67c0" }
 
+[[site]]
+name = "compute.f31.signal0"
+engine = "game_compute_f31_signal0"
+doc = "List-gated F31 first SignalEvent blr in compute ELST region"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:flags", "w4:u32:fences", "w5:u32:value"]
+signature_offset = 0x380
+signature = "6b09015f 5280090a b951e685 f94077e0 1a9f8129 9baa2121 f9400348 d63f0100"
+builds.e0f3ccfa = { fn = "f_802910a0", offset = 0x39c, to = 0x3a0 }
+
+[[site]]
+name = "compute.f31.signal1"
+engine = "game_compute_f31_signal1"
+doc = "List-gated F31 second SignalEvent blr in compute ELST region"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:flags", "w4:u32:fences", "w5:u32:value"]
+builds.e0f3ccfa = { fn = "f_802910a0", within = "compute.f31.signal0", offset = 0x460, to = 0x464 }
+
+[[site]]
+name = "compute.f31.signal2"
+engine = "game_compute_f31_signal2"
+doc = "List-gated F31 third SignalEvent blr in compute ELST region (also non-async tail)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:flags", "w4:u32:fences", "w5:u32:value"]
+builds.e0f3ccfa = { fn = "f_802910a0", within = "compute.f31.signal0", offset = 0x524, to = 0x528 }
+
+[[site]]
+name = "compute.f31.dispatch0"
+engine = "game_compute_f31_dispatch0"
+doc = "List-gated F31 DispatchCompute blr in f_80582be0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:groupsX", "w2:u32:groupsY", "w3:u32:groupsZ"]
+signature_offset = 0x404
+signature = "f9406e60 51000748 52800022 52800023 f9448929 53027d08 11000501 f9400129"
+builds.e0f3ccfa = { fn = "f_80582be0", offset = 0x424, to = 0x428 }
+
+[[site]]
+name = "compute.f31.barrier0"
+engine = "game_compute_f31_barrier0"
+doc = "List-gated F31 Barrier blr in f_80583e70"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:barrier"]
+signature_offset = 0x150
+signature = "b4000008/ff00001f 90000008/9f00001f f9406ea0 52800501 f9455508 f9400108 d63f0100"
+builds.e0f3ccfa = { fn = "f_80583e70", offset = 0x168, to = 0x16c }
+
+[[site]]
+name = "compute.f31.indirect0"
+engine = "game_compute_f31_indirect0"
+doc = "List-gated F31 DispatchComputeIndirect blr in f_80583e70"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:u64:indirectData"]
+builds.e0f3ccfa = { fn = "f_80583e70", within = "compute.f31.barrier0", offset = 0x838, to = 0x83c }
+
+[[site]]
+name = "compute.f31.barrier1"
+engine = "game_compute_f31_barrier1"
+doc = "List-gated F31 first Barrier blr in f_808833e0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:barrier"]
+signature_offset = 0x24
+signature = "f90013e2 9000001a/9f00001f f941675a f9400348 39450509 37000009/fff8001f 394ac108"
+builds.e0f3ccfa = { fn = "f_808833e0", offset = 0x39c, to = 0x3a0 }
+
+[[site]]
+name = "compute.f31.barrier2"
+engine = "game_compute_f31_barrier2"
+doc = "List-gated F31 second Barrier blr in f_808833e0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:barrier"]
+builds.e0f3ccfa = { fn = "f_808833e0", within = "compute.f31.barrier1", offset = 0x454, to = 0x458 }
+
+[[site]]
+name = "compute.f31.indirect1"
+engine = "game_compute_f31_indirect1"
+doc = "List-gated F31 first DispatchComputeIndirect blr in f_808833e0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:u64:indirectData"]
+builds.e0f3ccfa = { fn = "f_808833e0", within = "compute.f31.barrier1", offset = 0x4f0, to = 0x4f4 }
+
+[[site]]
+name = "compute.f31.barrier3"
+engine = "game_compute_f31_barrier3"
+doc = "List-gated F31 third Barrier blr in f_808833e0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:barrier"]
+builds.e0f3ccfa = { fn = "f_808833e0", within = "compute.f31.barrier1", offset = 0xab8, to = 0xabc }
+
+[[site]]
+name = "compute.f31.barrier4"
+engine = "game_compute_f31_barrier4"
+doc = "List-gated F31 fourth Barrier blr in f_808833e0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:barrier"]
+builds.e0f3ccfa = { fn = "f_808833e0", within = "compute.f31.barrier1", offset = 0xb94, to = 0xb98 }
+
+[[site]]
+name = "compute.f31.barrier5"
+engine = "game_compute_f31_barrier5"
+doc = "List-gated F31 fifth Barrier blr in f_808833e0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:barrier"]
+builds.e0f3ccfa = { fn = "f_808833e0", within = "compute.f31.barrier1", offset = 0xea8, to = 0xeac }
+
+[[site]]
+name = "compute.f31.barrier6"
+engine = "game_compute_f31_barrier6"
+doc = "List-gated F31 sixth Barrier blr in f_808833e0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:barrier"]
+builds.e0f3ccfa = { fn = "f_808833e0", within = "compute.f31.barrier1", offset = 0x1014, to = 0x1018 }
+
+[[site]]
+name = "compute.f31.barrier7"
+engine = "game_compute_f31_barrier7"
+doc = "List-gated F31 seventh Barrier blr in f_808833e0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:barrier"]
+builds.e0f3ccfa = { fn = "f_808833e0", within = "compute.f31.barrier1", offset = 0x1374, to = 0x1378 }
+
+[[site]]
+name = "compute.f31.indirect2"
+engine = "game_compute_f31_indirect2"
+doc = "List-gated F31 second DispatchComputeIndirect blr in f_808833e0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:u64:indirectData"]
+builds.e0f3ccfa = { fn = "f_808833e0", within = "compute.f31.barrier1", offset = 0x13f0, to = 0x13f4 }
+
+[[site]]
+name = "compute.f31.bindNamedBlock"
+engine = "game_compute_f31_bindNamedBlock"
+doc = "List-gated F23 named-block bind (direct block)"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:context", "x1:ptr:shader", "x2:ptr:name", "x3:ptr:block"]
+signature_offset = 0x24
+signature = "91022038 52801feb 52801fe9 52801fe8 aa1f03f7 52801fed 9000000a/9f00001f"
+builds.e0f3ccfa = { fn = "f_805848d0" }
+
+[[site]]
+name = "compute.f31.bindNamedBlockListed"
+engine = "game_compute_f31_bindNamedBlockListed"
+doc = "List-gated F23 named-block bind (listed block)"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:context", "x1:ptr:shader", "x2:ptr:name", "x3:ptr:list"]
+signature_offset = 0x24
+signature = "b9401068 b9401869 f940106a 91022038 52801fec 9000000b/9f00001f 9114016b"
+builds.e0f3ccfa = { fn = "f_80585c40" }
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"

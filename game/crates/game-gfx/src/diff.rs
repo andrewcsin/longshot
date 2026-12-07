@@ -12,10 +12,10 @@ use host_sys::gfx_engine::MkwVkEngListDesc;
 
 use crate::Locations;
 use crate::binds::{self, Outcome};
-use crate::compute::helpers;
-use crate::engine::Backend;
+use crate::compute::{f31, helpers};
+use crate::engine::{Backend, ListId};
 use crate::trace::Trace;
-use crate::{binds19, events, program};
+use crate::{binds19, events, objects, program};
 
 /// Build `e0f3ccfa`'s named locations for the ported functions in `binds`, `program`, `binds19`, `events`, and
 /// `compute::helpers`.
@@ -200,6 +200,8 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
     let mut lifted = 0usize;
     let mut by_fn: BTreeMap<u64, Stats> = BTreeMap::new();
 
+    objects::reset_for_test();
+
     for (idx, (case, want)) in cases.iter().zip(wants.iter()).enumerate() {
         total += 1;
         let st = by_fn.entry(case.fn_addr).or_insert(Stats { cases: 0, mismatches: 0, lifted: 0 });
@@ -245,6 +247,12 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
                 0x834b_be40 => events::wait_with_locs(&mut g, &trace, list, &locs),
                 0x809e_bc00 => helpers::barrier_helper(&mut g, &trace, list, &locs),
                 0x8353_e5d0 => helpers::ubo_bind_fast(&mut g, &trace, list),
+                0x8058_48d0 => f31::bind_named_block(&mut g, &trace, list, &locs),
+                0x8058_5c40 => f31::bind_named_block_listed(&mut g, &trace, list, &locs),
+                0x8029_143c => run_jump_case(&mut g, &trace, list, helpers::call::event_signal_on),
+                0x8058_3004 => run_jump_case(&mut g, &trace, list, helpers::call::dispatch_compute_on),
+                0x8058_3fd8 => run_jump_case(&mut g, &trace, list, helpers::call::barrier_on),
+                0x8058_46a8 => run_jump_case(&mut g, &trace, list, helpers::call::dispatch_compute_indirect_on),
                 other => panic!("unexpected function {other:#x} in case {idx}"),
             }
         };
@@ -290,6 +298,19 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
         summary_by_fn.join(" ")
     );
     (total, mismatches, lifted, msg)
+}
+
+fn run_jump_case(
+    g: &mut GuestCtx<'_>,
+    b: &dyn Backend,
+    list: ListId,
+    f: fn(&mut GuestCtx<'_>, &dyn Backend) -> i32,
+) -> Outcome {
+    let cmd = g.x(0);
+    objects::mark_list(g, cmd, list);
+    let ret = f(g, b);
+    objects::clear_list(g, cmd);
+    if ret != 0 { Outcome::Done { x0: None } } else { Outcome::Lifted }
 }
 
 #[test]

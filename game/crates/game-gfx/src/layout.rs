@@ -4,4 +4,5 @@
 
 pub mod binds;
 pub mod compute;
+pub mod compute_f31;
 pub mod helpers;

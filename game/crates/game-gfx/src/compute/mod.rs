@@ -1,6 +1,7 @@
 //! Ported compute recording lifecycle (`life`: `begin`, `end`, `endDeferred`, `submitDeferred`) and list-gated
 //! compute helpers (`helpers`).
 
+pub mod f31;
 pub mod helpers;
 pub mod life;
 
@@ -25,4 +26,21 @@ pub const SITES: &[(&str, SiteFn)] = &[
     ("compute.bindBlockListed", helpers::on_bind_block_listed),
     ("compute.bindBlockShader", helpers::on_bind_block_shader),
     ("compute.bindTexture", helpers::on_bind_texture),
+    ("compute.f31.signal0", helpers::call::event_signal),
+    ("compute.f31.signal1", helpers::call::event_signal),
+    ("compute.f31.signal2", helpers::call::event_signal),
+    ("compute.f31.dispatch0", helpers::call::dispatch_compute),
+    ("compute.f31.barrier0", helpers::call::barrier),
+    ("compute.f31.indirect0", helpers::call::dispatch_compute_indirect),
+    ("compute.f31.barrier1", helpers::call::barrier),
+    ("compute.f31.barrier2", helpers::call::barrier),
+    ("compute.f31.indirect1", helpers::call::dispatch_compute_indirect),
+    ("compute.f31.barrier3", helpers::call::barrier),
+    ("compute.f31.barrier4", helpers::call::barrier),
+    ("compute.f31.barrier5", helpers::call::barrier),
+    ("compute.f31.barrier6", helpers::call::barrier),
+    ("compute.f31.barrier7", helpers::call::barrier),
+    ("compute.f31.indirect2", helpers::call::dispatch_compute_indirect),
+    ("compute.f31.bindNamedBlock", f31::on_bind_named_block),
+    ("compute.f31.bindNamedBlockListed", f31::on_bind_named_block_listed),
 ];

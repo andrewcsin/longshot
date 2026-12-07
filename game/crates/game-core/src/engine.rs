@@ -201,7 +201,7 @@ fn features() -> Vec<EngineCallback> {
     }
     // ---- the Havok cloth on host kernels (HOS_NATIVE_CLOTH: none when it is 0; check mode's compares with it) ----
     v.extend(cloth::callbacks().into_iter().map(|(site, f)| rust(site, f)));
-    // ---- the effect and sound trigger routines and the audio reverb on host kernels (HOS_NATIVE_FX: none when it is 0) ----
+    // ---- the effect link's emitter axes on a host kernel (HOS_NATIVE_FX: none when it is 0) ----
     v.extend(fx::callbacks().into_iter().map(|(site, f)| rust(site, f)));
     // ---- the software occlusion rasterizer on host code (HOS_NATIVE_OCC_RASTER: none when it is 0) ----
     v.extend(occ_raster::callbacks().into_iter().map(|(site, f)| rust(site, f)));

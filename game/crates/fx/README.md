@@ -1,13 +1,19 @@
 # fx
 
-With `HOS_NATIVE_FX` on (the default), two trigger routines run on host kernels. One splits an effect's matrix into
-unit axes and lengths. The other computes a sound's angle against a listener axis as a fraction between two limits.
-The lift handles declined calls. The [native FX reference](../../../docs/dev/reference/native-fx/README.md) covers the
-kernels and their proofs.
+With `HOS_NATIVE_FX` on (the default), one trigger routine runs on a host kernel: it splits an effect's matrix into
+unit axes and lengths. The lift handles declined calls. The
+[native FX reference](../../../docs/dev/reference/native-fx/README.md) covers the kernels and their proofs.
 
 **In the game** (2026-12-06): `HOS_NATIVE_FX=check`, with every native area of the run merged and at check, in the
 child Market and child Kakariko, a few minutes each: 0 mismatches. CPU at a 60 fps cap, `main` against the change with
-the process's CPU split by A/B side (A/A noise about ±1 %): -0.52 %.
+the process's CPU split by A/B side (A/A noise about ±1 %): -0.52 %. (Both triggers were wired then.)
+
+**Angle fraction — slower (65.04 against 49.49 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift,
+offline bench), left unwired.** Since `LONGSHOT_FP_NATIVE` (#2235) main's lifted float code is faster, and the
+baseline tool (main's own object of the routine against the kernel, 2,000 kit cases, 51 interleaved rounds on one
+core) finds the kernel slower before the hook's own cost and the float-control guard are counted. Its callback and site
+row are removed: every call of the routine (a sound's angle against a listener axis as a fraction between two limits)
+runs lifted. The kernel, its hook and their tests stay.
 
 **Reverb — declines every call in play (delay-line length or place), off.** In check mode the hook answered
 0 of 25,112 calls in the child Market and 0 of 36,736 in child Kakariko. With the callback and site row removed,
@@ -32,7 +38,7 @@ entry cursor for its first access and decline before writing if any access canno
 - `src/lib.rs`: the switch, `HOS_AB`, and `callbacks()`, the engine callbacks `game_core::engine` installs at start
   (none with `HOS_NATIVE_FX=0`); `end()` at the close; the float-mode gate and the image check for outputs.
 - `src/reverb.rs` and `src/triggers.rs`: each piece's hook: its checks, the kernel, what it stores and hands back,
-  check mode's compare. The reverb's is installed nowhere (no row in `ENGINE`, no site row).
+  check mode's compare. The reverb's and the angle fraction's are installed nowhere (no row in `ENGINE`, no site row).
 - `src/stats.rs`: the counts, the `fx` lines and the `fx declines` lines, over `native-hook`'s per-thread tables,
   totals, clock and lines. Each thread counts its calls in its own table and adds it to the run's totals every 256
   calls and when it ends, with no lock; a check-mode mismatch goes into the totals at once. The close has every
@@ -48,11 +54,13 @@ One piece can be left out alone: its row in `lib.rs`'s `ENGINE` and its site's r
 Median nanoseconds per call on a Ryzen 9 5900X running Windows 11. The offline harness ran 320 ordinary inputs
 per piece through main's lift and the branch's production site with the switch off and on, interleaving all three
 variants on one core per run. Total CPU use averaged below 10% during each accepted run. The trigger runs
-used logical core 6. The historical reverb timing used core 14 and reports the median of three run medians.
+used logical core 6. The historical reverb timing used core 14 and reports the median of three run medians. These
+are against `main` before #2235; against `main` @ `fe0f4577d` the angle fraction's kernel alone is slower than the lift
+(above), and its row is history.
 
 | Site | Main | Off | On | Rounds |
 |---|---:|---:|---:|---:|
-| `fx.angle` | 115.78 | 125.48 | 86.46 | 51 |
+| `fx.angle` (unwired since) | 115.78 | 125.48 | 86.46 | 51 |
 | `fx.emitterAxes` | 90.27 | 89.40 | 60.70 | 51 |
 | `fx.reverb` | 34,650.63 | 34,153.37 | 10,861.35 | 3 runs of 9 |
 
@@ -68,12 +76,12 @@ page the routine would not, so it cannot commit memory or fault where the routin
 not make on the call is either in the image or a guarded copy that fails instead of faulting (check mode's copies of
 the emitter's destinations, the unwired reverb's heap fields). Writes match the routine's byte for byte.
 
-The angle's hook reads the arctangent table's cell on every call, though the routine reads it only for a point off
-the axis's origin (which only the kernel's sums tell), and the near limit only on the spread's path, the one path the
-routine reads it on and the kernel uses it on (the kernel is given +0 on the others). Both are words of the game's
-image, which is committed whole when the game starts and never given back: `image_read` (`src/lib.rs`) copies them
-from the window, a read that cannot fault or commit a page, as `host_sys::mem::copy_out`'s cannot, without its system
-call.
+The angle's hook (unwired) reads the arctangent table's cell on every call, though the routine reads it only for a
+point off the axis's origin (which only the kernel's sums tell), and the near limit only on the spread's path, the one
+path the routine reads it on and the kernel uses it on (the kernel is given +0 on the others). Both are words of the
+game's image, which is committed whole when the game starts and never given back: `image_read` (`src/lib.rs`) copies
+them from the window, a read that cannot fault or commit a page, as `host_sys::mem::copy_out`'s cannot, without its
+system call.
 
 The reverb's hook (unwired) reads the enable flag, the buffer block and the object's reverb part with the non-faulting
 `host_sys::mem::copy_out`, and its image constants with `image_read`: the routine does not read every one of those
@@ -108,7 +116,8 @@ thread's MXCSR follows FPCR.FZ, `0x9FC0` (FTZ and DAZ) while the game runs with 
 and restore it, so without the guard they would compute under a word their offline proofs never entered them at. The
 guard is one a hook call, around the kernel alone, in on and check mode alike; check mode's lifted run stays outside it,
 at the thread's word. A test runs both hooks at `0x9FC0` and at `0x1F80` and finds the same answer and bytes, the kernel
-entered at the default, and the caller's word back. The reverb's kernel sets its own whole word.
+entered at the default, and the caller's word back (the angle's hook, unwired, as the test runs it). The reverb's
+kernel sets its own whole word.
 
 ## Code mods (ExeFS patches)
 
@@ -118,9 +127,9 @@ collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS patch mods"), a
 
 - A patch that writes any word an `fx.*` site is found or placed by is refused whole: the build leaves that patch file
   out (the Mods tab says "cannot be applied"), whatever `HOS_NATIVE_FX` is. Every position of a signature or a guard
-  counts, a masked one too. The emitter's signature covers its entry and +0x4, with a guard at +0x14. The angle
-  signature covers its entry, with guards at +0xdc, +0xe0, +0x24c, +0x254, +0x25c and +0x264. A patch that makes
-  a signature match a second place is also refused. Several files that only together stop a site stop the lift.
+  counts, a masked one too. The emitter's signature covers its entry and +0x4, with a guard at +0x14 (the unwired
+  angle fraction has no site, so no word of its routine is refused). A patch that makes a signature match a second
+  place is also refused. Several files that only together stop a site stop the lift.
 - A patch that writes any other word of a piece's code goes in, and that piece's every call runs the patched code
   translated, counted in its `fx declines` line as "code: patched or unknown code" (in check mode too, uncompared).
   A piece's code is its routine, whole (layout.rs's `EMITTER_CODE` and `ANGLE_CODE`: neither calls anything), and for

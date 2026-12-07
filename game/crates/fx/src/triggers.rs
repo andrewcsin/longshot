@@ -1,6 +1,7 @@
-//! The two trigger routines, hooked at their entry (`entry` sites that can return): the effect link's emitter axes
-//! (`f_8012ba70`) and a sound's angle fraction (`f_806fe5f0`). Neither calls anything, takes a lock, or starts, stops
-//! or queues a sound or an effect: each computes values from its inputs (SPEC.md).
+//! The two trigger routines' hooks, at their entry (`entry` sites that can return): the effect link's emitter axes
+//! (`f_8012ba70`, wired) and a sound's angle fraction (`f_806fe5f0`, unwired: its hook is installed nowhere). Neither
+//! routine calls anything, takes a lock, or starts, stops or queues a sound or an effect: each computes values from its
+//! inputs (SPEC.md).
 //!
 //! The hook binds the routine's arguments (layout.rs) to the kernel's call by meaning, checks every range it reads
 //! and writes (in the guest window; an output in the game's image declined; inputs over a word the routine stores
@@ -400,7 +401,10 @@ pub(crate) fn on_emitter_axes(cx: &mut SiteCx<'_, '_>) -> i32 {
     hook(cx, &EMITTER, |x, _, fpcr| emitter_answer(kernels().emitter, x, fpcr).map(Answer::Emitter))
 }
 
-/// `fx.angle` (entry, can return), first in the angle fraction routine.
+/// The angle fraction's hook, for an entry site that can return, first in the routine: slower (65.04 against 49.49 ns
+/// a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired: no row in `ENGINE`, no
+/// site.
+#[cfg_attr(not(test), allow(dead_code, reason = "unwired: slower than main's lift; exercised offline"))]
 pub(crate) fn on_angle(cx: &mut SiteCx<'_, '_>) -> i32 {
     hook(cx, &ANGLE, |x, v, fpcr| angle_answer(kernels().angle, x, v, fpcr).map(Answer::Angle))
 }

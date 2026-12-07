@@ -34,6 +34,10 @@ fn run(site: &str, c: &mut Ctx) -> i32 {
         // Reverb uses the guest context and never inspects the site ID.
         return Handler::Fn(reverb::on_reverb).run_for_test(SiteId::by_name("fx.emitterAxes").unwrap(), c);
     }
+    if site == "fx.angle" {
+        // The angle fraction is unwired (no site row): its hook, as a site would run it; it never inspects the site ID.
+        return Handler::Fn(triggers::on_angle).run_for_test(SiteId::by_name("fx.emitterAxes").unwrap(), c);
+    }
     let f = crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1;
     Handler::Fn(f).run_for_test(SiteId::by_name(site).expect("a site of the table"), c)
 }
@@ -124,8 +128,9 @@ fn the_switch_decides_the_callbacks() {
     for m in [Mode::On, Mode::Check] {
         crate::MODE.store(m as u8, core::sync::atomic::Ordering::Relaxed);
         let sites: Vec<_> = crate::callbacks().into_iter().map(|(s, _)| s).collect();
-        assert_eq!(sites, ["fx.emitterAxes", "fx.angle"]);
+        assert_eq!(sites, ["fx.emitterAxes"]);
         assert!(SiteId::by_name("fx.reverb").is_none());
+        assert!(SiteId::by_name("fx.angle").is_none());
         for s in sites {
             assert!(SiteId::by_name(s).is_some(), "{s} is a row of the table");
         }
@@ -891,7 +896,7 @@ fn another_game_build_gets_no_callback() {
     fake::set_build("test", "0123456789abcdef0123456789abcdef01234567");
     assert!(crate::callbacks().is_empty());
     fake::set_build("test", BUILD);
-    assert_eq!(crate::callbacks().len(), 2);
+    assert_eq!(crate::callbacks().len(), 1);
 }
 
 thread_local! {
@@ -958,8 +963,8 @@ fn the_trigger_declines_keep_their_reasons() {
     assert_eq!(stats::total_why(Piece::Emitter, Reason::Declined), 1);
     crate::end();
     let lines: Vec<String> = fake::log_lines().into_iter().map(|(_, l)| l).collect();
-    let angle = lines.iter().find(|l| l.starts_with("fx declines angle fraction")).expect("the angle's line");
-    assert!(angle.contains("call: an axis number above 2") && angle.contains("a NaN or an infinity"), "{angle}");
+    // (the angle fraction is unwired: its counts are kept, not logged)
+    assert!(!lines.iter().any(|l| l.contains("angle fraction")));
     let emitter = lines.iter().find(|l| l.starts_with("fx declines emitter axes")).expect("the emitter's line");
     assert!(emitter.contains("kernel: outside its ordinary domain"), "{emitter}");
 }
@@ -1071,14 +1076,9 @@ fn the_close_logs_the_counts_and_a_declines_line_a_piece() {
     let lines: Vec<String> = fake::log_lines().into_iter().map(|(_, l)| l).collect();
     let counts = lines.iter().find(|l| l.starts_with("fx (HOS_NATIVE_FX=1)")).expect("the count line");
     assert!(counts.contains("emitter axes f_8012ba70: calls 1, native 1"), "{counts}");
-    assert!(counts.contains("angle fraction f_806fe5f0: calls 1, native 0"), "{counts}");
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("fx declines angle fraction f_806fe5f0")
-                && l.contains("call: an axis number above 2"))
-    );
-    assert!(!lines.iter().any(|l| l.contains("reverb")));
+    assert!(lines.iter().any(|l| l.starts_with("fx declines emitter axes f_8012ba70")));
+    // (the unwired pieces have no part in either)
+    assert!(!lines.iter().any(|l| l.contains("reverb") || l.contains("angle fraction")));
 }
 
 #[test]
@@ -1134,15 +1134,15 @@ fn a_worker_adds_its_calls_at_its_256th_call() {
 fn end_counts_live_and_finished_workers_once() {
     let _g = test_start(Mode::Check);
     // A worker that has ended: its call went into the totals when it did.
-    std::thread::spawn(|| stats::trigger_done(Piece::Angle, Ok(()), 1)).join().unwrap();
+    std::thread::spawn(|| stats::trigger_done(Piece::Emitter, Ok(()), 1)).join().unwrap();
     let (ready, wait_for_call) = std::sync::mpsc::channel();
     let (stop, wait_for_stop) = std::sync::mpsc::channel();
     // A worker still running at the first close: a compared call that mismatched.
     let worker = std::thread::spawn(move || {
-        stats::count(Piece::Angle, S::Calls, 1);
-        stats::count(Piece::Angle, S::Native, 1);
-        stats::count(Piece::Angle, S::Checked, 1);
-        stats::mismatch(Piece::Angle, "a planted difference");
+        stats::count(Piece::Emitter, S::Calls, 1);
+        stats::count(Piece::Emitter, S::Native, 1);
+        stats::count(Piece::Emitter, S::Checked, 1);
+        stats::mismatch(Piece::Emitter, "a planted difference");
         stats::call_done();
         ready.send(()).unwrap();
         wait_for_stop.recv().unwrap();
@@ -1157,13 +1157,13 @@ fn end_counts_live_and_finished_workers_once() {
     // each once.
     let lines = fake::log_lines();
     let with = |text: &str| lines.iter().filter(|(_, line)| line.contains(text)).count();
-    let angle = "angle fraction f_806fe5f0: calls";
+    let emitter = "emitter axes f_8012ba70: calls";
     assert_eq!(
-        with(&format!("{angle} 1, native 1, under FZ 1, lifted 0, compared 0, not compared 0, MISMATCHES 1;")),
+        with(&format!("{emitter} 1, native 1, under FZ 1, lifted 0, compared 0, not compared 0, MISMATCHES 1;")),
         1
     );
     assert_eq!(
-        with(&format!("{angle} 2, native 2, under FZ 1, lifted 0, compared 1, not compared 0, MISMATCHES 1;")),
+        with(&format!("{emitter} 2, native 2, under FZ 1, lifted 0, compared 1, not compared 0, MISMATCHES 1;")),
         1
     );
     assert_eq!(with("MISMATCHES in all 1"), 2);

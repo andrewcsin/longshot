@@ -1,8 +1,9 @@
 # Native fx: the reverb and two trigger routines
 
-This area has three host kernels. The audio engine's reverb is unwired. The two effect and sound trigger routines
-run behind `HOS_NATIVE_FX` (an effect's matrix split into unit axes and
-lengths, and a sound's angle against an axis of the listener as a fraction between two limits). Each is a whole
+This area has three host kernels. The audio engine's reverb is unwired. Of the two effect and sound trigger routines
+(an effect's matrix split into unit axes and lengths, and a sound's angle against an axis of the listener as a
+fraction between two limits), the emitter axes runs behind `HOS_NATIVE_FX`; the angle fraction is unwired, slower
+than `main`'s lift since #2235 (below). Each is a whole
 function, each kernel was written from a behavioural spec, and each hook hands back only what a caller can see. This
 page says how the kernels were made, how they are hooked, what was proven, and how to test a change. The kernels are
 `game/crates/fx/kernels/`, C compiled into the game's Rust by the crate's `build.rs`; the hooks are the Rust of
@@ -14,10 +15,10 @@ page says how the kernels were made, how they are hooked, what was proven, and h
 |---|---|---|---|
 | Reverb (`reverb`) | f_8372a5a0 with its sample helper f_8372af30, whole | unwired after both play checks declined every call | the six (or four, or two) sample buffers, the effect object's state, the delay lines |
 | Emitter axes (`triggers`, section 1) | f_8012ba70, whole | `fx.emitterAxes` (entry, can return) | the matrix's copy and the 80 bytes of axes and lengths in the effect link |
-| Angle fraction (`triggers`, section 2) | f_806fe5f0, whole | `fx.angle` (entry, can return) | the fraction in v0 (its low float; the rest of the register zero) |
+| Angle fraction (`triggers`, section 2) | f_806fe5f0, whole | slower (65.04 against 49.49 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired | the fraction in v0 (its low float; the rest of the register zero) |
 
-The lift runs the reverb on the audio engine's workers. The two native trigger routines run on the game's workers.
-Their declined calls run lifted, with reasons in the `fx declines` lines.
+The lift runs the reverb on the audio engine's workers and the angle fraction on the game's workers. The native
+emitter axes runs on the game's workers; its declined calls run lifted, with reasons in its `fx declines` line.
 
 Each piece stands alone: its own kernel file (the two trigger routines share `fxt_kernels.c`), its own module in
 `src/` and, when wired, a row in `lib.rs`'s `ENGINE`, so one can be left out (its row there and its site's row in
@@ -37,8 +38,8 @@ A hook writes those, and no other register and no flags.
   answered by the hook itself, as the routine does it: nothing written.
 - **The emitter axes** stores the matrix's plain copy and the kernel's 80 bytes (three unit axes, the position row,
   the three lengths and a zero word) where the routine does, and returns nothing.
-- **The angle fraction** sets v0 to the result. The routine also writes its own frame below the stack pointer, which
-  no code may read after it returns; the hook does not.
+- **The angle fraction** (unwired: its hook as written, installed nowhere) sets v0 to the result. The routine also
+  writes its own frame below the stack pointer, which no code may read after it returns; the hook does not.
 
 Everything else the routines leave (their scratch registers, the flags) is dead at their return. The emitter axes has
 nine callers, the angle fraction six, all direct calls (no pointer to either is stored anywhere in the image). A
@@ -74,12 +75,13 @@ routine reads it; the kernel does not use it on the others.
 
 ## The hooks are hook sites
 
-[hooks.md](../hooks.md) defines the forms. The two `fx.*` rows in `game/sites/sites.toml` place return-capable entry
-sites in the supported build. The emitter's signature covers its first matrix reads. Its guard identifies the first
-store checked for overlap. The angle's signature covers its first read of the listener's frame, with guards on its
-frame size, first read of the point, and reads of the spread, axis numbers and two limits. The
-callbacks name this build's addresses (`src/layout.rs`), so they are installed only when the game's build is the one
-it names: for another, the sites run lifted. With `HOS_NATIVE_FX=0` no fx callback is installed: every site costs a flag's load.
+[hooks.md](../hooks.md) defines the forms. The one `fx.*` row in `game/sites/sites.toml`, `fx.emitterAxes`, places a
+return-capable entry site in the supported build. The emitter's signature covers its first matrix reads. Its guard
+identifies the first store checked for overlap. The angle fraction's row (its signature on its first read of the
+listener's frame, with guards on its frame size, first read of the point, and reads of the spread, axis numbers and
+two limits) was removed with its callback when it was left unwired. The callback names this build's addresses
+(`src/layout.rs`), so it is installed only when the game's build is the one it names: for another, the site runs
+lifted. With `HOS_NATIVE_FX=0` no fx callback is installed: the site costs a flag's load.
 
 ## The float status
 
@@ -155,12 +157,15 @@ The checks are not in this repository: they need a dump of the game.
    placed is checked by `cargo test -p sites` and `longshot-builder dev sites`.
 2. A build, then the game with `HOS_NATIVE_FX=check` where sounds and effects play (the child Market: its crowd, its
    torches, its music): every `MISMATCHES` count in the `fx` lines must be 0; the `fx declines` lines at the close say
-   why calls ran lifted, with separate counts for each wired trigger.
+   why calls ran lifted, a line for the wired trigger.
 3. Speed: main against the change, and the change with `HOS_NATIVE_FX=0` against main; `HOS_AB=HOS_NATIVE_FX=0` flips
    it within one run.
 
 ## Open points
 
+- The angle fraction's hook is not installed (no row in `ENGINE`, no site row): every call runs lifted. Since
+  `LONGSHOT_FP_NATIVE` (#2235) its kernel is slower (65.04 against 49.49 ns a call, the kernel alone against `main` @
+  `fe0f4577d`'s lift, offline bench), left unwired; that is before the hook's own cost and the float-control guard.
 - The reverb's hook is not installed (no row in `ENGINE`, no site row): every reverb call runs lifted. Wired again,
   its kernel would need AVX2 and FMA, and on a CPU without them every reverb call would still run lifted.
 - In the play check runs made while it was wired, the reverb declined every call before comparison. The [crate

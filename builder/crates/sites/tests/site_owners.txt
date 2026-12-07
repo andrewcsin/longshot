@@ -72,7 +72,6 @@ cloth.bonesEnd	core
 occ.raster	core
 occ.rasterEnd	core
 fx.emitterAxes	core
-fx.angle	core
 movie.frameCount	core
 render.sceneFormat	core
 rules.lifeHit	core

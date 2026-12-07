@@ -32,7 +32,7 @@ pub(crate) enum Piece {
 pub(crate) const PIECES: usize = 3;
 
 impl Piece {
-    pub const WIRED: [Piece; 2] = [Piece::Emitter, Piece::Angle];
+    pub const WIRED: [Piece; 1] = [Piece::Emitter];
 
     #[cfg(test)]
     pub const ALL: [Piece; PIECES] = [Piece::Reverb, Piece::Emitter, Piece::Angle];

@@ -760,7 +760,7 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c }   # (the way on)
 
-# HOS_NATIVE_FX replaces the two effect and sound trigger routines at entry.
+# HOS_NATIVE_FX replaces the effect link's emitter axes routine at entry.
 
 [[site]]
 name = "fx.emitterAxes"
@@ -777,26 +777,6 @@ guards = [
     { offset = 0x14, signature = "f9003c0b" },   # (the copy's early store)
 ]
 builds.e0f3ccfa = { fn = "f_8012ba70" }
-
-[[site]]
-name = "fx.angle"
-engine = "hos_site_fx_angle"
-doc = "A sound's angle against an axis of the listener's frame is about to be taken as a fraction between two limits (x0 the point, x1 the frame); a callback that answers non-zero has set s0"
-can_return = true
-shape = "data"
-thread = "worker"
-args = ["x0:ptr:point", "x1:ptr:frame", "s0:f32:spread", "w2:u32:lo", "w3:u32:hi", "w4:u32:axis", "w5:u32:side"]
-# e0f3ccfa: a sound's angle fraction, f_806fe5f0: its first reads of the frame; the guards: its frame's size and first
-# read of the point, and its reads of the spread, the axis numbers and the limits.
-signature = "2d448c22"   # (the frame's first read)
-guards = [
-    { offset = 0xdc, signature = "d10183ff f9400008" },   # (the frame below the stack pointer, the point read)
-    { offset = 0x24c, signature = "1e212000" },   # (the spread)
-    { offset = 0x254, signature = "6b0400bf" },   # (the axis numbers)
-    { offset = 0x25c, signature = "6b020109" },   # (the lower limit)
-    { offset = 0x264, signature = "6b03011f" },   # (the upper limit)
-]
-builds.e0f3ccfa = { fn = "f_806fe5f0" }
 
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]

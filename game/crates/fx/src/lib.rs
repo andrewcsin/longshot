@@ -1,5 +1,4 @@
-//! `HOS_NATIVE_FX`: the emitter axes and angle fraction on host code, bit for bit. On by default.
-//! `HOS_NATIVE_FX=0` runs both lifted.
+//! `HOS_NATIVE_FX`: the emitter axes on host code, bit for bit. On by default. `HOS_NATIVE_FX=0` runs it lifted.
 //!
 //! The pieces (the kernels are `kernels/*.c`, written from behavioural specs: docs/dev/reference/native-fx/):
 //!
@@ -7,7 +6,7 @@
 //! |---|---|---|---|
 //! | reverb | `f_8372a5a0` (with its sample helper `f_8372af30`) | the audio engine's reverb over a buffer of two, four or six channels, in place, its delay lines and filters carried on | unwired ([`reverb`]) |
 //! | emitter axes | `f_8012ba70` | an effect's matrix split into unit axes and lengths, stored in the effect link | entry, can return ([`triggers`]) |
-//! | angle fraction | `f_806fe5f0` | a sound's angle against an axis of the listener's frame as a fraction between two limits (a cone's volume factor) | entry, can return ([`triggers`]) |
+//! | angle fraction | `f_806fe5f0` | a sound's angle against an axis of the listener's frame as a fraction between two limits (a cone's volume factor) | slower (65.04 against 49.49 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired ([`triggers`]) |
 //!
 //! What a hook hands back: what a caller can see, and nothing else: the memory the routine writes, its return value
 //! (the angle fraction's float in v0; the other two return nothing) and the callee-saved registers, which it leaves as
@@ -98,7 +97,7 @@ fn mode_at_call() -> Mode {
         let mode = mode_of(m);
         if mode != Mode::Off {
             host_sys::log::info(&format!(
-                "fx: the emitter axes and the angle fraction on the host ({SWITCH}{})",
+                "fx: the emitter axes on the host ({SWITCH}{})",
                 if mode == Mode::Check {
                     "=check: each call compared with the lifted code, which is kept"
                 } else {
@@ -124,7 +123,7 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
 }
 
 /// The hooks, one a piece (a piece left out: its row here and its site's rows in `game/sites/sites.toml`).
-const ENGINE: &[(&str, SiteFn)] = &[("fx.emitterAxes", triggers::on_emitter_axes), ("fx.angle", triggers::on_angle)];
+const ENGINE: &[(&str, SiteFn)] = &[("fx.emitterAxes", triggers::on_emitter_axes)];
 
 /// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
 pub fn end() {

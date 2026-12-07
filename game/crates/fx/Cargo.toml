@@ -1,6 +1,6 @@
 [package]
 name = "fx"
-description = "Two effect and sound trigger routines on host kernels (HOS_NATIVE_FX): the kernels' C and the hooks on the fx.* sites"
+description = "The effect link's emitter axes on a host kernel (HOS_NATIVE_FX): the kernels' C and the hooks, on the fx.* site"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

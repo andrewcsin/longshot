@@ -101,12 +101,18 @@ void hos_keyboard_note_dropped(void) {
 int hos_keyboard_counts(int vk) { return keyboard_counts(vk); }
 /* (longshot) The system keyboard's layout (game/crates/binds' KEYBOARDS), the Keyboard layout setting's Auto, from
    the keys Windows gives the US Q, W, E, R and Y places (scan codes 0x10 to 0x15): AZERTY's A and Z, QWERTZ's Z,
-   Dvorak's comma, Colemak's F and P. Elsewhere 0: the keys are read by their place (host/posix/display_sdl.c). */
+   Dvorak's comma, Colemak's F and P. Elsewhere 0: the keys are read by their place (host/posix/display_sdl.c).
+   The layout is the window in front's thread's, the one the player types with (the game's window's once it is in
+   front, whose layout names the keys GetAsyncKeyState reads): the caller, the settings' thread at the start, has no
+   window and keeps the default input language (FR and US installed, US the default: QWERTY while AZERTY is in use).
+   tests/test_keyboard_layout_detect.py */
 int hos_keyboard_layout(void) {
 #ifdef _WIN32
-    const UINT q = MapVirtualKeyW(0x10, MAPVK_VSC_TO_VK), w = MapVirtualKeyW(0x11, MAPVK_VSC_TO_VK),
-               e = MapVirtualKeyW(0x12, MAPVK_VSC_TO_VK), r = MapVirtualKeyW(0x13, MAPVK_VSC_TO_VK),
-               y = MapVirtualKeyW(0x15, MAPVK_VSC_TO_VK);
+    const HWND front = GetForegroundWindow();
+    const HKL hkl = GetKeyboardLayout(front ? GetWindowThreadProcessId(front, NULL) : 0);
+    const UINT q = MapVirtualKeyExW(0x10, MAPVK_VSC_TO_VK, hkl), w = MapVirtualKeyExW(0x11, MAPVK_VSC_TO_VK, hkl),
+               e = MapVirtualKeyExW(0x12, MAPVK_VSC_TO_VK, hkl), r = MapVirtualKeyExW(0x13, MAPVK_VSC_TO_VK, hkl),
+               y = MapVirtualKeyExW(0x15, MAPVK_VSC_TO_VK, hkl);
     if (q == 'A' && w == 'Z') return 1;
     if (y == 'Z') return 2;
     if (w == VK_OEM_COMMA) return 3;

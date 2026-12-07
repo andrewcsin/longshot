@@ -1189,8 +1189,12 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                     .filter(|c| *c != 0)
                     .ok_or_else(|| format!("guard: no actor {target:?} with a life (setActor first)"))?;
             // (who dealt it: the hit's link to what hit, and that actor's creator, as `damage` names them)
+            // (the owner is the source's: who shot or wielded it, so it needs the source)
             let source = a.get("source").and_then(J::as_str);
             let owner = a.get("owner").and_then(J::as_str);
+            if owner.is_some() && source.is_none() {
+                return Err("guard: an owner is the source's (who shot or wielded it): name the source too".into());
+            }
             for key in [source, owner].into_iter().flatten() {
                 if g.world.actor_address(key).is_none() {
                     return Err(format!("guard: no actor {key:?} (setActor first)"));

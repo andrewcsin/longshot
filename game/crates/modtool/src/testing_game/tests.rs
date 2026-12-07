@@ -1576,9 +1576,10 @@ fn a_blocked_hit_names_who_dealt_it() {
         r#"
 import actors from "longshot/actors";
 import log from "longshot/log";
+// (which listed actor each key names, by the list itself: a key swapped or wrong shows as another actor)
+const named = (key) => (key === null ? "none" : actors.list().find((a) => a.key === key)?.type ?? "unlisted");
 actors.guarded.on((e) => {
-  const own = e.ownerKey === null ? "none" : e.ownerKey === e.sourceKey ? "itself" : e.ownerKey === e.key ? "blocker" : "another";
-  log.info(`${e.type} ${e.sourceKind} ${e.sourceType} ${e.ownerType} ${own} ${e.sourceKey !== null}`);
+  log.info(`${e.type} ${e.sourceKind} ${e.sourceType} ${e.ownerType} source=${named(e.sourceKey)} owner=${named(e.ownerKey)}`);
 });
 "#,
     );
@@ -1593,17 +1594,22 @@ actors.guarded.on((e) => {
     game.setActor("sword", { type: "Link_Sword" });
     await game.frames(2);
     assert.throws(() => game.guard({ source: "nobody" }), /no actor "nobody"/);
+    assert.throws(() => game.guard({ owner: "o" }), /owner is the source's/);
     game.guard({ source: "w" });
     game.guard({ source: "rock", owner: "o" });
     game.guard({ target: "w", source: "sword", owner: "Player" });
     game.guard({});
     await game.frames(1);
     assert.deepEqual(game.logs.map((l) => l.text), [
-      "Player other Enemy_Wolfos Enemy_Wolfos itself true",
-      "Player other Octorok_Rock Enemy_Octorok another true",
-      "Enemy_Wolfos player Link_Sword Player another true",
-      "Player other null null none false",
+      "Player other Enemy_Wolfos Enemy_Wolfos source=Enemy_Wolfos owner=Enemy_Wolfos",
+      "Player other Octorok_Rock Enemy_Octorok source=Octorok_Rock owner=Enemy_Octorok",
+      "Enemy_Wolfos player Link_Sword Player source=Link_Sword owner=Player",
+      "Player other null null source=none owner=none",
     ]);
+    // (Link gone: he names no source or owner)
+    game.setPlayer(null);
+    assert.throws(() => game.guard({ target: "w", source: "Player" }), /no actor "Player"/);
+    assert.throws(() => game.guard({ target: "w", source: "sword", owner: "Player" }), /no actor "Player"/);
   },
 };"#,
     );

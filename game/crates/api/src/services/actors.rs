@@ -583,8 +583,8 @@ impl Services {
             let n = g.len();
             for block in g {
                 let Some(a) = game_core::actors::by_life(main, block.target) else { continue };
-                let src = game_core::actors::by_address(main, block.source.source, block.source.source_serial);
-                let own = game_core::actors::by_address(main, block.source.owner, block.source.owner_serial);
+                let src = game_core::actors::by_address(main, block.source, block.source_serial);
+                let own = game_core::actors::by_address(main, block.owner, block.owner_serial);
                 let e = ActorGuard {
                     actor: handle_of(&a),
                     key: key_of(&a),

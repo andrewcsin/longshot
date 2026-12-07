@@ -841,9 +841,9 @@ declare module "longshot/testing" {
       owner?: string | null; damageType?: string | null }): { life: number; hit: number };
     /** A blocked hit, as the game hands it to the actor that blocked: "Player" (Link, the default) or an actor's key;
      *  `reaction` what it does to that actor (a GuardReaction: "held", the default, "staggered", "knockedBack"),
-     *  `nayrusLove` whether Link's Nayru's Love took it, `source` the key of what dealt it ("Player" Link; none: the
-     *  game names no attacker) and `owner` the key of who threw or wielded it (none: the source itself). Told to
-     *  `actors.guarded` at the next frame. */
+     *  `nayrusLove` whether Link's Nayru's Love took it, `source` the key of what dealt it ("Player" Link, while he is
+     *  in the map; none: the game names no attacker) and `owner` the key of who threw or wielded the source (it
+     *  belongs to the source, so it needs one; none: the source itself). Told to `actors.guarded` at the next frame. */
     guard(block: {
       target?: string;
       reaction?: string;

@@ -3709,6 +3709,19 @@ builds.e0f3ccfa = { data = 0x84c0f4a0 }
 [[location]]
 name = "present.framework"        # (the slot of the game's framework, whose +0xd8 is its graphics: the preview's swap)
 builds.e0f3ccfa = { data = 0x84ea2de0 }
+# the engine port (game-gfx)
+[[location]]
+name = "render.blockAlignFixed"   # (an agl block's alignment getter answering 0x100, which f_80296c30 inlines)
+builds.e0f3ccfa = { fn = "f_8002a580" }
+[[location]]
+name = "render.blockAlignField"   # (an agl block's alignment getter answering its +0x88, which f_80296c30 inlines)
+builds.e0f3ccfa = { fn = "f_80365940" }
+[[location]]
+name = "render.uniformBlockBind"  # (the uniform block's bind: BindUniformBuffer and cmd + 0x10 = 1, which f_80296c30 inlines)
+builds.e0f3ccfa = { fn = "f_8353e5d0" }
+[[location]]
+name = "render.storageBlockBind"  # (the storage block's bind: BindStorageBuffer, which f_80296c30 inlines)
+builds.e0f3ccfa = { fn = "f_834bc160" }
 
 # The values the data rules read (a rule site's `value`): each a C variable of the host's, volatile, defined by the
 # host's feature that owns it (`symbol`, of the C type `type`). game-sites' build.rs declares each; the lift's rule code

@@ -14,10 +14,15 @@
 //! core's table: game-core depends on this crate, not this crate on it).
 
 mod layout;
+mod mem;
 
+pub mod binds;
 pub mod engine;
 pub mod parts;
 pub mod trace;
+
+#[cfg(test)]
+mod diff;
 
 use std::sync::OnceLock;
 

@@ -276,6 +276,16 @@ locations! {
     /// The slot of the game's framework object (its graphics at +0xd8), whose flag the preview's window swap sets.
     present_framework = "present.framework",
 
+    // ---- the engine port (crate::engine, game-gfx) ----
+    /// An agl block's alignment getter answering 0x100, which agl's block bind inlines (`game_gfx::binds`).
+    render_blockAlignFixed = "render.blockAlignFixed",
+    /// An agl block's alignment getter answering its +0x88, which agl's block bind inlines.
+    render_blockAlignField = "render.blockAlignField",
+    /// The uniform block's bind (BindUniformBuffer and cmd + 0x10 = 1), which agl's block bind inlines.
+    render_uniformBlockBind = "render.uniformBlockBind",
+    /// The storage block's bind (BindStorageBuffer), which agl's block bind inlines.
+    render_storageBlockBind = "render.storageBlockBind",
+
     // ---- the simulated turf (the grass system mod, game/mods/grass) ----
     /// The slot of the scene manager, whose native scene's turf holder has the area's turf resource.
     turf_sceneManager = "turf.sceneManager",

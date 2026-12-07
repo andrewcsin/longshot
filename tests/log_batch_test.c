@@ -1,22 +1,24 @@
-/* The host's log writer (host/hos_thread.c, the Windows queue, log_main and log_flush) extracted unmodified, with the CRT
-   stream calls as spies: what goes out, in how many writes, and when. Real threads, SRW locks and condition variables. */
+/* The host's log writer (host/hos_thread.c, the queue, log_main and log_flush) extracted unmodified, with the CRT stream
+   calls as spies: what goes out, in how many writes, and when. Real threads, SRW locks and condition variables; the
+   block's lock calls and CreateThread go through the fixture's wrappers, which only count and, in the order case, gate. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>   /* (_exit: the race case's watchdog) */
+#include <unistd.h>   /* (_exit: the watchdog) */
 
 static SRWLOCK spy_lock = SRWLOCK_INIT;
 static char out[1 << 20];
 static size_t out_len;
-static volatile LONG writes;
+static int writes, spy_overflow;   /* (under spy_lock, with out_len) */
 
 static void spy_append(const void *p, size_t n) {
     AcquireSRWLockExclusive(&spy_lock);
     if (out_len + n <= sizeof out) memcpy(out + out_len, p, n), out_len += n;
+    else spy_overflow = 1;   /* (output past the buffer: a check of it would pass on what it never saw) */
+    writes++;
     ReleaseSRWLockExclusive(&spy_lock);
-    InterlockedIncrement(&writes);
 }
 __attribute__((unused)) static int spy_fputs(const char *s, FILE *f) {
     (void)f;
@@ -38,16 +40,53 @@ static size_t out_size(void) {
     ReleaseSRWLockExclusive(&spy_lock);
     return n;
 }
+static int writes_now(void) {
+    AcquireSRWLockExclusive(&spy_lock);
+    const int n = writes;
+    ReleaseSRWLockExclusive(&spy_lock);
+    return n;
+}
+
+/* (the order case's gates: a flush that holds the write lock asks for the queue's lock only once the writer, between its
+   batch's wait and its write, has asked for the write lock: the one interleaving where two lock orders hang. The writer is
+   any thread but the flusher that takes the write lock) */
+static _Thread_local int is_flusher;
+static LONG gate_armed, writer_at, flusher_has;
+static void gate_wait(LONG *flag) {   /* (at most 5 s: past that the other side is not coming) */
+    for (int i = 0; i < 5000 && !__atomic_load_n(flag, __ATOMIC_ACQUIRE); i++) Sleep(1);
+}
+static void gated_acquire(SRWLOCK *l, int write_lock) {
+    const int armed = __atomic_load_n(&gate_armed, __ATOMIC_ACQUIRE);
+    if (armed && write_lock && !is_flusher) {
+        __atomic_store_n(&writer_at, 1, __ATOMIC_RELEASE);
+        gate_wait(&flusher_has);
+    } else if (armed && !write_lock && is_flusher && __atomic_load_n(&flusher_has, __ATOMIC_ACQUIRE)) {
+        gate_wait(&writer_at);
+        __atomic_store_n(&gate_armed, 0, __ATOMIC_RELEASE);
+    }
+    AcquireSRWLockExclusive(l);
+    if (armed && write_lock && is_flusher) __atomic_store_n(&flusher_has, 1, __ATOMIC_RELEASE);
+}
+static LONG threads_started;
+__attribute__((unused)) static HANDLE spy_CreateThread(void *attr, SIZE_T stack, LPTHREAD_START_ROUTINE fn, void *arg, DWORD flags,
+                                                       DWORD *id) {
+    __atomic_add_fetch(&threads_started, 1, __ATOMIC_ACQ_REL);
+    return CreateThread(attr, stack, fn, arg, flags, id);
+}
 
 #define fputs spy_fputs
 #define fwrite spy_fwrite
 #define fflush spy_fflush
+#define AcquireSRWLockExclusive(l) gated_acquire((l), (l) == &log_write_lock)
+#define CreateThread spy_CreateThread
 /* (log_main is a thread that never returns: its for (;;) has no return after it. GCC's C front end warns for a static function
    with no return statement at all, whatever its loop; clang, which builds the game, does not) */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type"
 /* ACTUAL_LOG */
 #pragma GCC diagnostic pop
+#undef CreateThread
+#undef AcquireSRWLockExclusive
 #undef fflush
 #undef fwrite
 #undef fputs
@@ -69,44 +108,71 @@ static int wait_for(size_t n, DWORD ms) {
     return out_size() >= n;
 }
 static int same(void) {
-    return out_size() == expect_len && memcmp(out, expect, expect_len) == 0;
+    AcquireSRWLockExclusive(&spy_lock);
+    const int ok = out_len == expect_len && memcmp(out, expect, expect_len) == 0;
+    ReleaseSRWLockExclusive(&spy_lock);
+    return ok;
 }
 
-/* (the race case: a way out flushing over and over while the writer takes its batches; a watchdog ends a hang as a failure) */
-static volatile LONG race_stop, race_over;
-static DWORD WINAPI race_flusher(void *p) {
-    (void)p;
-    while (!race_stop) log_flush();
-    return 0;
-}
-static DWORD WINAPI race_watchdog(void *p) {
+/* (a hang ends as a failure: the watchdog, stopped and joined before the case checks what went out) */
+static LONG watch_over;
+static DWORD WINAPI watchdog(void *p) {
     (void)p;
     const ULONGLONG end = GetTickCount64() + 10000;
-    while (!race_over && GetTickCount64() < end) Sleep(10);
-    if (!race_over) {
+    while (!__atomic_load_n(&watch_over, __ATOMIC_ACQUIRE) && GetTickCount64() < end) Sleep(10);
+    if (!__atomic_load_n(&watch_over, __ATOMIC_ACQUIRE)) {
         fprintf(stderr, "FAIL: the writer and a flush hung on each other's lock\n");
         fflush(stderr);
         _exit(1);
     }
     return 0;
 }
+static int unwatch(HANDLE dog) {
+    __atomic_store_n(&watch_over, 1, __ATOMIC_RELEASE);
+    const int ok = WaitForSingleObject(dog, INFINITE) == WAIT_OBJECT_0;
+    CloseHandle(dog);
+    return ok;
+}
+
+/* (the race case: a way out flushing over and over while the writer takes its batches) */
+static LONG race_stop;
+static DWORD WINAPI race_flusher(void *p) {
+    (void)p;
+    while (!__atomic_load_n(&race_stop, __ATOMIC_ACQUIRE)) log_flush();
+    return 0;
+}
 
 static int run(const char *name) {
-    if (!strcmp(name, "race")) {   /* (HOS_LOG_BATCH_MS=0: a flush while the writer takes its batches: no hang, every line once, in order) */
-        CHECK(CreateThread(NULL, 0, race_watchdog, NULL, 0, NULL) != NULL);
+    if (!strcmp(name, "order")) {   /* (HOS_LOG_BATCH_MS=0: a flush holds the write lock as the writer goes for it with a batch) */
+        HANDLE dog = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
+        CHECK(dog);
+        is_flusher = 1;
+        __atomic_store_n(&gate_armed, 1, __ATOMIC_RELEASE);
         CHECK(queue(0));
-        CHECK(CreateThread(NULL, 0, race_flusher, NULL, 0, NULL) != NULL);
+        log_flush();
+        CHECK(__atomic_load_n(&writer_at, __ATOMIC_ACQUIRE) && __atomic_load_n(&flusher_has, __ATOMIC_ACQUIRE));   /* (it did interleave) */
+        CHECK(unwatch(dog));
+        Sleep(50);   /* (the writer's turn after the flush: nothing left) */
+        CHECK(same() && writes_now() == 1);
+    } else if (!strcmp(name, "race")) {   /* (HOS_LOG_BATCH_MS=0: a flush while the writer takes its batches: no hang, every line once, in order) */
+        HANDLE dog = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
+        CHECK(dog);
+        CHECK(queue(0));
+        HANDLE flusher = CreateThread(NULL, 0, race_flusher, NULL, 0, NULL);
+        CHECK(flusher);
         for (int i = 1; i < 200000; i++) {
             char line[64];
             const int n = snprintf(line, sizeof line, "[hos test] line %d\n", i);
-            if (expect_len + (size_t)n > sizeof expect) break;
+            if (expect_len + (size_t)n > sizeof expect / 2) break;   /* (room in the spy's buffer for a line written twice) */
             memcpy(expect + expect_len, line, (size_t)n);
             expect_len += (size_t)n;
             if (!log_queue(line)) spy_append(line, (size_t)n);   /* (a full queue: the line is the caller's, after the queue's) */
         }
-        race_stop = 1;
+        __atomic_store_n(&race_stop, 1, __ATOMIC_RELEASE);
+        CHECK(WaitForSingleObject(flusher, INFINITE) == WAIT_OBJECT_0);
+        CloseHandle(flusher);
         log_flush();
-        race_over = 1;
+        CHECK(unwatch(dog));
         CHECK(same());
     } else if (!strcmp(name, "batch")) {   /* (HOS_LOG_BATCH_MS=1000: the lines of that time in one write) */
         CHECK(queue(0));
@@ -115,10 +181,10 @@ static int run(const char *name) {
         Sleep(100);
         CHECK(out_size() == 0);   /* (still waiting for more) */
         CHECK(wait_for(expect_len, 4000) && same());
-        CHECK(writes == 1);
+        CHECK(writes_now() == 1);
         Sleep(400);
         CHECK(queue(50));   /* (the next batch: the writer back to waiting for a line) */
-        CHECK(wait_for(expect_len, 4000) && same() && writes == 2);
+        CHECK(wait_for(expect_len, 4000) && same() && writes_now() == 2);
     } else if (!strcmp(name, "default")) {   /* (no setting: a line waits its 250 ms, then goes out) */
         const ULONGLONG t0 = GetTickCount64();
         CHECK(queue(0));
@@ -152,9 +218,16 @@ static int run(const char *name) {
         CHECK(same());
         Sleep(2500);   /* (the writer's wait ends with nothing left to write) */
         CHECK(same());
+    } else if (!strcmp(name, "sync")) {   /* (HOS_LOG_SYNC=1: the caller writes its line at once, and no writer starts) */
+        char line[] = "[hos test] line 0\n";
+        CHECK(!log_queue(line));
+        CHECK(!log_queue(line));
+        log_flush();
+        CHECK(__atomic_load_n(&threads_started, __ATOMIC_ACQUIRE) == 0 && out_size() == 0);
     } else {
         CHECK(0);
     }
+    CHECK(!spy_overflow);
     printf("PASS: %s\n", name);
     return 0;
 }

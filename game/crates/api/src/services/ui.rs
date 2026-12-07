@@ -753,3 +753,83 @@ impl Services {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::disk::MemDisk;
+    use crate::script::ScriptHost;
+    use crate::value::CallbackId;
+
+    struct RecordingScripts {
+        calls: Vec<Option<i64>>,
+    }
+
+    impl ScriptHost for RecordingScripts {
+        fn start(
+            &mut self,
+            _: &MainThread,
+            _: &mut Services,
+            _: &crate::script::ScriptMod,
+        ) -> Result<(), crate::script::StartError> {
+            Ok(())
+        }
+        fn frame_begin(&mut self, _: &MainThread, _: u64) {}
+        fn fire(&mut self, _: &MainThread, _: &mut Services, _: u16, _: &Value, _: Option<&ModId>) {}
+        fn settle(&mut self, _: &MainThread, _: &mut Services) {}
+        fn frame_end(&mut self, _: &MainThread) {}
+        fn stop(&mut self, _: &MainThread, _: &ModId, _: &str) {}
+        fn reap(&mut self, _: &MainThread) -> Vec<(ModId, crate::script::Stop)> {
+            Vec::new()
+        }
+        fn call_kept(
+            &mut self,
+            _: &MainThread,
+            _: &mut Services,
+            _: &ModId,
+            _: CallbackId,
+            _: &[Value],
+            _: &str,
+        ) -> Option<Value> {
+            self.calls.push(None);
+            Some(Value::Null)
+        }
+        fn call_kept_long(
+            &mut self,
+            _: &MainThread,
+            _: &mut Services,
+            _: &ModId,
+            _: CallbackId,
+            _: &[Value],
+            _: &str,
+            budget_ns: i64,
+        ) -> Option<Value> {
+            self.calls.push(Some(budget_ns));
+            Some(Value::Null)
+        }
+        fn release_callback(&mut self, _: &ModId, _: CallbackId) {}
+    }
+
+    #[test]
+    fn empty_first_flush_preserves_first_flush_budget() {
+        let mut services = Services::for_tests(Arc::new(MemDisk::default()));
+        let main = MainThread::for_tests();
+        let id = ModId::new("system/menu");
+        {
+            let mut g = services.ui.borrow_mut();
+            g.mods.insert(id.clone(), UiMod::default());
+        }
+        *services.load_order.borrow_mut() = Rc::new(vec![id.clone()]);
+        let mut scripts = RecordingScripts { calls: Vec::new() };
+
+        // Frame 1: empty flush (no UI nodes committed) -> uses FIRST_FLUSH_NS, but should not consume it.
+        services.ui.borrow_mut().mods.get_mut(&id).unwrap().flush = Some(CallbackId(1));
+        services.ui_update_end(&main, &mut scripts);
+
+        // Frame 2: should still get FIRST_FLUSH_NS because frame 1 was empty.
+        services.ui.borrow_mut().mods.get_mut(&id).unwrap().flush = Some(CallbackId(2));
+        services.ui_update_end(&main, &mut scripts);
+
+        assert_eq!(scripts.calls, vec![Some(FIRST_FLUSH_NS), Some(FIRST_FLUSH_NS)]);
+    }
+}

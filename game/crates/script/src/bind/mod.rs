@@ -1975,4 +1975,60 @@ mod tests {
         let num = Value::Record(vec![("value".into(), Value::Number(1.0))]);
         assert!(filter_takes(Some(&num), &payload));
     }
+
+    #[test]
+    fn uncounted_call_excuses_result_marshalling() {
+        fn big_uncounted(_svc: &dyn ApiServices, cx: &mut CallCx<'_>, _args: &[Value]) -> ApiResult<Value> {
+            cx.host.uncounted(1, 1);
+            let items: Vec<Value> = (0..4000).map(|i| Value::String(format!("item_{i}").into())).collect();
+            Ok(Value::List(items))
+        }
+        let fake = tables::fake::tables(
+            vec![tables::FnDesc {
+                path: "t.big_uncounted",
+                ns: Some(1),
+                name: "big_uncounted",
+                cache_frame: false,
+                is_async: false,
+                callback_arg: None,
+                subscribes: false,
+                handle: None,
+                result_handle: None,
+                method: None,
+                dispose: false,
+                json_args: 0,
+                record_args: 0,
+                call: big_uncounted,
+            }],
+            Vec::new(),
+        );
+        let shared = Shared::new(
+            fake,
+            &[],
+            Box::new(crate::runtime::ServiceHooks),
+            std::sync::Arc::new(api::call::Settlements::default()),
+        );
+        let dir = std::path::PathBuf::from("/nonexistent/longshot-script-test");
+        let host = crate::engine::RuntimeHost::for_mod(ModId::new("me/test"), dir, false);
+        let m = crate::runtime::make(host, &crate::engine::Limits::default(), &shared).expect("a runtime");
+        m.made.borrow_mut().push(crate::runtime::MadeSource {
+            name: "/main.js".into(),
+            src: "import { big_uncounted } from 'longshot/t';\n\
+                  globalThis.go = () => big_uncounted().length;\n"
+                .into(),
+        });
+        assert_eq!(m.run_entry("main.js", crate::limits::ENTRY_NS), Ok(()));
+        let go = m.cx.get(&m.cx.global(), "go").expect("the global");
+        let excused_before = m.excused_cpu_ns();
+        let services = api::services::Services::for_tests(std::sync::Arc::new(api::disk::MemDisk::default()));
+        let ok = shared.services.lend(&services, || m.call(&go, &[], "a test", crate::limits::CALLBACK_NS));
+        assert!(ok, "{}", m.last_error.borrow());
+        assert!(
+            m.excused_cpu_ns() > excused_before + 1,
+            "expected call_result() marshalling to be excused too (excused={}, before={})",
+            m.excused_cpu_ns(),
+            excused_before
+        );
+        m.destroy();
+    }
 }

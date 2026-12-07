@@ -89,7 +89,7 @@ def wiring():
     check(loop.index("presenter_wait_copy(done)") < loop.index("pace_present(game_at, game_wait, pace_period);") < loop.index("vkQueuePresentKHR("),
           "the presenter waits for the slot after the copy's fence, before its present")
     pace = between(replay, "void pace_present(int64_t game_at, int64_t game_wait, int64_t period) {", "\nvoid presenter_loop() {")
-    check("presenter.game_at = present_shown_at;" in replay and "presenter.game_wait = present_shown_wait;" in replay and
+    check("presenter.game_at = present_shown_at;" in replay and "presenter.game_wait = async_on() ? present_shown_wait : fps_clock() - t0;" in replay and
           "present_pace::due(pace.line, now, game_at, game_wait," in pace,
           "the line is the game's clock: each frame's game present, handed over with it")
     check("settings_now().frame_pacing" in pace and 'host->ab_value("RX_VK_PRESENT_PACE", env)' in pace,

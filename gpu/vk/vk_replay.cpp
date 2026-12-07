@@ -8159,6 +8159,7 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
         presenter.started = true;
         ::mkwvk::cxx_escape::spawn_needed("presenter", presenter_loop);
     }
+    const int64_t t0 = fps_clock();
     presenter_wait_idle(lk);   // (the frame before's present made: one out at most; the presenter's own waits are bounded)
     presenter.index = index, presenter.swapchain = dev.swapchain, presenter.done = done, presenter.busy = true;
     presenter.reflex_id = reflex_id;
@@ -8168,7 +8169,9 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
     presenter.copy_done_at = 0;
     presenter.gate_value = gate;   // (the present gate: present_gate_arm, presenter_loop signals it)
     presenter.game_at = present_shown_at;   // (do_present's, on this thread: the game's present of this frame)
-    presenter.game_wait = present_shown_wait;
+    // (the game's wait in its present: the render thread's job's; without Threaded rendering this is the game's own thread,
+    // and its wait just above for the present before, that present's pacing included, is its wait: the pacer lets go on it)
+    presenter.game_wait = async_on() ? present_shown_wait : fps_clock() - t0;
     presenter.pace_period = pace_cap_period();
     presenter.cv.notify_all();
 }

@@ -356,6 +356,7 @@ void enqueue(Job&&);
 void do_texture_released(const nvn_tex*) {}
 void do_program_released(const nvn_prog*) {}
 void bh_note_waits(const uint64_t*, int) {}
+void bh_note_eng_waits(const engine::EngList*) {}
 TurfActorSnapshot capture_turf_actor() { return {}; }
 void do_submit(const uint64_t*, int, const TurfActorSnapshot&) {}
 void ensure_sync_watch() {}

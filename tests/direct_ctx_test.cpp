@@ -196,13 +196,31 @@ void thread_exit_keeps_bound_direct_ctx() {
     check(gone == 2, "ctx_free did not destroy the object the ended thread made in it");
 }
 
+void list_pin_blocks_until_completed_or_discard() {
+    CtxListPin* pin1 = ctx_list_pin_begin();
+    const uint64_t e1 = ctx_epoch_advance();
+    check(!ctx_all_past(e1), "list pin holds epoch before submit");
+    ctx_list_pin_submit(pin1, 10);
+    ctx_timeline_completed(9);
+    check(!ctx_all_past(e1), "list pin holds epoch while timeline < retire_value");
+    ctx_timeline_completed(10);
+    check(ctx_all_past(e1), "list pin releases epoch once timeline >= retire_value");
+
+    CtxListPin* pin2 = ctx_list_pin_begin();
+    const uint64_t e2 = ctx_epoch_advance();
+    check(!ctx_all_past(e2), "second list pin holds new epoch");
+    ctx_list_pin_discard(pin2);
+    check(ctx_all_past(e2), "discarded list pin releases epoch immediately");
+}
+
 struct Case {
     const char* name;
     void (*run)();
 };
 const Case kCases[] = {{"thread_contexts_apart", thread_contexts_apart}, {"bind_nests", bind_nests},
                        {"direct_free_deletes_once", direct_free_deletes_once}, {"grace_waits_for_op", grace_waits_for_op},
-                       {"thread_exit_keeps_bound_direct_ctx", thread_exit_keeps_bound_direct_ctx}};
+                       {"thread_exit_keeps_bound_direct_ctx", thread_exit_keeps_bound_direct_ctx},
+                       {"list_pin_blocks_until_completed_or_discard", list_pin_blocks_until_completed_or_discard}};
 } // namespace
 
 int main(int argc, char** argv) {

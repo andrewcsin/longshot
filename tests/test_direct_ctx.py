@@ -27,7 +27,7 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("thread_contexts_apart", "bind_nests", "direct_free_deletes_once", "grace_waits_for_op",
-         "thread_exit_keeps_bound_direct_ctx")
+         "thread_exit_keeps_bound_direct_ctx", "list_pin_blocks_until_completed_or_discard")
 
 
 def main():

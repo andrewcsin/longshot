@@ -5313,7 +5313,7 @@ inline bool texture_touch_quick_inline(Texture* tex, bool for_sampling) {
     std::lock_guard tk(tex->mu);   // (M1 3d: its contents' state, shared by the threads that draw)
     if (tex->freed_listed || tex->reuse_retire) return false;   // (texture_touch takes it out of the reuse list)
     sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);   // (the same values whichever thread stores them)
-    tex->last_value = tstream().rec_value;
+    tex->last_value = std::max(tex->last_value, tstream().rec_value);
     if (!for_sampling) return true;
     if (tex->gpu_written && !tex->released && !tex->only_cleared) return true;
     return tex->uploaded && tex->checked_epoch == epoch;
@@ -5730,7 +5730,7 @@ void rewrites_frame() {   // (once a texture frame)
 Texture* texture_touch(Texture* tex, bool for_sampling) {
     std::lock_guard tk(tex->mu);   // (M1 3d: its contents' state, shared by the threads that draw)
     sieve_evict::touch(tex->sieve_visited, tex->last_frame, frame_no);
-    tex->last_value = tstream().rec_value;
+    tex->last_value = std::max(tex->last_value, tstream().rec_value);
     if (tex->freed_listed || tex->reuse_retire) reuse_drop(*tex);
     if (!for_sampling) return tex;
     if (upload_defer(*tex)) return nullptr;

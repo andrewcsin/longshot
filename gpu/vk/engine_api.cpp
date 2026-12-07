@@ -186,7 +186,10 @@ MkwVkEngList* list_begin(const MkwVkEngListDesc* d) {
     l->pool_in_flight = &p.in_flight;
     l->draw_res = p.draw_res;
     l->list_id = next_list_id.fetch_add(1, std::memory_order_relaxed);
+    l->pin = ctx_list_pin_begin();
+    l->open = true;
     p.open++;
+    p.in_flight.fetch_add(1, std::memory_order_acq_rel);
     return reinterpret_cast<MkwVkEngList*>(l);
 }
 
@@ -205,7 +208,10 @@ void list_end(MkwVkEngList* h) {
     vkEndCommandBuffer(l.cmd);
     Pool& p = pool_of(l);
     atomic_max(p.retire, l.frame_value);
-    p.open--;
+    if (l.open) {
+        l.open = false;
+        p.open--;
+    }
 }
 
 void list_discard(MkwVkEngList* h) {
@@ -217,8 +223,16 @@ void list_discard(MkwVkEngList* h) {
     }
     {
         EngBind bind(*l);
-        vkEndCommandBuffer(l->cmd);   // (never submitted: its command buffer is the pool's again at its next reset)
-        pool_of(*l).open--;
+        if (l->open) {
+            vkEndCommandBuffer(l->cmd);   // (never submitted: its command buffer is the pool's again at its next reset)
+            pool_of(*l).open--;
+            l->open = false;
+        }
+    }
+    if (l->pool_in_flight) l->pool_in_flight->fetch_sub(1, std::memory_order_release);
+    if (l->pin) {
+        ctx_list_pin_discard(l->pin);
+        l->pin = nullptr;
     }
     delete l;
 }

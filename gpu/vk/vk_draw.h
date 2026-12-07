@@ -88,6 +88,9 @@ EngDrawPrev eng_draw_enter(EngDrawRes* r, VkCommandBuffer cmd, uint64_t value, u
 void eng_draw_leave(const EngDrawPrev& prev);
 void eng_draw_finish_cmd(VkCommandBuffer cmd, EngDrawRes* r, bool has_work);
 void eng_draw_event_signal(VkCommandBuffer cmd, uint64_t event_address, uint32_t value, uint32_t mode);
+void eng_register_texture(int id, const nvn_tex& tex, const nvn_view* v);
+void eng_texture_released(uint64_t serial);
+void eng_register_sampler(int id, const nvn_samp_par& par);
 /// The recording's stream still holds [at, at + n) in the mapping at base (a reset starts used over)
 bool stream_holds(const uint8_t* base, uint64_t at, uint64_t n);
 /// The open render pass ends (before transfers, clears, barriers and the recording's end)

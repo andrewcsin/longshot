@@ -126,6 +126,17 @@ uint64_t ctx_epoch_advance();
 /// No live Direct context is in an op begun before epoch
 bool ctx_all_past(uint64_t epoch);
 
+/// A grace-epoch pin held for the lifetime of an engine command list (from list_begin until the GPU passes its submitted
+/// timeline value, or list_discard). While retire_value > completed, ctx_all_past(e) returns false for every e > epoch.
+struct CtxListPin {
+    uint64_t epoch = UINT64_MAX;
+    std::atomic<uint64_t> retire_value{UINT64_MAX};
+};
+CtxListPin* ctx_list_pin_begin();
+void ctx_list_pin_submit(CtxListPin* p, uint64_t retire_value);
+void ctx_list_pin_discard(CtxListPin* p);
+void ctx_timeline_completed(uint64_t completed);
+
 /// An op in a Direct context, for the scope: what a retirement after its start takes out stays until it ends. An op inside
 /// an op is the outer one's. In a thread's own context nothing is held.
 class CtxOp {

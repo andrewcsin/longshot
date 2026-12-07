@@ -71,11 +71,13 @@ struct EngList {
     bool secondary = false;  // (a secondary command buffer: MkwVkEngListDesc's)
     DirectCtx* owner = nullptr;   // (the engine context of the thread that began it)
     std::atomic<uint64_t>* pool_retire = nullptr;    // (retire watermark on the owning thread's Pool)
-    std::atomic<uint32_t>* pool_in_flight = nullptr; // (submitted-not-yet-retired count on the owning thread's Pool)
+    std::atomic<uint32_t>* pool_in_flight = nullptr; // (begun-until-submitted-and-GPU-done count on owning Pool)
+    CtxListPin* pin = nullptr;                       // (grace-epoch pin held until GPU passes submitted value or discard)
     std::vector<EngEvent> events;
     std::vector<Mark> marks;
     EngDrawRes* draw_res = nullptr;
     uint64_t list_id = 0;
+    bool open = false;
     bool work_since_barrier = false;
     bool has_work = false;
 };

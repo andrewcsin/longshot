@@ -50,10 +50,14 @@ uint64_t list_submit(MkwVkEngList* h, uint64_t queue_object) {
     if (!h) return 0;
     EngList* l = eng_list(h);
     if (!l->cmd) {
+        if (l->pool_in_flight) l->pool_in_flight->fetch_sub(1, std::memory_order_release);
+        if (l->pin) {
+            ctx_list_pin_discard(l->pin);
+            l->pin = nullptr;
+        }
         delete l;
         return 0;
     }
-    if (l->pool_in_flight) l->pool_in_flight->fetch_add(1, std::memory_order_acq_rel);
     return replay_engine_submit_q(l, queue_object);
 }
 

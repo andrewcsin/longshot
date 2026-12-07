@@ -4571,6 +4571,138 @@ float upscale_lod_bias() {
     const int up = fsr3_wanted() ? (int)upscaler_rows::FSR3 : temporal_mode();
     return upscaler_rows::upscale_lod_bias_for(up, effective_resolution_scale(), offset);   // (share in 1/10000 of the output; 0: Auto)
 }
+} // namespace
+
+// (longshot) Game-thread registration mirror for engine command lists: with RX_VK_ASYNC=1, vk_bank.cpp's tables wait
+// behind q_jobs on the render thread, so engine lists built directly on worker threads would resolve unregistered slots as
+// the dummy texture. Updated synchronously inside register_texture_queued/register_sampler_queued/texture_released_of and
+// read here only when engine::engine_list_of_ctx() is bound.
+namespace {
+constexpr int kEngTexSlots = 1 << 20;
+constexpr int kEngSampSlots = 1 << 12;
+struct EngTexReg {
+    nvn_tex t{};
+    nvn_view v{};
+    bool has_view = false, ok = false, released = false;
+};
+struct EngSampReg {
+    nvn_samp_par p{};
+    bool ok = false;
+};
+std::mutex eng_reg_mu;
+std::vector<EngTexReg> eng_tex_regs;
+std::vector<EngSampReg> eng_samp_regs;
+std::unordered_map<uint64_t, std::vector<int>> eng_regs_by_serial;
+std::atomic<uint64_t> eng_reg_gen{1};
+std::atomic<uint64_t> eng_samp_gen{1};
+std::unique_ptr<std::atomic<uint32_t>[]> eng_tex_versions{new std::atomic<uint32_t>[kEngTexSlots]()};
+std::unique_ptr<std::atomic<uint32_t>[]> eng_samp_versions{new std::atomic<uint32_t>[kEngSampSlots]()};
+} // namespace
+
+void eng_register_texture(int id, const nvn_tex& tex, const nvn_view* v) {
+    if (id < 0 || id >= kEngTexSlots) return;
+    std::lock_guard lk(eng_reg_mu);
+    if ((size_t)id >= eng_tex_regs.size()) eng_tex_regs.resize((size_t)id + 1024);
+    EngTexReg& r = eng_tex_regs[id];
+    if (r.ok) {
+        auto it = eng_regs_by_serial.find(r.t.serial);
+        if (it != eng_regs_by_serial.end()) {
+            std::erase(it->second, id);
+            if (it->second.empty()) eng_regs_by_serial.erase(it);
+        }
+    }
+    r.t = tex;
+    r.has_view = v != nullptr;
+    r.v = v ? *v : nvn_view{};
+    r.ok = true;
+    r.released = false;
+    eng_regs_by_serial[tex.serial].push_back(id);
+    eng_tex_versions[id].fetch_add(1, std::memory_order_acq_rel);
+    eng_reg_gen.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void eng_texture_released(uint64_t serial) {
+    std::lock_guard lk(eng_reg_mu);
+    auto it = eng_regs_by_serial.find(serial);
+    if (it == eng_regs_by_serial.end()) return;
+    for (int id : it->second) {
+        if (id >= 0 && (size_t)id < eng_tex_regs.size()) {
+            eng_tex_regs[id].released = true;
+            eng_tex_versions[id].fetch_add(1, std::memory_order_acq_rel);
+        }
+    }
+    eng_reg_gen.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void eng_register_sampler(int id, const nvn_samp_par& par) {
+    if (id < 0 || id >= kEngSampSlots) return;
+    std::lock_guard lk(eng_reg_mu);
+    if ((size_t)id >= eng_samp_regs.size()) eng_samp_regs.resize((size_t)id + 256);
+    const bool same = eng_samp_regs[id].ok && !std::memcmp(&eng_samp_regs[id].p, &par, sizeof par);
+    eng_samp_regs[id].p = par;
+    eng_samp_regs[id].ok = true;
+    if (!same) eng_samp_gen.fetch_add(1, std::memory_order_acq_rel);
+    eng_samp_versions[id].fetch_add(1, std::memory_order_acq_rel);
+}
+
+namespace {
+bool eng_wrap_texture_of(int id, nvn_tex* t, nvn_view* v, bool* has_view) {
+    if (engine::engine_list_of_ctx() && id >= 0 && id < kEngTexSlots) {
+        std::lock_guard lk(eng_reg_mu);
+        if ((size_t)id < eng_tex_regs.size() && eng_tex_regs[id].ok) {
+            const EngTexReg& r = eng_tex_regs[id];
+            *t = r.t, *v = r.v, *has_view = r.has_view;
+            return true;
+        }
+    }
+    return texture_of(id, t, v, has_view);
+}
+
+bool eng_wrap_sampler_of(int id, nvn_samp_par* p) {
+    if (engine::engine_list_of_ctx() && id >= 0 && id < kEngSampSlots) {
+        std::lock_guard lk(eng_reg_mu);
+        if ((size_t)id < eng_samp_regs.size() && eng_samp_regs[id].ok) {
+            *p = eng_samp_regs[id].p;
+            return true;
+        }
+    }
+    return sampler_of(id, p);
+}
+
+uint32_t eng_wrap_texture_slot_version(int id) {
+    if (engine::engine_list_of_ctx() && id >= 0 && id < kEngTexSlots) {
+        const uint32_t ev = eng_tex_versions[id].load(std::memory_order_acquire);
+        if (ev) return ev | 0x80000000u;
+    }
+    return texture_slot_version(id);
+}
+
+uint32_t eng_wrap_sampler_slot_version(int id) {
+    if (engine::engine_list_of_ctx() && id >= 0 && id < kEngSampSlots) {
+        const uint32_t ev = eng_samp_versions[id].load(std::memory_order_acquire);
+        if (ev) return ev | 0x80000000u;
+    }
+    return sampler_slot_version(id);
+}
+
+uint64_t eng_wrap_registrations_generation() {
+    if (engine::engine_list_of_ctx()) return eng_reg_gen.load(std::memory_order_acquire) | (1ull << 63);
+    return registrations_generation();
+}
+
+uint64_t eng_wrap_sampler_registrations_generation() {
+    if (engine::engine_list_of_ctx())
+        return (eng_samp_gen.load(std::memory_order_acquire) + sampler_registrations_generation()) | (1ull << 63);
+    return sampler_registrations_generation();
+}
+
+#define texture_of eng_wrap_texture_of
+#define sampler_of eng_wrap_sampler_of
+#define texture_slot_version eng_wrap_texture_slot_version
+#define sampler_slot_version eng_wrap_sampler_slot_version
+#define registrations_generation eng_wrap_registrations_generation
+#define sampler_registrations_generation eng_wrap_sampler_registrations_generation
+
 /// compare: the shader reads depth with a reference (a sampler without one cannot compare). one_level: the image bound with it
 /// has a single level, and the Anisotropic filtering row's anisotropy is not added (the game's own stays)
 VkSampler sampler_make(int id, bool compare, bool one_level);

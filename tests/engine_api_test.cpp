@@ -84,7 +84,18 @@ void eng_draw_event_signal(VkCommandBuffer, uint64_t, uint32_t, uint32_t) {}
 } // namespace mkwvk
 
 namespace mkwvk::engine {
-uint64_t list_submit(MkwVkEngList*, uint64_t) { return 0; }
+uint64_t list_submit(MkwVkEngList* h, uint64_t) {
+    if (!h) return 0;
+    EngList* l = eng_list(h);
+    const uint64_t v = l->frame_value;
+    if (l->pin) {
+        ctx_list_pin_submit(l->pin, v);
+        l->pin = nullptr;
+    }
+    if (l->pool_in_flight) l->pool_in_flight->fetch_sub(1, std::memory_order_release);
+    delete l;
+    return v;
+}
 int wait(uint64_t, uint64_t) { return 1; }
 } // namespace mkwvk::engine
 
@@ -549,12 +560,18 @@ void pool_reset_after_retire() {
     MkwVkEngList* hc = begin(3);
     check(resets_of(pool) == 0, "a discarded list does not let the pool reset before 5 either");
     e.list_discard(hc);
+
+    fake_done = 5;   // (the GPU has done 5, but ha is still unsubmitted so the pool must not reset)
+    MkwVkEngList* hx = begin(9);
+    check(resets_of(pool) == 0 && eng_list(hx)->cmd != cmd_a,
+          "the pool is not reset while an ended list has not been submitted");
+    e.list_discard(hx);
     const int made = allocated();
 
-    fake_done = 5;   // (the GPU has done 5)
+    e.list_submit(ha, 0);
     MkwVkEngList* hd = begin(4);
     EngList& d = *eng_list(hd);
-    check(resets_of(pool) == 1, "the pool is reset once the timeline passes 5");
+    check(resets_of(pool) == 1, "the pool is reset once ha is submitted and the timeline passes 5");
     check(allocated() == made && pool_of(d.cmd) == pool, "the reset pool's command buffers are taken again");
     MkwVkEngList* he = begin(5);   // (another list open on the same pool: no reset under it)
     check(resets_of(pool) == 1, "no reset while a list of the pool is open");

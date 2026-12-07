@@ -495,6 +495,7 @@ void recording_wait(Recording& r) {
 uint64_t completed() {
     uint64_t v = 0;
     vkGetSemaphoreCounterValue(dev.device, timeline, &v);
+    ctx_timeline_completed(v);
     return v;
 }
 // ---- (test) batch_submits=On: the replay's submits held and sent as one vkQueueSubmit2 ----
@@ -3565,11 +3566,15 @@ bool run_engine_submit(engine::EngList* l, uint64_t value, uint64_t queue, bool 
     draw_state_disturbed();
     if (pushed.load() < value) pushed = value;
     st_submits++;
+    const uint64_t retire_val = signal ? at : std::max(value, signaled + 1);
     if (l->pool_retire) {
-        const uint64_t retire_val = signal ? at : std::max(value, signaled + 1);
         uint64_t cur = l->pool_retire->load(std::memory_order_relaxed);
         while (cur < retire_val &&
                !l->pool_retire->compare_exchange_weak(cur, retire_val, std::memory_order_release, std::memory_order_relaxed)) {}
+    }
+    if (l->pin) {
+        ctx_list_pin_submit(l->pin, retire_val);
+        l->pin = nullptr;
     }
     if (l->pool_in_flight) l->pool_in_flight->fetch_sub(1, std::memory_order_release);
     delete l;
@@ -9881,6 +9886,16 @@ void bh_note_waits(const uint64_t* handles, int n) {
     }
     bh_st.walk_ns += bh_now() - t0;
 }
+void bh_note_eng_waits(const engine::EngList* l) {
+    if (!l || l->events.empty()) return;
+    for (const engine::EngEvent& ev : l->events) {
+        if (ev.kind != engine::kEngEventWait) continue;
+        const uint64_t gpu = engine::resolve_event_gpu(ev.e.address);
+        const auto it = bh_cpu_value.find(gpu);
+        if (it != bh_cpu_value.end() && event_wait_met(it->second, ev.e.mode, ev.e.value)) continue;
+        bh_waits[bh_waits_n++ % 256] = {gpu, ev.e.mode, ev.e.value, true};
+    }
+}
 bool bh_signal_meets(uint64_t gpu, uint32_t value) {
     bh_cpu_value[gpu] = value;
     bool any = false;
@@ -10014,6 +10029,7 @@ void present_tagged(const nvn_tex* t, const int crop[4], uint64_t generation) {
 }
 void texture_released_of(const nvn_tex* t) {
     if (!t) return;
+    eng_texture_released(t->serial);
     tex_pages_add(t, -1);
     texture_ahead_gone(t);
     if (!async_on()) {
@@ -10064,11 +10080,12 @@ void program_released_locked(const nvn_prog* p) {
 // where the game made them among its submits, as finalized textures already were.
 // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 3: registrations are queued in order with the submits)
 void register_texture_queued(int id, const nvn_tex* t, const nvn_view* v) {
-    if (!async_on()) return register_texture_locked(id, t, v);
     if (id < 0 || id >= (1 << 20) || !t) return;
     t = (const nvn_tex*)descriptor_ok(t, sizeof(nvn_tex));
     if (!t) return;
     v = (const nvn_view*)descriptor_ok(v, sizeof(nvn_view));
+    eng_register_texture(id, *t, v);
+    if (!async_on()) return register_texture_locked(id, t, v);
     Job j{JOB_REGISTER_TEXTURE};
     j.id = id, j.tex = *t;
     if (v) j.view = *v, j.has_view = true;
@@ -10107,10 +10124,11 @@ void event_signal_queued(uint64_t gpu, uint32_t value) {
     bh_signal_cv.notify_all();
 }
 void register_sampler_queued(int id, const nvn_samp_par* p) {
-    if (!async_on()) return register_sampler(id, p);
     if (id < 0 || id >= (1 << 12) || !p) return;
     p = (const nvn_samp_par*)descriptor_ok(p, sizeof(nvn_samp_par));
     if (!p) return;
+    eng_register_sampler(id, *p);
+    if (!async_on()) return register_sampler(id, p);
     Job j{JOB_REGISTER_SAMPLER};
     j.id = id, j.samp = *p;
     enqueue(std::move(j));
@@ -10150,6 +10168,7 @@ uint64_t replay_engine_submit_q(EngList* l, uint64_t queue_object) {
         return value;
     }
     std::lock_guard lk(submit_order_mu);
+    bh_note_eng_waits(l);
     Job j{JOB_SUBMIT};
     j.eng = l;
     j.queue = queue_object;

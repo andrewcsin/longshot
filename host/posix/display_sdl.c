@@ -82,6 +82,8 @@ void hos_mouse_give_back(int32_t dx, int32_t dy) {
 static HosPointer pointer = HOS_POINTER_INIT;
 static int ptr_in;
 static uint32_t ptr_held;
+static float ptr_ev_x, ptr_ev_y;   /* (the pointer's point as the window's events last gave it, in their order: the wheel's,
+                                      whose event carries none on SDL2; window-thread only) */
 static int menu_open;   /* window-thread only */
 static void *window;
 /* SDL window operations run on the main thread. One game frame requests the reveal. */
@@ -109,15 +111,18 @@ static int hos_env_set(const char *name) {
    open dropdown's options, as last drawn, in the pixels of a picture ui_hits_w x ui_hits_h. Each press and the wheel are
    tested at their own point, once, as they come, as on Windows (host/display.c). Not while the camera has the mouse. The
    presenting thread tells; the window's thread reads */
-enum { UI_HITS_MAX = 64 };
 static SRWLOCK ui_hits_lock = SRWLOCK_INIT;
-static float ui_hits_rect[UI_HITS_MAX][4];
-static uint32_t ui_hits_n, ui_hits_w, ui_hits_h;
+static float (*ui_hits_rect)[4];   /* every one the UI gave: grown to fit, never shrunk */
+static uint32_t ui_hits_n, ui_hits_cap, ui_hits_w, ui_hits_h;
 static uint32_t ui_held;   /* the buttons whose press was the UI's: their release is its too (window-thread only) */
 void hos_display_ui_hits(const float *rects, uint32_t n, uint32_t width, uint32_t height) {
     if (!rects) n = 0;
-    if (n > UI_HITS_MAX) n = UI_HITS_MAX;
     AcquireSRWLockExclusive(&ui_hits_lock);
+    if (n > ui_hits_cap) {   /* (all of them, however many windows the mods have open: none dropped) */
+        void *grown = realloc(ui_hits_rect, (size_t)n * sizeof *ui_hits_rect);
+        if (grown) ui_hits_rect = (float (*)[4])grown, ui_hits_cap = n;
+        else n = ui_hits_cap;
+    }
     for (uint32_t i = 0; i < n; i++)
         for (int j = 0; j < 4; j++) ui_hits_rect[i][j] = rects[i * 4 + j];
     ui_hits_n = n, ui_hits_w = width, ui_hits_h = height;
@@ -1204,6 +1209,7 @@ void hos_display_loop(void) {
                 }
                 case HOS_SDL_EV_MOUSE_DOWN: {
                     const uint32_t bit = sdl_button_bit(e.button);
+                    ptr_ev_x = e.x, ptr_ev_y = e.y;
                     ptr_in = 1;
                     ptr_held |= bit;
                     gm_mouse_used();
@@ -1217,19 +1223,19 @@ void hos_display_loop(void) {
                 }
                 case HOS_SDL_EV_MOUSE_UP: {
                     const uint32_t bit = sdl_button_bit(e.button);
+                    ptr_ev_x = e.x, ptr_ev_y = e.y;
                     ptr_held &= ~bit;
                     /* (the release of a press the UI took, latched: a tap's press and release between two frames) */
                     if (menu_open || (ui_held & bit)) pointer_publish_with(e.x, e.y, 0, bit, 0);
                     ui_held &= ~bit;
                     break;
                 }
-                case HOS_SDL_EV_MOUSE_WHEEL: {   /* (the UI's at the cursor's point over one of its windows) */
-                    float wx = 0, wy = 0;
-                    hos_sdl_mouse_position(&wx, &wy);
-                    if (ui_owns(wx, wy)) pointer_update(0, (int)(e.wheel * 120));
+                case HOS_SDL_EV_MOUSE_WHEEL:   /* (the UI's over one of its windows, at the point the events had reached
+                                                    as it turned, not the cursor's now) */
+                    if (ui_owns(ptr_ev_x, ptr_ev_y)) pointer_publish_at(ptr_ev_x, ptr_ev_y, 0, (int)(e.wheel * 120));
                     break;
-                }
                 case HOS_SDL_EV_MOUSE_MOTION:
+                    ptr_ev_x = e.x, ptr_ev_y = e.y;
                     if (!__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) ptr_in = 1, gm_mouse_moved(e.x, e.y);
                     else {   /* (SDL3's motion comes in fractions of a pixel: the remainders kept for the next) */
                         static float rx, ry;

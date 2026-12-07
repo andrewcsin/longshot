@@ -194,9 +194,11 @@ static int ui_owns_at(HWND w, POINT at) { (void)w; (void)at; unexpected(); retur
 static void pointer_update_to(HWND w, uint32_t pressed, uint32_t released, int wheel, int to_ui) {
     (void)w; (void)pressed; (void)released; (void)wheel; (void)to_ui; unexpected();
 }
+static void pointer_publish_to(HWND w, POINT at, uint32_t pressed, uint32_t released, int wheel, int to_ui) {
+    (void)w; (void)at; (void)pressed; (void)released; (void)wheel; (void)to_ui; unexpected();
+}
 static void pointer_release(HWND w, uint32_t bit) { (void)w; (void)bit; unexpected(); }
-static BOOL GetCursorPos(POINT *p) { (void)p; unexpected(); return FALSE; }   /* (the wheel's point: never asked here) */
-static BOOL ScreenToClient(HWND w, POINT *p) { (void)w; (void)p; unexpected(); return FALSE; }
+static BOOL ScreenToClient(HWND w, POINT *p) { (void)w; (void)p; unexpected(); return FALSE; }   /* (the wheel's point: never asked here) */
 static void menus_mouse(HWND w, int insert_open, int game_open) { (void)w; (void)insert_open; (void)game_open; unexpected(); }
 static void gm_cursor_off(HWND w) { CHECK("the cursor is turned off over the game's window", w == game); cursor_offs++; }
 /* (UI's text fields: their caret's place for the input method, their copy, the composition; none of it runs here) */

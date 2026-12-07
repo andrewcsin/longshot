@@ -140,15 +140,18 @@ int hos_mouse_pointer(MkwVkPointer *out) { return hos_pointer_take(&pointer, out
    tested at their own point, once, as they come (a click before the next frame is still the window's by where it is),
    and the owner chosen then goes on through the capture and the mailboxes. Not while the camera has the mouse: its
    cursor is hidden, and every click is the camera's. The presenting thread tells; the window's thread reads */
-enum { UI_HITS_MAX = 64 };
 static SRWLOCK ui_hits_lock = SRWLOCK_INIT;
-static float ui_hits_rect[UI_HITS_MAX][4];
-static uint32_t ui_hits_n, ui_hits_w, ui_hits_h;
+static float (*ui_hits_rect)[4];   /* every one the UI gave: grown to fit, never shrunk */
+static uint32_t ui_hits_n, ui_hits_cap, ui_hits_w, ui_hits_h;
 static uint32_t ui_held;   /* the buttons whose press was the UI's: their release is its too */
 void hos_display_ui_hits(const float *rects, uint32_t n, uint32_t width, uint32_t height) {
     if (!rects) n = 0;
-    if (n > UI_HITS_MAX) n = UI_HITS_MAX;
     AcquireSRWLockExclusive(&ui_hits_lock);
+    if (n > ui_hits_cap) {   /* (all of them, however many windows the mods have open: none dropped) */
+        void *grown = realloc(ui_hits_rect, (size_t)n * sizeof *ui_hits_rect);
+        if (grown) ui_hits_rect = (float (*)[4])grown, ui_hits_cap = n;
+        else n = ui_hits_cap;
+    }
     for (uint32_t i = 0; i < n; i++)
         for (int j = 0; j < 4; j++) ui_hits_rect[i][j] = rects[i * 4 + j];
     ui_hits_n = n, ui_hits_w = width, ui_hits_h = height;
@@ -805,10 +808,12 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         pointer_tracking = 0;
         pointer_update(w, 0, 0);
         return 0;
-    case WM_MOUSEWHEEL: {   /* (the UI's over one of its windows, the cursor's point tested now; else the game menu's) */
-        POINT at = {0};
-        const int ui = menu_open || (GetCursorPos(&at) && ScreenToClient(w, &at) && ui_owns_at(w, at));
-        if (ui || game_menu_open) pointer_update_to(w, 0, 0, GET_WHEEL_DELTA_WPARAM(wp), ui);   /* (hidden or not) */
+    case WM_MOUSEWHEEL: {   /* (the UI's over one of its windows at the message's own point; else the game menu's) */
+        POINT at = {(short)LOWORD(lp), (short)HIWORD(lp)};   /* (the screen's point the wheel turned at, not the cursor's now) */
+        const int known = ScreenToClient(w, &at);
+        const int ui = menu_open || (known && ui_owns_at(w, at));
+        if ((ui || game_menu_open) && known) pointer_publish_to(w, at, 0, 0, GET_WHEEL_DELTA_WPARAM(wp), ui);   /* (hidden or not) */
+        else if (ui || game_menu_open) pointer_update_to(w, 0, 0, GET_WHEEL_DELTA_WPARAM(wp), ui);
         else if ((LONG64)hos_now_ns() - InterlockedCompareExchange64(&play_wheel_ns, 0, 0) < 200000000LL)
             InterlockedExchangeAdd(&play_wheel, GET_WHEEL_DELTA_WPARAM(wp));   /* (a screen that takes the wheel only) */
         return 0;

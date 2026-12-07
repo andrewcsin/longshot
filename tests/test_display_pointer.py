@@ -46,22 +46,32 @@ def main():
     ):
         # The current baseline lacks pointer_update: retain its actual consumer for the causal comparison.
         functions = [function(source, sig) for sig in signatures if sig in source]
-        # (where a click is the UI's: the host's block whole, its state and its tests, ahead of what uses it)
-        start = source.index("/* (longshot, MkwVkHost.ui_hits")
-        end = source.index("/* Publish client coordinates" if name == "WINDOWS" else "/* SDL's window/mouse queries", start)
-        functions.insert(0, source[start:end])
+        # (where a click is the UI's: the host's block whole, its state and its tests, ahead of what uses it; a host
+        #  before it (--source at main) has none: a stand-in that keeps nothing, so its own handlers are what is tested)
+        if "/* (longshot, MkwVkHost.ui_hits" in source:
+            start = source.index("/* (longshot, MkwVkHost.ui_hits")
+            end = source.index("/* Publish client coordinates" if name == "WINDOWS" else "/* SDL's window/mouse queries", start)
+            functions.insert(0, source[start:end])
+        else:
+            functions.insert(0, "void hos_display_ui_hits(const float *r, uint32_t n, uint32_t w, uint32_t h) { (void)r, (void)n, (void)w, (void)h; }")
         template = template.replace("/* ACTUAL_" + name + " */", "\n".join(functions))
-    # (the renderer's side: what hands the host the rectangles, MkwVkHost.ui_hits, and the table entry that wires it)
+    # (the renderer's side: what hands the host the rectangles, MkwVkHost.ui_hits, and the table entry that wires it; a
+    #  renderer before it hands nothing over)
     ui_source = (args.source / "gpu/vk/vk_ui.cpp").read_text(encoding="utf-8")
-    template = template.replace("/* ACTUAL_TELL_HITS */", function(ui_source, "static void tell_hits("))
-    if ".ui_hits = hos_display_ui_hits," not in (args.source / "host/rx_backend.c").read_text(encoding="utf-8"):
-        raise SystemExit("FAIL: host/rx_backend.c does not give the renderer hos_display_ui_hits (MkwVkHost.ui_hits)")
+    if "static void tell_hits(" in ui_source:
+        template = template.replace("/* ACTUAL_TELL_HITS */", function(ui_source, "static void tell_hits("))
+        if ".ui_hits = hos_display_ui_hits," not in (args.source / "host/rx_backend.c").read_text(encoding="utf-8"):
+            raise SystemExit("FAIL: host/rx_backend.c does not give the renderer hos_display_ui_hits (MkwVkHost.ui_hits)")
+    else:
+        template = template.replace("/* ACTUAL_TELL_HITS */", "static void tell_hits(const MkwUiOutput&, uint32_t, uint32_t) { (void)host; }")
     start = win.index("    case WM_MOUSEMOVE:")
     end = win.index("    case WM_MOUSEWHEEL:", start)
     template = template.replace("/* ACTUAL_MOVE */", "LRESULT move_event(HWND w, UINT msg, LPARAM lp = 0) { (void)lp; switch(msg) {" + win[start:end] + "} return 0; }")
     start = win.index("    case WM_MOUSEWHEEL:")
     end = win.index("    case WM_RBUTTONDOWN:", start)
-    template = template.replace("/* ACTUAL_WHEEL */", "LRESULT wheel_event(HWND w, WPARAM wp) { switch((int)WM_MOUSEWHEEL) {" + win[start:end] + "} return 0; }")
+    # (the wheel's message carries the screen's point it turned at: wheel_event gives the cursor's, wheel_event_at another)
+    template = template.replace("/* ACTUAL_WHEEL */", "LRESULT wheel_event_at(HWND w, WPARAM wp, LPARAM lp) { (void)lp; switch((int)WM_MOUSEWHEEL) {" + win[start:end] + "} return 0; }\n"
+                                "LRESULT wheel_event(HWND w, WPARAM wp) { return wheel_event_at(w, wp, MAKELPARAM(cursor_x, cursor_y)); }")
     # (the buttons' messages but the left one's down: the right, middle and side buttons, and every button's up)
     start = win.index("    case WM_RBUTTONDOWN:", win.index("    case WM_MOUSEWHEEL:"))   # (the window procedure's)
     end = win.index("    case WM_APP + 8:", start)
@@ -95,7 +105,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="display-pointer-") as temp:
         unit, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"
         unit.write_text(template, encoding="utf-8")
-        header_root = args.source if (args.source / "host/display_pointer.h").is_file() else ROOT
+        # (the mailbox's header as the source has it; one before the latched release (main) takes this checkout's, whose
+        #  MkwVkPointer the fixture reads: the handlers under test are still the source's own)
+        mailbox = args.source / "host/display_pointer.h"
+        header_root = args.source if mailbox.is_file() and "released" in mailbox.read_text(encoding="utf-8") else ROOT
         includes = ["-I" + str(header_root), "-I" + str(ROOT)]
         if os.name != "nt":
             includes.append("-I" + str(ROOT / "host/posix"))

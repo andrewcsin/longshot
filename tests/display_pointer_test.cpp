@@ -177,6 +177,7 @@ namespace sdl {
 [[maybe_unused]] static volatile int32_t bridge_ptr_x, bridge_ptr_y;
 [[maybe_unused]] static volatile uint32_t bridge_ptr_held;
 static int menu_open=1, renderer;
+[[maybe_unused]] static float ptr_ev_x, ptr_ev_y;   // (the point the window's events last gave: display_sdl.c's, for the wheel)
 static void mouse_capture(int on){mouse_captured=on;}
 [[maybe_unused]] static void gm_mouse_used() {}   // (a click shows the cursor: tests/test_cursor_hidden_linux.py)
 [[maybe_unused]] static LONG ptr_x, ptr_y, ptr_pressed, ptr_wheel;
@@ -446,6 +447,15 @@ int main() {
     win::wheel_event(win::hwnd,MAKEWPARAM(0,120));   // (at the cursor's point, over the window)
     CHECK(win::hos_mouse_pointer(&out) && out.wheel==1);
     wheel=0;win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);CHECK(!wheel);
+    // (a wheel message queued over the window, the cursor moved on to the game since: the message's point, the UI's)
+    win::cursor_x=400;win::cursor_y=300;
+    win::wheel_event_at(win::hwnd,MAKEWPARAM(0,120),MAKELPARAM(40,50));
+    CHECK(win::hos_mouse_pointer(&out) && out.wheel==1);
+    wheel=0;win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);CHECK(!wheel);
+    win::cursor_x=40;win::cursor_y=50;   // (and the other way: turned over the game, the cursor on the window now)
+    win::wheel_event_at(win::hwnd,MAKEWPARAM(0,120),MAKELPARAM(400,300));
+    CHECK(!win::hos_mouse_pointer(&out) || !out.wheel);
+    wheel=0;win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);CHECK(wheel==1);
     win::cursor_x=400;win::cursor_y=300;   // (off the window: the game menu's click, wheel and release, as before)
     win::left_event(win::hwnd,MAKELPARAM(400,300));
     win::button_event(win::hwnd,WM_LBUTTONUP,0,MAKELPARAM(400,300));
@@ -477,15 +487,28 @@ int main() {
     CHECK(win::mouse_captured);
     win::left_event(win::hwnd,MAKELPARAM(40,50));   // (the camera has it: a click is its, whatever is under the hidden cursor)
     CHECK(!win::hos_mouse_pointer(&out) || !out.pressed);
-    win::mouse_capture(win::hwnd,0);vkui::tell_hits(none, 1280, 720);win::menu_open=1;
+    // (every rectangle the UI gives is kept, however many windows are open: the 70th, a dropdown's list, takes its click)
+    win::mouse_capture(win::hwnd,0);win::game_menu_open=1;
+    static float many[70][4];
+    for (int i = 0; i < 69; i++) many[i][0] = 1200, many[i][1] = (float)i, many[i][2] = 1201, many[i][3] = (float)i + 1;
+    many[69][0] = 600, many[69][1] = 400, many[69][2] = 700, many[69][3] = 500;
+    MkwUiOutput crowd{};crowd.hits = &many[0][0];crowd.nhits = 70;
+    vkui::tell_hits(crowd, 1280, 720);
+    win::left_event(win::hwnd,MAKELPARAM(650,450));
+    CHECK(win::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT);
+    pressed=0;win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);CHECK(!pressed);
+    win::button_event(win::hwnd,WM_LBUTTONUP,0,MAKELPARAM(650,450));win::game_menu_open=0;
+    vkui::tell_hits(none, 1280, 720);win::menu_open=1;
     hos_pointer_reset(&sdl::pointer);sdl::ww=sdl::pw=1280;sdl::wh=sdl::ph=720;sdl::ptr_held=0;
     sdl::menu_open=0;sdl::renderer=1;sdl::mouse_captured=0;
     sdl::hos_display_ui_hits(drawn,1,1280,720);
     sdl::down(40,50);sdl::up(40,50);   // (a tap over the window, both edges before a read)
     CHECK(sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && out.released==HOS_MOUSE_LEFT && !sdl::mouse_captured);
-    sdl::x=40;sdl::y=50;sdl::wheel_ev(1);   // (the wheel at the cursor's point over the window)
+    // (the wheel at the point the window's events had reached as it turned, not the cursor's now: SDL2's wheel event
+    //  carries none)
+    sdl::ptr_ev_x=40;sdl::ptr_ev_y=50;sdl::x=400;sdl::y=300;sdl::wheel_ev(1);
     CHECK(sdl::hos_mouse_pointer(&out) && out.wheel==1);
-    sdl::x=400;sdl::y=300;sdl::wheel_ev(1);   // (off it: not the UI's)
+    sdl::ptr_ev_x=400;sdl::ptr_ev_y=300;sdl::x=40;sdl::y=50;sdl::wheel_ev(1);   // (turned off the window: not the UI's)
     CHECK(!sdl::hos_mouse_pointer(&out) || !out.wheel);
     sdl::down(40,50,4);sdl::up(40,50,4);   // (a side button: its controls', and the camera takes the mouse, as before)
     CHECK(!sdl::hos_mouse_pointer(&out) || !out.pressed);

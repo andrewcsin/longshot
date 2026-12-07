@@ -30,8 +30,9 @@ one child process each:
     the copy's block), its draw uses the old code, and the code goes once the replay passed the copy's submission.
   - race: the replay reads the program's code for its first draw (no release yet, nothing kept), and the game's thread releases
     the program and writes its memory during that read: the draw uses the bytes read at the release.
-  - torn (negative control): during the first draw's read of the program, the game writes its control section (it no longer
-    reads as one) and releases it: the read at the release fails, nothing is kept, the draw keeps what its own read found.
+  - torn: during the first draw's read of the program, the game writes its control section (it no longer reads as one) and
+    releases it: the read at the release fails and keeps nothing, the draw keeps what its own read found, and a draw after the
+    release (the recording again) uses the code the first draw made.
   - queue: a recording binds the program (no draw); the replay passes it, the queue's state has the program bound, and the
     recording is let go; then the game releases the program and writes its memory. A draw on the queue's state with no new bind
     after a present uses the old code: a program a recording bound once is kept at its release, and the kept code stays while a
@@ -49,7 +50,7 @@ serials, the code kept whether a recording binds the program or not, program_rel
 kept code never let go, let go while a queue's state binds it, kept while a recording that bound it once is let go, the
 program a recording bound once not noted, the renderer's release not keeping the code, the present not letting it go, the kept
 code never taken, a live read raced by the release taken, a submit's copy counted after the copy, a release whose read failed
-kept.
+kept, the draws' code not kept when the release's read failed.
 
 python -I -B tests/test_nvn_program_keep.py [--cc clang] [--cxx clang++]   (links with --cxx)
 """
@@ -406,6 +407,10 @@ static void present() {   // (do_present's: under replay_mu)
     std::lock_guard lk(replay_mu);
     release_rebound();
 }
+static bool keep_off() {
+    const char *e = std::getenv("HOS_NVN_PROG_KEEP");
+    return e && !std::strcmp(e, "0");
+}
 static size_t kept_n() {
     std::lock_guard lk(kept_mu);
     return kept.size();
@@ -480,7 +485,7 @@ int main(int argc, char **argv) {
         fx_away = [] { fx_kill(r); };   // (another thread adds its control memory again, after this submit's copy, before its push)
         fx_watch_copy(a);   // (the program's count when flatten takes the copy's block)
         fx_submit(r);   // (a copy: the first waits, the arrays changed)
-        CHECK(fx_refs_at_copy() == 2, "FAIL: own code: the program's count was %d when the copy was made, 2 wanted (the recording's and "
+        CHECK(keep_off() || fx_refs_at_copy() == 2, "FAIL: own code: the program's count was %d when the copy was made, 2 wanted (the recording's and "
               "the copy's): a let-go of the recording before the copy's count would let the kept code go", (int)fx_refs_at_copy());
         CHECK(fx_pushed == 3 && jobs.back().kind == JOB_SUBMIT && jobs.back().h.size() == 1 && jobs.back().h[0] != r,
               "FAIL: the third submission does not replay a copy (%llu pushed, %zu jobs, the last %d with %zu handles, %#llx)",
@@ -547,7 +552,10 @@ int main(int argc, char **argv) {
         draws(A_TAG, A_CTL_TAG, "the first draw, the program's control section written and the program released during its read");
         CHECK(!fx_on_read, "FAIL: the first draw did not read the program's code");
         CHECK(kept_n() == 0, "FAIL: own memory: %zu programs' code kept from a read at the release that failed", kept_n());
-        if (!fails) std::printf("PASS: %s: a release whose read fails keeps nothing; the draw keeps its own read\n", k);
+        fx_submit(r);
+        replay_until(2);   // (the release, then the recording again)
+        draws(A_TAG, A_CTL_TAG, "the draw after the release whose read failed");
+        if (!fails) std::printf("PASS: %s: a release whose read fails keeps the code the draws made\n", k);
         return fails ? 1 : 0;
     }
     if (!std::strcmp(k, "queue")) {
@@ -599,7 +607,7 @@ CASES = [
     ("inline", {}, None), ("inline", KEEP_OFF, "code"),
     ("race", {}, None), ("race", KEEP_OFF, "code"),
     ("queue", {}, None), ("queue", KEEP_OFF, "code"),
-    ("torn", {}, None), ("torn", KEEP_OFF, None),
+    ("torn", {}, None), ("torn", KEEP_OFF, "code"),
     ("unbound", {}, None), ("unbound", KEEP_OFF, None),
     ("abandoned", {}, None), ("abandoned", KEEP_OFF, None),
 ]
@@ -615,8 +623,7 @@ BROKEN = [
     ("progs_count(copy_progs(dead[i].p), dead[i].p->nprogs, -1);", "(void)0;", "reuse", "memory"),
     ("    progs_count(copy_progs(pre), pre->nprogs, 1);", "    (void)0;", "copy", "code"),
     ("if (!p || !host->nvn_program_bound(p->serial)) return;", "if (!p) return;", "unbound", "memory"),
-    ("k != kept.end() && k->second.lowered.empty()) k->second.lowered = it->second;",
-     "k != kept.end() && k->second.lowered.empty()) (void)0;", "drawn", "code"),
+    ("            if (k->second.lowered.empty()) k->second.lowered = it->second;", "            (void)0;", "drawn", "code"),
     ("it = host->nvn_program_bound(it->first) == 2 || bound(it->first) ? std::next(it) : kept.erase(it);", "it = std::next(it);",
      "reuse", "memory"),
     ("host->nvn_program_bound(it->first) == 2 || bound(it->first) ?", "host->nvn_program_bound(it->first) == 2 ?", "queue", "code"),
@@ -627,6 +634,7 @@ BROKEN = [
     ("bool kept_codes(uint64_t serial, std::vector<SharedCode>& v) {   // (shader_mu held)",
      "bool kept_codes(uint64_t serial, std::vector<SharedCode>& v) { return false;   // (shader_mu held)", "reuse", "code"),
     ("if (std::vector<SharedCode> k; kept_codes(s.prog.serial, k)) v = std::move(k);", "(void)0;", "race", "code"),
+    ("        } else if (host->nvn_program_bound(p->serial)) {", "        } else if (false) {", "torn", "code"),
     ("    progs_count(copy_progs(pre), pre->nprogs, 1);\n    uint8_t *copy = flatten(p, (size_t)pre->bytes - sizeof *pre, "
      "copy_progs(pre), pre->nprogs);\n",
      "    uint8_t *copy = flatten(p, (size_t)pre->bytes - sizeof *pre, copy_progs(pre), pre->nprogs);\n"

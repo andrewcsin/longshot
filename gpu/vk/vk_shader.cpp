@@ -3023,7 +3023,11 @@ void program_released(const nvn_prog* p) {
     if (it == codes.end()) return;
     {   // (kept: the code the draws before the release made, for those after it)
         std::lock_guard kl(kept_mu);
-        if (const auto k = kept.find(p->serial); k != kept.end() && k->second.lowered.empty()) k->second.lowered = it->second;
+        if (const auto k = kept.find(p->serial); k != kept.end()) {
+            if (k->second.lowered.empty()) k->second.lowered = it->second;
+        } else if (host->nvn_program_bound(p->serial)) {
+            kept[p->serial].lowered = it->second;   // (its read at the release kept nothing: the code the draws made)
+        }
     }
     codes.erase(it);
 }

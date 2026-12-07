@@ -60,7 +60,11 @@ def check_source():
     # (the Deck as auto_profile tells it: the same names, the same flag)
     profile = body(main, "void auto_profile() {")
     need("auto_profile", profile, ['"Custom GPU 0405"', '"Custom GPU 0932"', 'getenv("SteamDeck")', "hw.integrated"])
-    need("gpu_clock.h", (ROOT / "gpu/vk/gpu_clock.h").read_text(encoding="utf-8"), ['"Custom GPU 0405"', '"Custom GPU 0932"'])
+    need("gpu_clock.h", (ROOT / "gpu/vk/gpu_clock.h").read_text(encoding="utf-8"), ['"Custom GPU 0405"', '"Custom GPU 0932"',
+         # (WaitSpan: one swap of the word, then one atomic add; a load and a store in its place loses another thread's add,
+         # which tests/test_gpu_clock.cpp's threads find only where the scheduler interleaves them)
+         "} while (!word.compare_exchange_weak(old, next, std::memory_order_relaxed, std::memory_order_relaxed));",
+         "if (counted) total.fetch_add(counted, std::memory_order_relaxed);"])
 
     clock = (ROOT / "gpu/vk/vk_gpu_clock.cpp").read_text(encoding="utf-8")
     need("vk_gpu_clock.cpp", clock, ["static_assert(sizeof(Ctx) == 16", "kOpAllocCtx = 1;", "kOpSetStablePstate = 6;",
@@ -77,7 +81,7 @@ def check_source():
                                             '{nullptr, "0", "peak", "standard", "adaptive"}', 'char path[96], level[48] = "";'])
     in_order("gpu_clock_device_created", held, "f.auto_adapt = dev.policy.gpu_clock_adapt;",
              "f.env = setting_word(settings_start().gpu_clock,", "if (!gpu_clock::looked_at(f)) return;",
-             "if (drm) {", "vkGetPhysicalDeviceProperties2(", "if (!node.hasRender) {", "power_dpm_force_performance_level", "f.level = read_line(path, level, sizeof level)",
+             "if (drm) {", "p2.pNext = &node;", "vkGetPhysicalDeviceProperties2(dev.physical, &p2);", "if (!node.hasRender) {", "power_dpm_force_performance_level", "f.level = read_line(path, level, sizeof level)",
              "f.render_thread = replay_render_thread_on();", "const gpu_clock::Choice c = gpu_clock::choose(f);",
              "a.in.op = kOpAllocCtx;", "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {",
              "a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = c.pstate;", "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {")

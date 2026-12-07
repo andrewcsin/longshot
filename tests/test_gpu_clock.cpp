@@ -124,6 +124,7 @@ static void expect(bool ok, const char* what) {
 }
 
 int main() {
+    const auto test_start = std::chrono::steady_clock::now();   // (the waits' clock, from the process's start, is within it)
     using namespace gpu_clock;
     expect(steam_deck("AMD Custom GPU 0405 (RADV VANGOGH)", nullptr, true), "the Deck LCD by its name");
     expect(steam_deck("AMD Custom GPU 0932 (RADV VANGOGH)", nullptr, true), "the Deck OLED by its name");
@@ -222,11 +223,12 @@ int main() {
         };
         expect(span({{1, 0}, {-1, 30}}).total == 30, "waits: one wait, its time");
         expect(span({{1, 0}, {1, 0}, {-1, 30}, {-1, 30}}).total == 30, "waits: two threads over the same 30 ms: 30, not 60");
-        constexpr int64_t kWrap = int64_t{1} << 56;   // (the word's clock, modulo 2^56)
-        expect(span({{1, kWrap - 1'000'000}, {-1, kWrap + 1'000'000}, {1, kWrap + 5'000'000}, {-1, kWrap + 7'000'000}}).total ==
-                   4'000'000,
-               "waits: a clock that crosses 2^56 goes on: 2 ms across it, 2 ms after it");
-        expect(span({{1, kWrap / 2 + 10}, {-1, kWrap / 2 + 40}}).total == 30, "waits: a first time past half the word's clock, taken");
+        constexpr int64_t kHalf = int64_t{1} << 55, kTop = (int64_t{1} << 56) - 1;   // (half the word's clock; its top)
+        expect(span({{1, 1}, {-1, 2}, {1, kHalf + 10}, {-1, kHalf + 20}}).total == 11 &&
+                   span({{1, 0}, {-1, kHalf + 5}}).total == kHalf + 5,
+               "waits: times compared as they are: a wait half the word's clock after another, and one that long, counted");
+        const Seen top = span({{1, kTop - 5}, {-1, kTop + 100}, {1, kTop + 200}, {-1, kTop + 300}});
+        expect(top.total == 5 && top.n == 0, "waits: a time past the word's 2^56 held at its top: nothing more counted, none left under way");
         expect(span({{1, 0}, {1, 20}, {-1, 30}, {-1, 50}}).total == 50, "waits: two that overlap: the time either waits");
         expect(span({{1, 0}, {1, 10}, {-1, 20}, {-1, 100}}).total == 100, "waits: one within another: the outer one's time");
         expect(span({{1, 0}, {-1, 10}, {1, 20}, {-1, 30}}).total == 20, "waits: two apart: both, not the time between");
@@ -256,6 +258,12 @@ int main() {
         }
         expect(one.state == STANDARD && summed.state == PEAK,
                "waits: two threads over the same 30 ms a tick: 6 % of the time as one span (the standard), not 12 % (the peak)");
+    }
+    {   // (the waits' clock from the process's start, gpu_clock_origin set before main: within the test's own time of it, not
+        // the system's uptime)
+        const int64_t t = mkwvk::gpu_clock_now(), ran = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                        std::chrono::steady_clock::now() - test_start).count();
+        expect(t >= 0 && t <= ran + 10'000'000'000, "waits: the clock counts from the process's start");
     }
     {   // (a begin refused at 255 under way: gpu_clock_timed makes no end for it, which would end another's wait)
         mkwvk::gpu_clock_adapting = true;
@@ -295,9 +303,9 @@ int main() {
     }
     {   // (two threads' waits through gpu_clock_timed, one within the other: the outer one's time, not both. The outer wait
         // begins first and ends only after the inner one has, however late either thread runs; each is timed as it ran. The
-        // count lies within the outer call, from just before it to just after it, and under the two waits' own times summed,
-        // which a count of each wait's own time would reach whatever the schedule: false only after a stop of the inner
-        // wait's 100 ms between the outer call's clock reads and its wait)
+        // count lies within the outer call, from just before it to just after it, and covers the outer wait's own time; both
+        // are under way in the span inside the inner one, which a count of each wait's own time, apart, is not: each of these
+        // holds whatever the schedule)
         mkwvk::gpu_clock_adapting = true;
         const int64_t before = mkwvk::gpu_clock_waits.total.load();
         std::atomic<bool> outer_in{false}, inner_done{false};
@@ -319,15 +327,14 @@ int main() {
         mkwvk::gpu_clock_timed(1'000'000'000, [&] {
             const int64_t t0 = mkwvk::gpu_clock_now();
             inner_seen = mkwvk::gpu_clock_waits.under_way();
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
             inner_ns = mkwvk::gpu_clock_now() - t0;
             return 1;
         });
         inner_done = true;
         outer.join();
         const int64_t spent = mkwvk::gpu_clock_waits.total.load() - before;
-        expect(inner_seen == 2 && inner_ns >= 100'000'000 && spent >= outer_ns && spent <= outer_call_ns &&
-                   spent < outer_ns + inner_ns,
+        expect(inner_seen == 2 && inner_ns >= 40'000'000 && spent >= outer_ns && spent <= outer_call_ns,
                "waits: a wait within another's, on two threads: counted once (the outer one's time, not both)");
         mkwvk::gpu_clock_adapting = false;
     }

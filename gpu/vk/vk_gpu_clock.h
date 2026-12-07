@@ -15,8 +15,12 @@ extern std::atomic<bool> gpu_clock_adapting;
 /// (the same) the game's waits for the GPU as one span (gpu_clock.h WaitSpan): begun and ended by the game's threads as they
 /// wait, without a lock; its total, the time waited so far in ns, read by the rule's thread
 inline gpu_clock::WaitSpan gpu_clock_waits;
+/// The waits' clock: ns from the process's start (gpu_clock_origin, set before main), so WaitSpan's 56 bits of it last 834 days
+/// of the game running, whatever the system's uptime or its steady clock's origin
+inline const std::chrono::steady_clock::time_point gpu_clock_origin = std::chrono::steady_clock::now();
 inline int64_t gpu_clock_now() {
-    return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto since = std::chrono::steady_clock::now() - gpu_clock_origin;
+    return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(since).count();
 }
 /// One of the game's waits for the GPU (vk_replay.cpp game_wait: nvnSyncWait's; game_skip_tail_wait: the frame limiter's),
 /// timed while the clock follows them, whatever it answers: the frame limiter's -1 after a part of a wait too (no part to

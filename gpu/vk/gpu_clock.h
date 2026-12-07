@@ -193,22 +193,24 @@ struct Adapt {
 /// counts whole in the tick it ends in, as Adapt says. A time before the last one (another thread's clock read late) counts
 /// nothing, and a begin's from the last end then: the clock is read before the word is changed, so a thread may come to it
 /// with a time from before another's whole wait, which must not count twice. Without a lock: one word holds the waits
-/// under way (its top 8 bits) and the last begin or end (its low 56 bits:
-/// the clock modulo 2^56, a time later than another where their difference is under half of that, so the count goes on
-/// where the clock crosses 2^56), changed by compare-and-swap, and the time each change counts is the word's own, so no two
+/// under way (its top 8 bits) and the last begin or end (its low 56 bits: the times are ns from the process's start,
+/// vk_gpu_clock.h gpu_clock_now, under 2^56 for 834 days of the game running; a time past that is held there, and nothing
+/// more is counted), changed by compare-and-swap, and the time each change counts is the word's own, so no two
 /// count the same time. A game thread whose fence is done then never waits for another's bookkeeping (under a lock, one
 /// taken by a thread the scheduler stopped would hold it up, and count that time as the GPU's). What is counted, each clock
 /// read coming just before its swap: no less than the time some wait was under way from its begin's swap to its end's clock
 /// read, and no more than the time one was from its begin's clock read to its end's swap, each instant once. A thread stopped
 /// between a read and its swap may so count its stop as a wait, as a timer read around any call counts the caller's stops (the
-/// lock this replaced, taken after the wait answered, did too). A wait's time is added at the changes, so a total added just
-/// after the rule's thread read it counts in the next tick, as a wait that ends just after a tick does. begin answers -1 at 255
-/// waits under way (the game has far fewer threads): that wait is not counted, and no end is made for it (vk_gpu_clock.h
-/// gpu_clock_timed). begin and end otherwise answer the time they counted
+/// lock this replaced, taken after the wait answered, did too). A wait's time is added at the changes, after the swap, so a
+/// total added just after the rule's thread read it counts in the next tick, as a wait that ends just after a tick does; and a
+/// thread stopped between its swap and its add brings its share in the tick it runs again, as one stopped between its wait's
+/// answer and its end's swap does (the rule reads the waits as they end: a wait longer than a tick counts at its end too).
+/// begin answers -1 at 255 waits under way (the game has far fewer threads): that wait is not counted, and no end is made for
+/// it (vk_gpu_clock.h gpu_clock_timed). begin and end otherwise answer the time they counted
 struct WaitSpan {
     static constexpr int kTimeBits = 56;
     static constexpr uint64_t kTimeMask = (uint64_t{1} << kTimeBits) - 1, kMaxUnderWay = 255;
-    std::atomic<uint64_t> word{0};   // (waits under way << kTimeBits | the last begin or end; 0: none yet)
+    std::atomic<uint64_t> word{0};   // (waits under way << kTimeBits | the last begin or end)
     std::atomic<int64_t> total{0};
     /// A wait begun at t: the time counted (0 or more), or -1 with kMaxUnderWay under way (not counted: no end for it)
     int64_t begin(int64_t t) { return change(t, true); }
@@ -218,15 +220,14 @@ struct WaitSpan {
 
 private:
     int64_t change(int64_t t, bool begin) {
-        const uint64_t at = uint64_t(t) & kTimeMask;
+        const uint64_t at = t <= 0 ? 0 : std::min(uint64_t(t), kTimeMask);   // (ns from the process's start; held at 2^56 - 1)
         uint64_t old = word.load(std::memory_order_relaxed), next;
         int64_t counted;
         do {
             const uint64_t n = old >> kTimeBits, since = old & kTimeMask;
             if (begin ? n == kMaxUnderWay : n == 0) return -1;   // (an end with no begin: nothing under way)
-            const uint64_t d = (at - since) & kTimeMask;          // (at after since, modulo 2^56)
-            const bool later = old == 0 || (d != 0 && d < kTimeMask / 2);   // (the first time of all is taken as it is)
-            counted = n > 0 && later ? int64_t(d) : 0;
+            const bool later = at > since;
+            counted = n > 0 && later ? int64_t(at - since) : 0;
             next = (begin ? n + 1 : n - 1) << kTimeBits | (later ? at : since);
         } while (!word.compare_exchange_weak(old, next, std::memory_order_relaxed, std::memory_order_relaxed));
         if (counted) total.fetch_add(counted, std::memory_order_relaxed);

@@ -218,3 +218,35 @@ fn wrong_exit_is_compared_once_and_abandoned_predictions_remain_counted() {
     let after = stats::rotation_checks();
     assert_eq!(after, [before[0] + 3, before[1] + 1, before[2] + 1]);
 }
+
+unsafe extern "C" fn seen_rotation(args: &Args, result: &mut ResultBits) -> i32 {
+    crate::tests::SEEN.set(native_hook::fp::mxcsr());
+    // SAFETY: the callback's local structures, as the real kernel takes them.
+    unsafe { bounds_rot_80021ca0(args, result) }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn on_a_game_threads_float_control_the_kernel_runs_at_its_proofs_and_the_callers_comes_back() {
+    use crate::tests::{AtWord, GAME_WORD, SEEN};
+    use native_hook::fp::{DEFAULT, mxcsr};
+    let _lock = TEST.lock().unwrap();
+    KERNEL.set(seen_rotation);
+    let base = 1 << 36;
+    let mut got = Vec::new();
+    for word in [DEFAULT, GAME_WORD] {
+        let mut c = sample(base, "1", false);
+        SEEN.set(0);
+        let at = AtWord::set(word);
+        let taken = fire(COUNTER.1, &mut c);
+        let after = mxcsr();
+        drop(at);
+        assert_eq!(after, word, "the caller's word back");
+        assert_eq!(SEEN.get(), DEFAULT | (word & 0x3f), "the kernel entered at the default");
+        // (a build without FMA: the kernel declines, nothing written)
+        assert_eq!(taken, i32::from(has_fma_kernel()));
+        got.push((fake::marks(), fake::read(base, 4096), c.x, c.vreg, c.fpsr, c.n, c.z, c.c, c.v));
+    }
+    KERNEL.set(bounds_rot_80021ca0);
+    assert!(got[0] == got[1], "the same answer and bytes at {GAME_WORD:#x} as at {DEFAULT:#x}");
+}

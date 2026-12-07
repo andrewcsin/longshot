@@ -485,3 +485,99 @@ fn an_exited_worker_leaves_the_registry_and_keeps_its_counts_in_the_totals() {
     let line = lines.iter().rev().find(|(_, s)| s.contains("modelBox: calls")).expect("a bounds line").1.clone();
     assert!(line.contains(&format!(" answered {answered} ")), "{line}");
 }
+
+thread_local! {
+    /// The MXCSR the last planted kernel below was entered at.
+    pub(super) static SEEN: Cell<u32> = const { Cell::new(0) };
+}
+unsafe extern "C" fn seen_box(call: &ffi::BoxCall, result: &mut ffi::BoxResult) -> i32 {
+    SEEN.set(native_hook::fp::mxcsr());
+    // SAFETY: the callback's checked arguments, as the real kernel takes them.
+    unsafe { ffi::bounds_model_box_80ba37a0(call, result) }
+}
+unsafe extern "C" fn seen_sphere(call: &mut ffi::BoundingSphere) -> i32 {
+    SEEN.set(native_hook::fp::mxcsr());
+    // SAFETY: the callback's resolved sphere call, as the real kernel takes it.
+    unsafe { ffi::bounds_bsphere_800a8400(call) }
+}
+
+/// A game thread's MXCSR under FZ since #2235 (FTZ and DAZ), a flag (precision) raised.
+pub(super) const GAME_WORD: u32 = 0x9FC0 | 0x20;
+
+/// The test thread's MXCSR at a word until dropped; its own put back then (after a failed assert too).
+pub(super) struct AtWord(u32);
+impl AtWord {
+    pub(super) fn set(word: u32) -> Self {
+        let own = native_hook::fp::mxcsr();
+        // SAFETY: a valid word; the thread's own is put back on drop.
+        unsafe { native_hook::fp::set_mxcsr(word) };
+        Self(own)
+    }
+}
+impl Drop for AtWord {
+    fn drop(&mut self) {
+        // SAFETY: the word this thread had.
+        unsafe { native_hook::fp::set_mxcsr(self.0) };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn on_a_game_threads_float_control_both_kernels_run_at_their_proofs_and_the_callers_comes_back() {
+    use native_hook::fp::{DEFAULT, mxcsr};
+    let _lock = TEST.lock().unwrap();
+    BOX_KERNEL.set(seen_box);
+    BSPHERE_KERNEL.set(seen_sphere);
+    let base = 1 << 36;
+    let near_one = f32::from_bits(1f32.to_bits() - 1);
+    for id in 0..2 {
+        let mut got = Vec::new();
+        for word in [DEFAULT, GAME_WORD] {
+            setup("1", base);
+            let mut c = if id == 0 { populated_box(base) } else { arguments(id, base) };
+            SEEN.set(0);
+            let at = AtWord::set(word);
+            let answered = fire(id, &mut c);
+            let after = mxcsr();
+            drop(at);
+            assert_eq!((answered, after), (1, word), "piece {id}: answered, the caller's word back");
+            assert_eq!(SEEN.get(), DEFAULT | (word & 0x3f), "piece {id}: the kernel entered at the default");
+            got.push((fake::marks(), fake::read(base, SIZE), c.x, c.vreg, c.fpsr, c.n, c.z, c.c, c.v));
+        }
+        assert!(got[0] == got[1], "piece {id}: the same answer and bytes at {GAME_WORD:#x} as at {DEFAULT:#x}");
+    }
+    // The FZ round-up class (both_fresh_kernels_decline_a_product_that_rounds_up_under_fz) is declined at the game
+    // thread's word too, nothing written.
+    for id in 0..2 {
+        setup("1", base);
+        let mut c = if id == 0 { populated_box(base) } else { arguments(id, base) };
+        let (min, near) = if id == 0 { (2300, 2020) } else { (1024, 1280) };
+        fake::write(base + min, &f32::MIN_POSITIVE.to_le_bytes());
+        fake::write(base + near, &near_one.to_le_bytes());
+        let at = AtWord::set(GAME_WORD);
+        let answered = fire(id, &mut c);
+        let after = mxcsr();
+        drop(at);
+        assert_eq!((answered, after), (0, GAME_WORD), "piece {id}: the class declined at the game thread's word");
+        assert!(fake::marks().is_empty());
+    }
+    // Check mode: the kernel at the default, the lifted routine at the thread's word.
+    for (id, piece) in PIECES.iter().enumerate() {
+        setup("check", base);
+        let mut c = if id == 0 { populated_box(base) } else { arguments(id, base) };
+        let lifted = std::rc::Rc::new(Cell::new(0));
+        let l = lifted.clone();
+        fake::add_function(piece.entry, move |args| {
+            l.set(mxcsr());
+            host_sys::call::CallResult { x0: args[0], ..Default::default() }
+        });
+        SEEN.set(0);
+        let at = AtWord::set(GAME_WORD);
+        assert_eq!(fire(id, &mut c), 1);
+        let after = mxcsr();
+        drop(at);
+        assert_eq!((SEEN.get(), lifted.get(), after), (DEFAULT | 0x20, GAME_WORD, GAME_WORD), "piece {id}");
+    }
+    BOX_KERNEL.set(ffi::bounds_model_box_80ba37a0);
+    BSPHERE_KERNEL.set(ffi::bounds_bsphere_800a8400);
+}

@@ -273,8 +273,12 @@ pub fn compute(model: u64, out: u64, flags: u32, stack: u64, fz: i32) -> Result<
         let kernel = super::tests::BOX_KERNEL.get();
         #[cfg(not(test))]
         let kernel = ffi::bounds_model_box_80ba37a0;
-        // SAFETY: the selected inputs and all pointers the kernel follows refer to the private allocation.
-        if unsafe { kernel(&private, &mut result) } == 0 {
+        // At the float control the kernel's proof had (native_hook::fp), the caller's put back after.
+        let done = native_hook::fp::at_default(|| {
+            // SAFETY: the selected inputs and all pointers the kernel follows refer to the private allocation.
+            unsafe { kernel(&private, &mut result) }
+        });
+        if done == 0 {
             return Err(match result.why {
                 1 => Error::Range,
                 2 => Error::Alias,

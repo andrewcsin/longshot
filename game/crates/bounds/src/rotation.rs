@@ -151,8 +151,12 @@ impl Answer {
         let kernel = KERNEL.get();
         #[cfg(not(test))]
         let kernel = bounds_rot_80021ca0;
-        // SAFETY: both C-layout structures are local and the kernel writes only result.
-        if unsafe { kernel(&args, &mut result) } == 0 {
+        // At the float control the kernel's proof had (native_hook::fp), the caller's put back after.
+        let done = native_hook::fp::at_default(|| {
+            // SAFETY: both C-layout structures are local and the kernel writes only result.
+            unsafe { kernel(&args, &mut result) }
+        });
+        if done == 0 {
             return Err(Error::Float);
         }
         if !matches!(result.ends, ACOS | ZERO) {

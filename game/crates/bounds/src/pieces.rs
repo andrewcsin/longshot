@@ -151,8 +151,12 @@ pub fn bounding_sphere(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Outpu
         let kernel = super::tests::BSPHERE_KERNEL.get();
         #[cfg(not(test))]
         let kernel = ffi::bounds_bsphere_800a8400;
-        // SAFETY: every selected pointer addresses the private buffer for the duration of this call.
-        if unsafe { kernel(&mut call) } == 0 {
+        // At the float control the kernel's proof had (native_hook::fp), the caller's put back after.
+        let done = native_hook::fp::at_default(|| {
+            // SAFETY: every selected pointer addresses the private buffer for the duration of this call.
+            unsafe { kernel(&mut call) }
+        });
+        if done == 0 {
             return Err(match call.why {
                 1 => Error::Range,
                 2 => Error::Alias,
@@ -166,8 +170,11 @@ pub fn bounding_sphere(cx: &mut SiteCx, fz: i32, check: bool, frame: &mut [Outpu
             let at = (crate::shadow::STACK - STACK_RESIDUE) as usize;
             input::copy(sp - STACK_RESIDUE, &mut bytes[at..at + 12])?;
             bytes[crate::shadow::OUT..crate::shadow::OUT + RECORD_SIZE].copy_from_slice(&out.expected);
-            // SAFETY: the private graph and all its ranges are unchanged.
-            if unsafe { kernel(&mut call) } == 0 {
+            let done = native_hook::fp::at_default(|| {
+                // SAFETY: the private graph and all its ranges are unchanged.
+                unsafe { kernel(&mut call) }
+            });
+            if done == 0 {
                 return Err(Error::Other);
             }
         }

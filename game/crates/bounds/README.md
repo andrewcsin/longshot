@@ -29,6 +29,10 @@ The Off column is the branch with the callback disabled, as `HOS_NATIVE_BOUNDS=0
 
 In the game (2026-12-06), every native area merged and every switch at `check` ran 0 mismatches in child Market and child Kakariko, a few minutes each. The CPU A/B at a 60 fps cap, with process CPU split by side, measured bounds at +0.17%. That is within the A/A noise of about ±1%: the game shows no measurable gain or loss from bounds.
 
+## The float control
+
+Each hook calls its kernel inside `native_hook::fp::at_default`: MXCSR at its default word (`0x1F80`, the caller's flags kept) for the call, the caller's whole word put back after. Since `LONGSHOT_FP_NATIVE` (#2235) a game thread's MXCSR follows FPCR.FZ, `0x9FC0` (FTZ and DAZ) while the game runs with FZ. The kernels take FZ as an argument and never set MXCSR themselves (model box only saves and restores it), so without the guard they would compute under a word their offline proofs never entered them at. The guard is one a kernel call, around the whole kernel: model box's meshes and bounding sphere's spheres are looped inside it. Bounding sphere's check-mode replay of a replaced record is a second kernel call, guarded the same way. The guard holds in on and check mode alike, and check mode's lifted run stays outside it, at the thread's word. Rotation's widening of matrix entries into the registers it hands back is Rust outside the kernel, at the thread's word, as the offline rerun at the game thread's word (2026-12-07) ran it. Tests run each hook at `0x9FC0` and at `0x1F80` and find the same answer and bytes, the kernel entered at the default, and the caller's word back.
+
 ## Working stack and bounding-sphere padding
 
 The model-box speed pass handles pairs of bones and repeats just the meshes that need exact software arithmetic. Before guarded reads, the production hook measured 394 ns per call on the ordinary kit models and 16,720 ns on the mixed replay, against 2,720 and 2,144 ns respectively for pinned main. [Model-box measurements](../../../docs/dev/reference/native-bounds/README.md#model-box-measurements)

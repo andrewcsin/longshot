@@ -9,9 +9,9 @@ is held. The source is checked for the lock held around vkGetPipelineCacheData a
 wait for a generation's users would wait for a build that waits for the lock (tests/test_pipeline_play_cache.py lock-users
 runs that save against such a build).
 
-The own caches' save (own_pipeline_cache_save, XeSS's and FSR 4's, which xess_close runs at the window's close) is cut out
-too, with play_file_write and stand-ins for the driver and the file: with the lock on and a build that does not end it gives
-up within kFetchQueueMs, shortened here, rather than hold the close until the build ends; with no build it writes the file.
+XeSS's close uses own_pipeline_cache_save, cut out with play_file_write and stand-ins for the driver and the file.
+With the lock on, a build started before any of the three fetches makes the save give up within kFetchQueueMs
+(shortened here) without publishing or updating the saved size. With no build it writes the file.
 
 python -I -B tests/test_pcache_fetch_lock.py [--cxx g++]
 """
@@ -47,10 +47,12 @@ struct Dev { Policy policy; void* device; } dev{{env_on("RX_VK_PCACHE_FETCH_LOCK
 
 # (own_pipeline_cache_save and play_file_write's driver and file: a cache of 64 bytes, its data fetches and files written counted)
 SAVE_HEAD = r'''
+#include <functional>
 #include <vector>
 typedef int VkResult;
 enum { VK_SUCCESS = 0 };
 int data_calls = 0, files_published = 0;
+std::function<void()> after_initial_size_query, after_file_allocated;
 VkResult vkGetPipelineCacheData(void*, VkPipelineCache, size_t* n, void* data) {
     data_calls++;
     if (data) std::memset(data, 1, *n);
@@ -59,12 +61,19 @@ VkResult vkGetPipelineCacheData(void*, VkPipelineCache, size_t* n, void* data) {
 }
 struct PipelineCacheFile {
     std::vector<char> bytes;
-    static PipelineCacheFile writable(const std::string&, size_t n) { return {std::vector<char>(n)}; }
+    static PipelineCacheFile writable(const std::string&, size_t n) {
+        PipelineCacheFile file{std::vector<char>(n)};
+        if (after_file_allocated) after_file_allocated();
+        return file;
+    }
     bool empty() const { return bytes.empty(); }
     char* data() { return bytes.data(); }
     bool publish(size_t) { return ++files_published, true; }
 };
-std::string cache_path(const char* name) { return name; }
+std::string cache_path(const char* name) {
+    if (after_initial_size_query) after_initial_size_query();
+    return name;
+}
 bool pcache_load_off() { return false; }
 '''
 
@@ -78,7 +87,8 @@ int main(int argc, char** argv) {
         PcacheFetch fetch(kFetchPollMs, false);
         CHECK(fetch.held());
         size_t saved = 0;
-        CHECK(own_pipeline_cache_save(cache, "own.bin", &saved) && saved == 64 && files_published == 1);
+        CHECK(own_pipeline_cache_save(cache, "own.bin", &saved, kFetchQueueMs, nullptr) &&
+              saved == 64 && files_published == 1);
         return 0;
     }
     std::atomic<int> stage{0};
@@ -129,27 +139,41 @@ int main(int argc, char** argv) {
         }
         slow.join();
     }
-    {   // (the window's close saves XeSS's own cache, xess_close, while a build does not end, a compute build in Intel's
-        // compiler: the save gives up within its bound, the close goes on; it waited for the build, 5 s here, minutes on Intel: 389 s measured on a UHD Graphics)
+    // (a compute build can outlast the close's fetch bound: 389 s measured on an Intel UHD Graphics)
+    const char* phases[] = {"initial size query", "file size query", "file data fetch"};
+    for (int phase = 0; phase < 3; phase++) {
         std::atomic<bool> held{false}, done{false};
-        std::thread stuck([&] {
-            PcacheUse u(cache);
-            held = true;
-            for (const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-                 !done.load() && std::chrono::steady_clock::now() < until;)
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        });
-        while (!held.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        size_t saved = 0;
+        std::thread stuck;
+        const auto start_build = [&] {
+            stuck = std::thread([&] {
+                PcacheUse u(cache);
+                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                held = true;
+                while (!done.load() && std::chrono::steady_clock::now() < until)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            });
+            while (!held.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        };
+        if (phase == 0) start_build();
+        if (phase == 1) after_initial_size_query = start_build;
+        if (phase == 2) after_file_allocated = start_build;
+        data_calls = 0;
+        size_t saved = 32;
+        const char* timeout = nullptr;
         const auto t0 = std::chrono::steady_clock::now();
-        const bool wrote = own_pipeline_cache_save(cache, "own.bin", &saved);
+        const bool wrote = own_pipeline_cache_save(cache, "own.bin", &saved, kFetchQueueMs, &timeout);
         const auto waited = std::chrono::steady_clock::now() - t0;
+        after_initial_size_query = after_file_allocated = nullptr;
         done = true;
+        CHECK(stuck.joinable());
         stuck.join();
         CHECK(waited < std::chrono::milliseconds(3000));   // (the bound, not the build's end)
-        CHECK(!wrote && !saved && !data_calls && !files_published);   // (no fetch alongside the build)
-        CHECK(own_pipeline_cache_save(cache, "own.bin", &saved) && saved == 64 && files_published == 1);   // (no build: written)
+        CHECK(timeout && !std::strcmp(timeout, phases[phase]));
+        CHECK(!wrote && saved == 32 && data_calls == phase && !files_published);
     }
+    size_t saved = 32;
+    CHECK(own_pipeline_cache_save(cache, "own.bin", &saved, kFetchQueueMs, nullptr) &&
+          saved == 64 && files_published == 1);
     std::printf("ok\n");
     return 0;
 }
@@ -195,17 +219,15 @@ def main():
     assert "create_cached(guarded_graphics_held, ci, pl)" in draw and "create_cached(guarded_compute_held, ci, pl)" in draw
     assert "guarded_compute(pcache," not in draw, "a build with pcache that does not hold it from a fetch"
     xess = (ROOT / "gpu/vk/vk_xess.cpp").read_text(encoding="utf-8")
-    assert "own_pipeline_cache_save(own_cache_handle" in cut(xess, "void xess_close() {", "\n}\n"), \
+    close = cut(xess, "void xess_close() {", "\n}\n")
+    assert "own_pipeline_cache_save(own_cache_handle" in close and "pipeline_cache_close_wait_ms(), &fetch_timeout" in close, \
         "xess_close does not save XeSS's cache through own_pipeline_cache_save, whose bound this checks"
+    assert "int pipeline_cache_close_wait_ms() { return kFetchQueueMs; }" in draw
     # (the close's bound, kFetchQueueMs, shortened: the program runs in a second, not in 10)
     queue_ms = "constexpr int kFetchQueueMs = 10000;"
     assert queue_ms in lock, "kFetchQueueMs changed: update the shortened copy below"
     lock = lock.replace(queue_ms, "constexpr int kFetchQueueMs = 300;")
     own_save = cut(draw, "bool own_pipeline_cache_save(", "\n}\n") + "\n}\n"
-    # (the program below gives up at the first fetch, so it never reaches the file's write: its own bound is checked here)
-    assert "play_file_write(cache, cache_path(name), kFetchQueueMs)" in own_save, \
-        "own_pipeline_cache_save's file write waits for the builds without a bound (play_file_write's default)"
-    assert "PcacheFetch fetch(kFetchQueueMs, true);" in own_save and "PcacheFetch fetch(-1" not in own_save
     with tempfile.TemporaryDirectory(prefix="pcache-fetch-") as tmp:
         source, exe = Path(tmp) / "check.cpp", Path(tmp) / "check.exe"
         source.write_text(HEAD + lock + SAVE_HEAD + write + "\n}\n" + own_save + MAIN, encoding="utf-8")

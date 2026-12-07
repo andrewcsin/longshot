@@ -23,6 +23,7 @@ use build_core::report::{Event, Reporter};
 use build_core::{Error, IoContext, Result, fsx};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -182,6 +183,13 @@ impl Seeded {
     }
 }
 
+const XESS_CACHE: &str = "longshot_xess_pipelines.bin";
+pub(crate) const XESS_CACHE_SIDECAR_FEATURE: &str = "xess_cache_sidecar_v1";
+
+fn xess_cache_sidecar_supported(game: &Path) -> bool {
+    folder::Record::read(game).is_ok_and(|r| r.features.iter().any(|f| f == XESS_CACHE_SIDECAR_FEATURE))
+}
+
 /// The renderer's cache files a runtime seeds, publishes and gives back (gpu/vk, `cache_path`'s): what a preparation or
 /// a run makes that any folder of the same [`CacheStamp`] and drivers can use. Besides them, the pipeline cache's play
 /// files (`longshot_vk_pipelines_play_<n>.bin`).
@@ -208,7 +216,7 @@ const SHARED: [&str; 23] = [
     "longshot_vk_pipelines.base",
     "longshot_textures_drawn.bin",
     "longshot_fsr4_pipelines.bin",
-    "longshot_xess_pipelines.bin",
+    XESS_CACHE,
 ];
 
 /// The renderer's files in the cache folder that are the folder's own, never shared: its driver's faults (the programs
@@ -280,14 +288,66 @@ pub(crate) fn clone_file(from: &Path, to: &Path) -> std::io::Result<()> {
     made
 }
 
-/// The renderer's lock of cache unit `path` (`<path>.lock`, gpu/vk/vk_progcache.cpp), taken when there is one (held
-/// until the file is dropped). An error when it can't be: a running game holds it.
-fn renderer_lock(path: &Path) -> std::io::Result<Option<File>> {
-    let Ok(file) = File::options().read(true).write(true).open(folder::with_suffix(path, ".lock")) else {
-        return Ok(None);
+/// The renderer's lock of cache unit `path` (`<path>.lock`, vk_progcache.cpp and vk_xess.cpp), held until the file
+/// is dropped. For XeSS, create the sidecar even when there is no cache yet so renderer startup cannot race a transfer.
+fn renderer_lock(path: &Path) -> io::Result<Option<File>> {
+    let mut options = File::options();
+    options.read(true).write(true);
+    let lock = folder::with_suffix(path, ".lock");
+    let file = if path.file_name().is_some_and(|name| name == XESS_CACHE) {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 3); // FILE_SHARE_READ | FILE_SHARE_WRITE
+        options.create(true).truncate(false).open(lock)?
+    } else {
+        let Ok(file) = options.open(lock) else {
+            return Ok(None);
+        };
+        file
     };
     file.try_lock()?;
     Ok(Some(file))
+}
+
+/// The version-one Vulkan cache header (see pcache_file_read), excluding the header length.
+/// A malformed cache yields `Ok(None)`. I/O errors are returned separately.
+fn vulkan_cache_identity(path: &Path, size: u64) -> io::Result<Option<[u8; 28]>> {
+    let mut header = [0; 32];
+    File::open(path)?.read_exact(&mut header[..size.min(32) as usize])?;
+    if size <= 32 {
+        return Ok(None);
+    }
+    let header_len = u64::from(u32::from_le_bytes(header[..4].try_into().unwrap()));
+    if !(32..=size).contains(&header_len) || header[4..8] != 1u32.to_le_bytes() {
+        return Ok(None);
+    }
+    Ok(Some(header[4..].try_into().unwrap()))
+}
+
+/// Validate both XeSS caches under their sidecar locks. A valid source can replace a malformed destination at any size.
+/// Keep a valid destination unless the source is compatible and larger or as large and newer.
+fn xess_replacement_ok(from: &Path, to: &Path) -> bool {
+    let Ok(src) = from.symlink_metadata() else { return false };
+    if !src.is_file() {
+        return false;
+    }
+    let Ok(Some(src_id)) = vulkan_cache_identity(from, src.len()) else { return false };
+    let dst = match to.symlink_metadata() {
+        Ok(dst) if dst.is_file() => dst,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return true,
+        _ => return false,
+    };
+    match vulkan_cache_identity(to, dst.len()) {
+        Ok(None) => true,
+        Ok(Some(dst_id)) if src_id == dst_id => {
+            src.len() > dst.len()
+                || (src.len() == dst.len()
+                    && src.modified().ok().zip(dst.modified().ok()).is_some_and(|(s, d)| s > d))
+        }
+        _ => false,
+    }
 }
 
 /// The cache unit of file `name`: an index (`.idx`) goes with its data (`.bin`), whose renderer lock covers both;
@@ -298,7 +358,8 @@ fn unit_of(name: &str) -> String {
 
 /// The cache files of `from` whose unit ([`unit_of`]) `to` (another folder's [`cache_files`]) should take: a unit none
 /// of whose files `to` has larger, and one of which it lacks, has smaller, or has as large and older. A cache never
-/// shrinks, and an index never goes without its data. By unit, the names of its files.
+/// shrinks, and an index never goes without its data. XeSS is always considered: its destination may be malformed,
+/// which is checked under the sidecar locks in [`xess_replacement_ok`]. By unit, the names of its files.
 fn units_to_take(
     from: &BTreeMap<String, (u64, SystemTime)>,
     to: &BTreeMap<String, (u64, SystemTime)>,
@@ -309,7 +370,10 @@ fn units_to_take(
     }
     // (an index whose data this side lacks is no unit to take)
     units.retain(|unit, _| from.contains_key(unit));
-    units.retain(|_, names| {
+    units.retain(|unit, names| {
+        if unit == XESS_CACHE {
+            return true;
+        }
         let mut gains = false;
         for name in names.iter() {
             let (size, time) = from[name];
@@ -369,7 +433,14 @@ fn drop_caches(cache: &Path) -> usize {
     let mut n = 0;
     for e in fs::read_dir(cache).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if e.file_type().is_ok_and(|t| t.is_file()) && !name.ends_with(".lock") && fs::remove_file(e.path()).is_ok() {
+        let path = e.path();
+        let _lock = if name == XESS_CACHE {
+            let Ok(lock) = renderer_lock(&path) else { continue };
+            lock
+        } else {
+            None
+        };
+        if e.file_type().is_ok_and(|t| t.is_file()) && !name.ends_with(".lock") && fs::remove_file(path).is_ok() {
             n += 1;
         }
     }
@@ -381,19 +452,33 @@ fn fill(cache: &Path, from: &Path) -> Vec<String> {
     let mut cloned = Vec::new();
     for name in cache_files(from).into_keys() {
         let to = cache.join(&name);
-        if to.symlink_metadata().is_err() && clone_file(&from.join(&name), &to).is_ok() {
+        let src = from.join(&name);
+        let _locks = if name == XESS_CACHE {
+            let (Ok(src_lock), Ok(dst_lock)) = (renderer_lock(&src), renderer_lock(&to)) else { continue };
+            if !src.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            (src_lock, dst_lock)
+        } else {
+            (None, None)
+        };
+        if to.symlink_metadata().is_err() && clone_file(&src, &to).is_ok() {
             cloned.push(name);
         }
     }
     cloned
 }
 
-/// `cache`'s cache units that the shared shader cache folder `shared` lacks, or has smaller, or as large and older (a
-/// shared file is never made smaller: [`units_to_take`]), each whole (an index with its data), cloned there
+/// `cache`'s cache units that the shared shader cache folder `shared` lacks, has smaller, or has as large and older,
+/// plus any replacement for a malformed XeSS cache ([`units_to_take`]). Each unit (an index with its data) is cloned there
 /// ([`clone_file`]: each whole or not at all), under the folder's preparation lock (a builder preparing there holds it:
 /// nothing is published then). A unit whose renderer lock a running game holds, on either side, is left as it is. A
 /// failure is a warning, never the run's. The names published.
 pub fn publish(cache: &Path, shared: &Path, r: &Reporter) -> Vec<String> {
+    publish_caches(cache, shared, true, r)
+}
+
+fn publish_caches(cache: &Path, shared: &Path, xess: bool, r: &Reporter) -> Vec<String> {
     let not = |why: String| {
         r.warn(
             "shader_cache_not_published",
@@ -412,9 +497,15 @@ pub fn publish(cache: &Path, shared: &Path, r: &Reporter) -> Vec<String> {
     };
     let (mut published, mut failed) = (Vec::new(), Vec::new());
     for (unit, names) in units_to_take(&cache_files(cache), &cache_files(shared)) {
+        if unit == XESS_CACHE && !xess {
+            continue;
+        }
         let (Ok(_ours), Ok(_theirs)) = (renderer_lock(&cache.join(&unit)), renderer_lock(&shared.join(&unit))) else {
             continue;
         };
+        if unit == XESS_CACHE && !xess_replacement_ok(&cache.join(&unit), &shared.join(&unit)) {
+            continue;
+        }
         for name in names {
             match clone_file(&cache.join(&name), &shared.join(&name)) {
                 Ok(()) => published.push(name),
@@ -455,13 +546,14 @@ fn check_apart(dir: &Path, base: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `--give-back`: `runtime`'s cache units that `base`'s `cache/` lacks, or has smaller, or as large and older (a run of
-/// the runtime made or grew them; never a smaller one: [`units_to_take`]), each whole (an index with its data) under
-/// the renderer's lock of the unit on both sides (a unit a running game holds is skipped and said), cloned into it
-/// ([`clone_file`]: never through a link in either folder), under the base's game folder lock; then the runtime's
-/// caches published into `shared`, the PC's shared shader cache folder for its stamp ([`CacheStamp::shared`],
+/// `--give-back`: `runtime`'s cache units that `base`'s `cache/` lacks, has smaller, or has as large and older, plus any
+/// replacement for a malformed XeSS cache ([`units_to_take`]). Each unit (an index with its data) is cloned into the base
+/// ([`clone_file`]: never through a link in either folder), under its game folder lock and both renderers' locks for the
+/// unit (a unit a running game holds is skipped and said). Then the runtime's caches are published into `shared`, the PC's
+/// shared shader cache folder for its stamp ([`CacheStamp::shared`],
 /// [`publish`]). Refused unless the two are of one known [`CacheStamp`]: caches of another translator or format are no
-/// good to the base. What was given back is said.
+/// good to the base. Giving XeSS's cache back to the base requires both renderers to support the sidecar lock.
+/// Publishing it to the shared store requires that support from the runtime's renderer. What was given back is said.
 pub fn give_back(runtime: &Path, base: &Path, shared: Option<&Path>, r: &Reporter) -> Result<()> {
     let (runtime, base) = (layout::game_folder(runtime), layout::game_folder(base));
     for dir in [&runtime, &base] {
@@ -470,6 +562,16 @@ pub fn give_back(runtime: &Path, base: &Path, shared: Option<&Path>, r: &Reporte
         }
     }
     check_apart(&runtime, &base)?;
+    let _lock = build_core::lock::GameLock::take(&base)?;
+    let (from, to) = (runtime.join("cache"), base.join("cache"));
+    // Keep both installations stable while checking their renderer capabilities and transferring XeSS's cache.
+    let base_xess = xess_cache_sidecar_supported(&base);
+    let runtime_lock = if from.join(XESS_CACHE).is_file() && (base_xess || shared.is_some()) {
+        build_core::lock::GameLock::take(&runtime).ok()
+    } else {
+        None
+    };
+    let runtime_xess = runtime_lock.is_some() && xess_cache_sidecar_supported(&runtime);
     let (ours, theirs) = (CacheStamp::of_folder(&runtime), CacheStamp::of_folder(&base));
     if ours.as_ref().is_none_or(|s| s.format.is_none()) || ours != theirs {
         let said = |s: &Option<CacheStamp>| s.as_ref().map_or("unknown".to_string(), CacheStamp::text);
@@ -485,29 +587,33 @@ pub fn give_back(runtime: &Path, base: &Path, shared: Option<&Path>, r: &Reporte
             ),
         ));
     }
-    let _lock = build_core::lock::GameLock::take(&base)?;
-    let (from, to) = (runtime.join("cache"), base.join("cache"));
     let (mut given, mut held) = (Vec::new(), Vec::new());
     for (unit, names) in units_to_take(&cache_files(&from), &cache_files(&to)) {
+        if unit == XESS_CACHE && !(base_xess && runtime_xess) {
+            continue;
+        }
         let (Ok(_ours), Ok(_theirs)) = (renderer_lock(&from.join(&unit)), renderer_lock(&to.join(&unit))) else {
             held.push(unit);
             continue;
         };
+        if unit == XESS_CACHE && !xess_replacement_ok(&from.join(&unit), &to.join(&unit)) {
+            continue;
+        }
         for name in names {
             clone_file(&from.join(&name), &to.join(&name)).at(to.join(&name))?;
             given.push(name);
         }
     }
     r.log(if given.is_empty() {
-        format!("given back to {}: nothing (its caches have all of the runtime's)", base.display())
+        format!("given back to {}: nothing (no eligible cache units)", base.display())
     } else {
         format!("given back to {}: {}", base.display(), given.join(", "))
     });
     if !held.is_empty() {
-        r.log(format!("not given back, a running game holds them: {}", held.join(", ")));
+        r.log(format!("not given back, renderer locks unavailable: {}", held.join(", ")));
     }
     if let Some(shared) = shared {
-        publish(&from, shared, r);
+        publish_caches(&from, shared, runtime_xess, r);
     }
     Ok(())
 }
@@ -1091,6 +1197,70 @@ mod tests {
         drop(lock);
         give_back(&rt, &base, None, &quiet()).unwrap();
         assert_eq!(fs::read(base.join("cache/longshot_programs.idx")).unwrap(), b"its index");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn give_back_requires_xess_sidecar_support_and_a_compatible_unlocked_cache() {
+        let d = scratch("runtime-give-back-xess");
+        let (base, rt) = (d.join("base"), d.join("rt"));
+        game(&base, "t");
+        copy(&base, &rt).unwrap();
+        let (dst, src) = (base.join("cache").join(XESS_CACHE), rt.join("cache").join(XESS_CACHE));
+        fs::create_dir_all(src.parent().unwrap()).unwrap();
+        let cache = |size, uuid| {
+            let mut bytes = vec![0; size];
+            for (offset, field) in [(0, 32u32), (4, 1), (8, 0x8086), (12, 0x56a0)] {
+                bytes[offset..offset + 4].copy_from_slice(&field.to_le_bytes());
+            }
+            bytes[16..32].fill(uuid);
+            bytes
+        };
+        let original = cache(40, 1);
+        let compatible = cache(64, 1);
+        fs::write(&dst, &original).unwrap();
+        fs::write(&src, &compatible).unwrap();
+        let legacy = folder::Record::new("v1", &crate::options::GameSource::Nup(d.join("game.nup")), &[]);
+        let mut supports_sidecar = legacy.clone();
+        supports_sidecar.features.push(XESS_CACHE_SIDECAR_FEATURE.to_string());
+        let shared = d.join("shared");
+        supports_sidecar.write(&base).unwrap();
+        legacy.write(&rt).unwrap();
+        give_back(&rt, &base, Some(&shared), &quiet()).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), original);
+        assert!(!shared.join(XESS_CACHE).exists());
+        assert!(!folder::with_suffix(&dst, ".lock").exists());
+
+        legacy.write(&base).unwrap();
+        supports_sidecar.write(&rt).unwrap();
+        give_back(&rt, &base, Some(&shared), &quiet()).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), original);
+        assert_eq!(fs::read(shared.join(XESS_CACHE)).unwrap(), compatible);
+        assert!(!folder::with_suffix(&dst, ".lock").exists());
+        fs::remove_file(shared.join(XESS_CACHE)).unwrap();
+        supports_sidecar.write(&base).unwrap();
+
+        fs::write(&src, cache(64, 2)).unwrap();
+        give_back(&rt, &base, None, &quiet()).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), original);
+
+        for invalid in [cache(32, 1), vec![0; 64]] {
+            fs::write(&src, invalid).unwrap();
+            give_back(&rt, &base, Some(&shared), &quiet()).unwrap();
+            assert_eq!(fs::read(&dst).unwrap(), original);
+            assert!(!shared.join(XESS_CACHE).exists());
+        }
+
+        fs::write(&src, &compatible).unwrap();
+        let lock = File::options().read(true).write(true).open(folder::with_suffix(&dst, ".lock")).unwrap();
+        lock.lock().unwrap();
+        give_back(&rt, &base, None, &quiet()).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), original);
+        drop(lock);
+        fs::write(shared.join(XESS_CACHE), [0; 128]).unwrap();
+        give_back(&rt, &base, Some(&shared), &quiet()).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), compatible);
+        assert_eq!(fs::read(shared.join(XESS_CACHE)).unwrap(), compatible);
         fs::remove_dir_all(&d).unwrap();
     }
 

@@ -306,28 +306,28 @@ static void log_write(char **lines, int n) {
 /* (longshot) and the writer waits a little after the line it is woken for, so the lines of that time go out together: a few
    writes a second however many lines there are. A queue half full goes out at once, before a burst can fill it (a full
    queue has the thread that logs write the line itself). HOS_LOG_BATCH_MS=<ms> (default 250, at most 2000; 0: the lines
-   there are at each wake, as before). Nothing waiting is lost: every way out writes the queue first (log_flush,
-   log_crash_filter), and the writer holds no lock while it waits */
+   there are at each wake, as before; not a number: the default). Nothing waiting is lost: every way out writes the queue
+   first (log_flush, log_close, log_crash_begin), and the writer holds no lock while it waits. Read by the thread that
+   starts the writer, before it starts, and handed to it: on Linux the writer reading the environment itself could walk it
+   while game_main's setenv (--compile-shaders, --prepare-shaders) moves it */
 enum { LOG_BATCH_FULL = 1024 };
 static DWORD log_batch_ms(void) {
-    static int ms = -1;
-    if (ms < 0) {
-        const char *e = getenv("HOS_LOG_BATCH_MS");
-        const int v = e && *e ? atoi(e) : 250;
-        ms = v < 0 ? 0 : v > 2000 ? 2000 : v;
-    }
-    return (DWORD)ms;
+    const char *e = getenv("HOS_LOG_BATCH_MS");
+    if (!e || !*e) return 250;
+    char *end;
+    const long long v = strtoll(e, &end, 10);   /* (clamped before it narrows: atoi made 4294967296 a 0 on Linux) */
+    return end == e ? 250 : (DWORD)(v < 0 ? 0 : v > 2000 ? 2000 : v);
 }
 
 static DWORD WINAPI log_main(void *p) {
-    (void)p;
+    const DWORD ms = (DWORD)(uintptr_t)p;   /* (log_batch_ms, read by log_queue) */
     static char *batch[2048];
     log_on_writer = 1;
     for (;;) {
         AcquireSRWLockExclusive(&log_lock);
         while (!log_count) SleepConditionVariableSRW(&log_cv, &log_lock, INFINITE, 0);
         /* (log_queue wakes it at each line: until the time is up or the queue half full) */
-        const ULONGLONG until = GetTickCount64() + log_batch_ms();
+        const ULONGLONG until = GetTickCount64() + ms;
         for (ULONGLONG now; log_count < LOG_BATCH_FULL && (now = GetTickCount64()) < until;)
             SleepConditionVariableSRW(&log_cv, &log_lock, (DWORD)(until - now), 0);
         /* (the write lock first, then the queue's, as log_flush takes them: holding the queue's while it waited for the write
@@ -420,7 +420,9 @@ static int log_queue(const char *line) {
         AcquireSRWLockExclusive(&log_lock);
         if (log_async < 0) {
             int on = !env_on("HOS_LOG_SYNC");
-            if (on && !CreateThread(NULL, 0, log_main, NULL, 0, NULL)) on = 0;
+            HANDLE writer = on ? CreateThread(NULL, 0, log_main, (void *)(uintptr_t)log_batch_ms(), 0, NULL) : NULL;
+            if (!writer) on = 0;
+            else CloseHandle(writer);   /* (never waited for: it runs as long as the process) */
 #ifdef _WIN32
             if (on) __atomic_store_n(&log_prev_filter, SetUnhandledExceptionFilter(log_crash_filter), __ATOMIC_RELEASE);
 #endif

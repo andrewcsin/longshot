@@ -98,10 +98,34 @@ __attribute__((unused)) static DWORD spy_GetCurrentThreadId(void) {
     __atomic_add_fetch(&tids, 1, __ATOMIC_ACQ_REL);
     return GetCurrentThreadId();
 }
+/* (the env case: the writer's start held until the case lets it go; and its handle, which the block closes) */
+static LONG hold_writer, writer_go, writer_closed;
+static LPTHREAD_START_ROUTINE held_fn;
+static void *held_arg;
+static HANDLE writer_handle;
+static DWORD WINAPI held_start(void *p) {
+    (void)p;
+    while (!__atomic_load_n(&writer_go, __ATOMIC_ACQUIRE)) Sleep(1);
+    return held_fn(held_arg);
+}
 __attribute__((unused)) static HANDLE spy_CreateThread(void *attr, SIZE_T stack, LPTHREAD_START_ROUTINE fn, void *arg, DWORD flags,
                                                        DWORD *id) {
     __atomic_add_fetch(&threads_started, 1, __ATOMIC_ACQ_REL);
-    return CreateThread(attr, stack, fn, arg, flags, id);
+    if (__atomic_load_n(&hold_writer, __ATOMIC_ACQUIRE)) held_fn = fn, held_arg = arg, fn = held_start, arg = NULL;
+    writer_handle = CreateThread(attr, stack, fn, arg, flags, id);
+    return writer_handle;
+}
+__attribute__((unused)) static BOOL spy_CloseHandle(HANDLE h) {
+    if (h && h == writer_handle) __atomic_store_n(&writer_closed, 1, __ATOMIC_RELEASE);
+    return CloseHandle(h);
+}
+static void set_env(const char *name, const char *value) {   /* (NULL: unset) */
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
 }
 
 #define fputs spy_fputs
@@ -109,6 +133,7 @@ __attribute__((unused)) static HANDLE spy_CreateThread(void *attr, SIZE_T stack,
 #define fflush spy_fflush
 #define AcquireSRWLockExclusive(l) gated_acquire((l), (l) == &log_write_lock)
 #define CreateThread spy_CreateThread
+#define CloseHandle spy_CloseHandle
 #undef _strdup   /* (host/posix/windows.h's, strdup) */
 #define _strdup spy_strdup
 #define malloc spy_malloc
@@ -124,6 +149,7 @@ __attribute__((unused)) static HANDLE spy_CreateThread(void *attr, SIZE_T stack,
 #undef WriteFile
 #undef malloc
 #undef _strdup
+#undef CloseHandle
 #undef CreateThread
 #undef AcquireSRWLockExclusive
 #undef fflush
@@ -338,6 +364,29 @@ static int run(const char *name) {
         CHECK(CreateThread(NULL, 0, late_producer, NULL, 0, NULL));
         __atomic_store_n(&close_gate, 1, __ATOMIC_RELEASE);
         ExitProcess(7);
+    } else if (!strcmp(name, "env")) {   /* (HOS_LOG_BATCH_MS=2000 when the queue starts, 0 by the time its writer runs) */
+        __atomic_store_n(&hold_writer, 1, __ATOMIC_RELEASE);
+        CHECK(queue(0));
+        set_env("HOS_LOG_BATCH_MS", "0");   /* (as game_main's setenv may, once the first line has started the writer) */
+        __atomic_store_n(&writer_go, 1, __ATOMIC_RELEASE);
+        Sleep(500);
+        CHECK(out_size() == 0);   /* (the 2 s read as the queue started) */
+        CHECK(wait_for(expect_len, 4000) && same());
+        CHECK(__atomic_load_n(&writer_closed, __ATOMIC_ACQUIRE));   /* (the writer's handle, never waited for, closed) */
+    } else if (!strcmp(name, "parse")) {   /* (HOS_LOG_BATCH_MS as read: 250 unset, empty or not a number; 0 to 2000 else) */
+        static const struct { const char *value; DWORD ms; } want[] = {
+            {NULL, 250}, {"", 250}, {"abc", 250}, {"300", 300}, {"-5", 0}, {"0", 0},
+            {"4294967297", 2000},   /* (a 1 through int on Linux) */
+            {"99999999999999999999999", 2000}, {"-99999999999999999999999", 0},
+        };
+        for (size_t i = 0; i < sizeof want / sizeof want[0]; i++) {
+            set_env("HOS_LOG_BATCH_MS", want[i].value);
+            if (log_batch_ms() != want[i].ms) {
+                fprintf(stderr, "FAIL: HOS_LOG_BATCH_MS=%s read as %lu, not %lu\n", want[i].value ? want[i].value : "(unset)",
+                        (unsigned long)log_batch_ms(), (unsigned long)want[i].ms);
+                return 1;
+            }
+        }
     } else if (!strcmp(name, "sync")) {   /* (HOS_LOG_SYNC=1: the caller writes its line at once, and no writer starts) */
         char line[] = "[hos test] line 0\n";
         CHECK(!log_queue(line));

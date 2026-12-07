@@ -872,7 +872,10 @@ static int popout_event(const HosSdlEvent *e) {
         ReleaseSRWLockExclusive(&pop_lock);
         hos_sdl_free(t);
     }
-    return ours;
+    /* (one of a pop-out window gone: SDL2 sends a destroyed window's focus lost and leave as it goes, after popouts_turn
+       emptied its slot. No window's: not the game window's, whose close ends the game) */
+    const uint32_t game = hos_sdl_window_id(window);
+    return ours || (game && e->window != game);
 }
 
 /* this thread's turn: the windows made, closed, sized and titled as last asked; their scales read; the newest pictures shown */

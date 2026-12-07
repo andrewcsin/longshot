@@ -49,7 +49,7 @@ def main():
         raise SystemExit("texture_frame's memory line no longer says how many staging arenas were made")
     if frame.index("completed_value = completed;") > frame.index(loop):
         raise SystemExit("texture_frame gives arenas back before it notes what the GPU completed: update this test's frame()")
-    actual = block(tex, "struct Arena {") + ";\nstd::vector<Arena> arenas;\n" + arena + "\n"
+    actual = block(tex, "struct Arena {") + ";\nstd::vector<Arena> arenas;\nstd::mutex arenas_mu;\n" + arena + "\n"
     actual += block(tex, "struct Staging {") + ";\n" + block(tex, "Staging staging(")
     # (the loop and the clock it reads, once a frame with RX_VK_TEX_BTREE_FAST: the fixture's tex_btree_fast_cur_mode)
     clock = frame[frame.index("const int arena_mode = tex_btree_fast_cur_mode();"):frame.index(loop)]

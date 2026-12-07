@@ -66,7 +66,8 @@ struct Program {
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     std::vector<VkDescriptorType> binding_types;   // by binding (what each descriptor write is)
-    VkPipeline compute_pipeline = VK_NULL_HANDLE;
+    // (published once, by compare-exchange: vk_draw.cpp compute_pipeline_publish. Read by every thread that dispatches it)
+    std::atomic<VkPipeline> compute_pipeline{VK_NULL_HANDLE};
     // (the compute pipeline's build: 0 not started, 1 on a worker, 2 done (compute_pipeline made, or failed): vk_draw.cpp dispatch)
     std::atomic<int> compute_state{0};
     // (longshot) the optimizer's build of a compute_pipeline made without it first (Intel's one-at-a-time builds), bound in its

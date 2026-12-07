@@ -98,10 +98,18 @@ struct Texture {
     uint32_t id = 7;   // (its creation number: destroy_later names it to gone_note)
     std::vector<VkDeviceMemory> sparse_chunks;
     std::unordered_map<uint64_t, VkImageView> views;
+    std::recursive_mutex mu;   // (vk_texture.h: its views, destroy_later takes it)
+    std::atomic<bool> retired{false};
     struct BlockAttachment { VkImage image; VmaAllocation allocation; int format; uint32_t level; };
     std::vector<BlockAttachment> block_attachments;
 };
-static uint64_t rec_value = 0, destroy_gen = 1, total_bytes = 1 << 20;
+static uint64_t rec_value = 0;
+static std::atomic<uint64_t> destroy_gen{1}, total_bytes{1 << 20};
+// (M1 3d: the texture table's lock, the contexts' grace epoch: one thread here, no Direct context, so all is past at once)
+struct TexWrite {};
+static uint64_t ctx_epoch_advance() { static uint64_t e; return ++e; }
+static bool ctx_all_past(uint64_t) { return true; }
+static void total_bytes_less(uint64_t n) { total_bytes -= std::min<uint64_t>(total_bytes, n); }
 struct TexStream { uint64_t& rec_value; };   // (vk_texture.cpp's stream block: its recording value is the global above)
 static TexStream& tstream() { static TexStream s{rec_value}; return s; }
 static void logf(const char*, ...) {}
@@ -118,7 +126,6 @@ struct { bool in_pass = false; } compact;
 
 namespace {
 /* DEAD */
-std::deque<Dead> dead;
 void pool_put(Dead& d) { pooled.insert(d.image); }
 /* READBACK */
 /* FLUSH */
@@ -127,9 +134,8 @@ bool flush_finish(Flush& f, bool gpu_ok) { f.buf = VK_NULL_HANDLE; return f.ok &
 /* FLUSH_TEXTURES */
 /* GONE */
 /* DESTROY_LATER */
-void dead_list(uint64_t completed) {
-/* DEAD_LOOP */
-}
+/* DEAD_REAP */
+void dead_list(uint64_t completed) { dead_reap(completed); }
 }
 
 int main(int argc, char** argv) {
@@ -197,12 +203,12 @@ def main():
     # (gone_note, which destroy_later calls since the handle tables' stale log: the real one, with its log)
     gone = source[source.index("constexpr uint32_t kGoneLog"):source.index("void gone_note(uint32_t id) {")] + \
         block(source, "void gone_note(uint32_t id) {")
-    fixture = (FIXTURE.replace("/* GONE */", gone).replace("/* DEAD */", block(source, "struct Dead {") + ";")
+    fixture = (FIXTURE.replace("/* GONE */", gone).replace("/* DEAD */", between(source, "struct Dead {", "\n// ---- (longshot) Render target images"))
                .replace("/* READBACK */", between(source, "// (a command buffer of its own for the read-backs", wait) + wait)
                .replace("/* FLUSH */", block(source, "struct Flush {") + ";")
                .replace("/* FLUSH_TEXTURES */", block(source, "void flush_textures(std::vector<Flush>& fs)"))
                .replace("/* DESTROY_LATER */", block(source, "void destroy_later(Texture& tex, uint64_t completed)"))
-               .replace("/* DEAD_LOOP */", block(frame, "    for (auto it = dead.begin(); it != dead.end();)")))
+               .replace("/* DEAD_REAP */", block(source, "void dead_reap(uint64_t completed)")))
     with tempfile.TemporaryDirectory(prefix="longshot-readback-source-") as temp:
         cpp, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"
         cpp.write_text(fixture, encoding="utf-8")

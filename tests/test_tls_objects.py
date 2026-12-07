@@ -97,10 +97,35 @@ KEEP = {
         # R: outside the per-op translator in M1 (compaction, the dead targets' sweep, retirement, the frame's work)
         "compact_step::moves", "compact_step::regions", "dead_targets_sweep::spans", "dead_targets_sweep::by_start",
         "dead_targets_sweep::gone_vec", "dead_targets_sweep::gone_legacy", "finalized_obsolete::written", "texture_frame::d",
+        # T: per thread by nature (M1 3d): whether this thread holds the texture table's lock, so that it takes it no more
+        "tex_mu_held",
     ],
     # (the barrier bookkeeping's and the upload deferral's declarations: none kept, the context's now, vk_texture.cpp)
     "gpu/vk/vk_work.h": [],
     "gpu/vk/vk_texture.h": [],
+    "gpu/vk/vk_bank.cpp": [
+        # T: scoped to one compute translation (the seed's control words)
+        "seed_cs_control",
+        # T-memo: pointer_table's memo, keyed by the state's address and its bind_gen. Every state takes a bind_gen base no
+        # other state has had (use_queue_state, a Direct stream's own state), so a state at a freed one's address never hits
+        # its entry. Kept per thread: vk_bank.cpp is stamped (shader_stamp.rs), and moving it would re-translate every shader
+        "pointer_table::e", "pointer_table::for_gen", "pointer_table::for_state", "pointer_table::for_stage",
+    ],
+    "gpu/vk/vk_programs.cpp": [
+        # T: per-thread census counters, summed by the census; per-thread file handles
+        "use_counters", "own_handle::f", "own_handle::tried",
+        # R: outside the per-op translator in M1 (the load workers' pipeline notes)
+        "load_work::note",
+    ],
+    "gpu/vk/vk_replay.cpp": [
+        # T: a wait's outcome and a frame wait's time on this thread; the updates a thread's reads see (ub_thread_off); scratch
+        "wait_rec_result", "gf_waited_ns", "ub_limit", "mesh_conv_at_barrier::items",
+        # R: outside the per-op translator in M1 (the replay's pinning, read-backs, presents, the render thread)
+        "replay_pin_depth", "replay_pin_prev", "rb_snap", "rb_tid::id", "inv_count::k", "inv_count::g", "present_shown_at",
+        "present_shown_wait", "present_defer_into", "rt_woke", "rt_woke_max", "rt_home_on",
+    ],
+    # (the envelope of the stream's pending uniform updates: the stream block's now, vk_replay.cpp)
+    "gpu/vk/ubo_ssbo_fast.h": [],
 }
 
 

@@ -56,6 +56,9 @@ NOTED_BY = {
 }
 
 FIXTURE = r'''#include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <unordered_set>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -96,6 +99,7 @@ struct Texture {   // (the fields the code cut out uses, as gpu/vk/vk_texture.h 
     uint32_t id = 0;
     uint64_t first_seen = 0, pool_key = 0, last_value = 0;
     PackImage* pack = nullptr;
+    std::recursive_mutex mu;   // (its views and contents' state, M1 3d)
 };
 struct nvn_tex { uint64_t gpu = 0; bool output_preview = false; struct { uint64_t size = 0; } L; };
 struct TextureKey {
@@ -111,7 +115,23 @@ mkwvk::GpuOwnedBTree gpu_owned_btree;
 // (RX_VK_TEX_BTREE_GET_FAST, the run's FAST: 0 the map, 1 the tree, 2 both, compared)
 int tex_btree_fast_cur_mode() { static const int m = std::getenv("FAST") ? std::atoi(std::getenv("FAST")) : 0; return m; }
 void sync_gpu_owned_mode(int) {}
+std::mutex gpu_owned_mu;
 std::vector<Texture*> rendered_targets;
+// (vk_texture.cpp's table lock and retirement, M1 3d: one thread here; tests/test_texture_threads.py runs the real ones)
+struct TexRead {
+    enum Mode { Wait, Try };
+    explicit TexRead(Mode = Wait) {}
+    explicit operator bool() const { return true; }
+};
+struct TexWrite {
+    TexWrite() {}
+    ~TexWrite() {}
+};
+template <class Set> void table_retire(Set& gone) {
+    std::erase_if(rendered_targets, [&](Texture* t) { return gone.count(t) != 0; });
+    for (auto it = textures.begin(); it != textures.end() && !gone.empty();)
+        it = gone.erase(it->second.get()) ? textures.erase(it) : std::next(it);
+}
 Texture* present_source = nullptr;
 uint64_t vk_retirement_value() { return rec_value; }
 void destroy_later(Texture&, uint64_t) {}

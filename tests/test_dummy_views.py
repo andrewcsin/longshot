@@ -115,7 +115,7 @@ static VkDescriptorImageInfo descriptor(bool table, bool compare, VkFormat forma
     uint32_t prev_handle = 0;
     VkImageView prev_view = VK_NULL_HANDLE;
     Texture* prev_tex = nullptr;
-    [[maybe_unused]] int st_dummy_textures = 0;
+    [[maybe_unused]] struct { struct { int64_t dummy_textures = 0; } stats; } dx;   // (build_descriptors' context block: its counts)
     const struct { bool is_depth; } d{compare};
     const struct { uint64_t key; } p{0};
     const struct { VkShaderStageFlagBits vk_stage; } st{VK_SHADER_STAGE_FRAGMENT_BIT};

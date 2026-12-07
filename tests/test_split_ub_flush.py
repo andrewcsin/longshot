@@ -100,7 +100,7 @@ def main():
     if code.count("flush_ub_updates(") != 1 or "if (part_flush) flush_ub_updates(cmd);" not in code:
         raise SystemExit("FAIL: split_part writes the uniform updates at a part's end without asking part_flush")
     if code.count("ub_first_of_recording =") != 1 or \
-            "if (part_flush) ub_first_of_recording = ub_updates.size();" not in code:
+            "if (part_flush) rs.ub_first_of_recording = rs.ub_updates.size();" not in code:
         raise SystemExit("FAIL: split_part moves ub_first_of_recording when the part's end did not write the updates: "
                          "the last part would leave the earlier parts' updates unwritten")
     finish = block(src, "void finish_recording(uint64_t value) {")

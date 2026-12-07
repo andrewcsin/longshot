@@ -11,6 +11,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <cstdint>
 #include <unordered_map>
@@ -81,6 +82,9 @@ struct Texture {
     uint64_t written_back_for = 0; // (the last_written its texels went into guest memory for: drawn_writeback.h)
     bool writeback_noted = false;  // (in the list of textures waiting for that)
     bool retiring = false;         // (evicted, its write-back's copies on the GPU: evict_retire.h; still found and used as any)
+    // (M1 3d) out of the table (destroy_later): its image and views are the dead queue's, and nothing more is made of it (a
+    // view, a BC image, sparse memory) for a Direct context's op that still holds it; such an op samples the dummy instead
+    std::atomic<bool> retired{false};
     uint64_t written_back_hash = 0; // (its memory's hash after that write-back: still its own texels there, or the CPU's since)
     uint64_t verify_hash = 0;      // (RX_VK_VERIFY_DIM: its guest memory's hash when last uploaded)
     uint64_t blocks_hash = 0;      // (longshot) decoded ASTC: its blocks' hash at its last whole upload, 0 when unknown (astc_reuse.h)
@@ -102,6 +106,11 @@ struct Texture {
     bool vw_listed = false;   // (in the list of GPU-written textures of virtual pools: texture_flush_to_guest)
     uint64_t pool_key = 0;    // (a render target's image: its create info's key in the pool it goes to when the texture does)
     std::unordered_map<uint64_t, VkImageView> views;
+    // (M1 3d) What the threads that draw share of it: its views (above), and its contents' state, as texture_touch, texture_written
+    // and their quick paths read and write it (uploaded, checked_epoch, last_value, gpu_written ...). Taken after vk_texture.cpp's
+    // tex_mu, never the other way round. Recursive: an upload makes views of the texture it uploads (texture_touch, then
+    // cached_image_view), an attachment view is a texture_view
+    std::recursive_mutex mu;
     uint64_t view_failed_frame = 0;   // (transient allocation failure: retry uncached views next frame, keep cached ones usable)
     struct BlockAttachment {
         VkImage image;

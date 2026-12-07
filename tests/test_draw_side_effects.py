@@ -42,6 +42,8 @@ struct Stage { Info info; };
 int scans, early_reads, translation_waits, bounded_waits, pipeline_waits, draws, output, st_waits, st_pending_skips;
 bool fast_translation, actor_turf;   // (whether the bounded wait sees translation finish; whether this draw is Longshot turf)
 double st_wait_ms;
+// (draw()'s context block, dx: its counts, which this fixture reads as st_waits, st_pending_skips and st_wait_ms)
+struct { struct { int& waits; int& pending_skips; double& wait_ms; } stats; } dx{{st_waits, st_pending_skips, st_wait_ms}};
 void logf(const char*, ...) {}
 // Instrument only fixture iteration: reject inspecting ordinary stages before acquire-ready publication.
 struct Stages {

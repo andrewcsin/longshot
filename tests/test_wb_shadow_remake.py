@@ -88,6 +88,7 @@ struct VkMemoryRequirements {
 struct Pool {
     uint64_t lo = 0, hi = 0;
     uint64_t last_value = 0;
+    uint64_t last_used() const { return last_value; }
     VkBuffer mirror = 0;
     VkBuffer shadow = 0;
     VmaAllocation shadow_alloc = nullptr;

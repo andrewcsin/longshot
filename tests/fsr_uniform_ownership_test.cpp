@@ -68,13 +68,17 @@ void flush_mapped_range(VmaAllocation allocation,uint64_t offset,uint64_t size) 
 [[maybe_unused]] void flush_mapped(VmaAllocation allocation,uint64_t size) { flush_mapped_range(allocation,0,size); }
 /* RES */
 std::deque<RecordingRes> res;
+struct DrawStats { int64_t draws = 0, skipped = 0, dispatches = 0, passes = 0, mesh = 0, pending_skips = 0, waits = 0, dummy_textures = 0, desc_slotgen_saves = 0, desc_reused = 0, clears = 0, masked_clears = 0; double wait_ms = 0; };   // (vk_draw.cpp's: a context's counts)
 struct DrawCtx {   // (vk_draw.cpp's context block: what the code cut in here reads, each thread's own)
     VkCommandBuffer rec_cmd{};
+    DrawStats stats;
+    int64_t ub_copied = 0;
     uint64_t rec_value=0,targets_serial=0,hits_value=~0ull;
     RecordingRes* cur=nullptr;
     bool work_since_barrier=false;
 };
 DrawCtx& dcx() { static thread_local DrawCtx d;return d; }
+void draw_stats_flush(DrawStats& s) { s = {}; }   // (vk_draw.cpp's: into the totals, none here)
 const uint64_t kStream=1024;
 constexpr VkBufferUsageFlags kStreamUse=VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
 std::atomic<uint64_t> stream_extra{0},stream_grown{0},stream_peak{0},pools_extra{0};
@@ -109,7 +113,9 @@ std::vector<Use> pending;
 // A slot is recycled through the actual wait/begin functions, not a CPU frame count.
 void read_pending();
 struct Recording { int slot=0; VkCommandBuffer cmd{},upload{}; std::vector<VkCommandBuffer> upload_bufs{}; size_t upload_idx=0; VkCommandPool pool{},upload_pool{};VkFence fence{};uint64_t value=0,batch=0,part=0;bool submitted=false; part_adaptive_fast::UploadSlotState upload_state{}; int adaptive_mode = 2; bool upload_eager = false; };
-thread_local Recording* up_rec=nullptr;
+struct ReplayCtx { Recording* up_rec=nullptr; };   // (vk_replay.cpp's context block: the recording whose uploads are open)
+thread_local ReplayCtx replay_ctx;
+ReplayCtx& rcx() { return replay_ctx; }
 struct {
     std::atomic<uint64_t> parts{0}, lazy_skips{0}, mismatches{0};
     std::atomic<bool> active{false};

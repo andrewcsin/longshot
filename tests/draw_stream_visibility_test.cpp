@@ -56,13 +56,17 @@ void flush_mapped(VmaAllocation allocation,uint64_t size) {
 }
 /* RES */
 std::deque<RecordingRes> res;
+struct DrawStats { int64_t draws = 0, skipped = 0, dispatches = 0, passes = 0, mesh = 0, pending_skips = 0, waits = 0, dummy_textures = 0, desc_slotgen_saves = 0, desc_reused = 0, clears = 0, masked_clears = 0; double wait_ms = 0; };   // (vk_draw.cpp's: a context's counts)
 struct DrawCtx {   // (vk_draw.cpp's context block: what the code cut in here reads)
     VkCommandBuffer rec_cmd{};
+    DrawStats stats;
+    int64_t ub_copied = 0;
     uint64_t rec_value=0,targets_serial=0,hits_value=~0ull;
     RecordingRes* cur=nullptr;
     bool work_since_barrier=false;
 };
 DrawCtx& dcx() { static thread_local DrawCtx d;return d; }
+void draw_stats_flush(DrawStats& s) { s = {}; }   // (vk_draw.cpp's: into the totals, none here)
 const uint64_t kStream=1024;
 constexpr VkBufferUsageFlags kStreamUse=VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
 std::atomic<uint64_t> stream_extra{0},stream_grown{0},stream_peak{0},pools_extra{0};
@@ -94,7 +98,9 @@ void mesh_conv_begin_recording() {}   // (vk_draw.cpp: no indirect mesh draws co
 /* FLUSH */
 /* BEGIN */
 struct Recording { int slot;VkCommandBuffer cmd,upload,init; VkFence fence;uint64_t value=1,batch=0,part=0;bool submitted=false; size_t upload_idx=0; part_adaptive_fast::UploadSlotState upload_state{true, true}; int adaptive_mode = 2; bool upload_eager = false; };
-thread_local Recording* up_rec=nullptr;
+struct ReplayCtx { Recording* up_rec=nullptr; };   // (vk_replay.cpp's context block: the recording whose uploads are open)
+thread_local ReplayCtx replay_ctx;
+ReplayCtx& rcx() { return replay_ctx; }
 struct {
     std::atomic<uint64_t> parts{0}, lazy_skips{0}, mismatches{0};
     std::atomic<bool> active{false};
@@ -148,7 +154,10 @@ void queue_flush_locked() {
     VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};si.commandBufferInfoCount=(uint32_t)pend.cbs.size();si.pCommandBufferInfos=pend.cbs.data();
     vkQueueSubmit2(dev.queue,1,&si,VK_NULL_HANDLE);pend.cbs.clear();
 }
-uint64_t occ_part_lo = UINT64_MAX, occ_part_hi = 0;   // (vk_replay.cpp, RX_VK_OCC_COPY: the recording's queries, forgotten at its submit)
+// (vk_replay.cpp's stream block, RX_VK_OCC_COPY: the recording's queries, forgotten at its submit)
+struct ReplayStream { uint64_t occ_part_lo = UINT64_MAX, occ_part_hi = 0; };
+ReplayStream replay_stream_block;
+ReplayStream& rstream() { return replay_stream_block; }
 // (vk_replay.cpp, RX_VK_RECORDER_PARTS: a part's end and submit for the recorder thread, never asked for here: rec::parts_wanted)
 struct PartSubmit { Recording* r; uint64_t value, seq, reflex; bool uploads, signal_value, upload_begun; };
 void post_part_submit(const PartSubmit&) { require(false, "a part handed to a recorder thread"); }

@@ -86,20 +86,24 @@ static void memory_begin_submission() {}
 static void full_barrier(VkCommandBuffer&, const char*) {}
 static void occ_copy_part(VkCommandBuffer&) {}
 static void submit_recording(Recording&, bool) {}
-size_t ub_first_of_recording = 0;   // (not static: written only, as split_part does)
-static std::vector<int> ub_updates;
 static bool early_on = true;
 static bool readback_early_on() { return early_on; }
 static bool split_asked = false;   // (vk_memory.cpp: a write of a waited-for range asks for its part to end)
 static bool memory_split_wanted() { const bool w = split_asked; split_asked = false; return w; }
 
 Recording* rec_cur = nullptr;
-uint64_t rec_cur_value = 0;
-int rec_parts = 0;
-int64_t part_work = 0;
 constexpr int kMaxParts = 32;
-bool part_end_wanted = false;
-bool early_split_pending = false;
+// (vk_replay.cpp's stream block: the part state maybe_split, split_part and early_split keep. rs is replay()'s, taken once)
+struct ReplayStream {
+    size_t ub_first_of_recording = 0;
+    std::vector<int> ub_updates;
+    uint64_t rec_cur_value = 0;
+    int rec_parts = 0;
+    int64_t part_work = 0;
+    bool part_end_wanted = false, early_split_pending = false, early_end_asked = false;
+};
+static ReplayStream rs;
+static ReplayStream& rstream() { return rs; }
 void split_part(VkCommandBuffer& cmd);
 void early_split(VkCommandBuffer& cmd);
 /* COUNTERS */
@@ -114,10 +118,10 @@ static const char* name(uint32_t op) {
 // (a stream: 'd' a plain draw, 'm' a mesh draw, 'c' a dispatch, 'W' a dispatch writing a range a read has waited for).
 // Returns the part the writer was recorded in
 static int replay_stream(const std::string& stream) {
-    parts.clear(), part_work = 0, rec_parts = 0, part_end_wanted = false, early_split_pending = false, split_asked = false;
-    st_early_splits = 0, early_end_asked = false;
+    parts.clear(), rs.part_work = 0, rs.rec_parts = 0, rs.part_end_wanted = false, rs.early_split_pending = false, split_asked = false;
+    st_early_splits = 0, rs.early_end_asked = false;
     Recording& first = begin_recording(1);
-    rec_cur = &first, rec_cur_value = 1;
+    rec_cur = &first, rs.rec_cur_value = 1;
     VkCommandBuffer cmd = first.cmd;
     int writer_part = -1;
     struct { bool render_enabled = true, raster_discard = false; } s;

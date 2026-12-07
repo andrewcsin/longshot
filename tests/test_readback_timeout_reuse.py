@@ -138,6 +138,7 @@ struct Texture {
     int nvn_format = 0x25;
     bool gpu_written = true, released = false, uploaded = true;
     std::atomic<uint8_t> sieve_visited{0};
+    std::recursive_mutex mu;   // (vk_texture.h: the present's marks on it take it)
 };
 // (texture_frame's: the pass is the budget's, not a sweep, and a texture unused for so many presents is cold)
 static const bool sweep = false;
@@ -171,10 +172,17 @@ static std::vector<Texture*> rendered_targets;
 template <class Set> static void rendered_forget(const Set& gone) {
     if (!gone.empty()) std::erase_if(rendered_targets, [&](Texture* t) { return gone.count(t) != 0; });
 }
+// (vk_texture.cpp's table_retire, M1 3d: out of rendered_targets, then the table; freed at once, as with no Direct context in an
+// op, and its dead queue's epoch: tests/test_texture_threads.py checks both)
+template <class Set> static void table_retire(Set& gone) {
+    rendered_forget(gone);
+    for (auto it = textures.begin(); it != textures.end() && !gone.empty();)
+        it = gone.erase(it->second.get()) ? textures.erase(it) : std::next(it);
+}
+static uint64_t ctx_epoch_advance() { static uint64_t e; return ++e; }
 
 namespace {
 /* DEAD */
-std::deque<Dead> dead;
 /* READBACK */
 /* FLUSH */
 // (the write-back's halves: a copy recorded, and the texels put into memory once the copy completed)
@@ -314,7 +322,7 @@ def main():
     frame = block(source, "void texture_frame(uint64_t completed)")
     evict_struct = frame[frame.index("    struct Evict {"):frame.index("\n", frame.index("    struct Evict {"))]
     tail = between(frame, "    evict_reason::Tally tally;", "    if (n_dead && frame_no >= dead_logged_at")
-    fixture = (FIXTURE.replace("/* DEAD */", block(source, "struct Dead {") + ";")
+    fixture = (FIXTURE.replace("/* DEAD */", between(source, "struct Dead {", "\n// ---- (longshot) Render target images"))
                .replace("/* READBACK */", readback)
                .replace("/* FLUSH */", block(source, "struct Flush {") + ";")
                .replace("/* FLUSH_TEXTURES */", block(source, "void flush_textures(std::vector<Flush>& fs)"))

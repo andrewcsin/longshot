@@ -101,10 +101,21 @@ struct Pool {
     VkBuffer cached_mirror_buf = VK_NULL_HANDLE;
     uint64_t synced_gen = 0;     // every page stamped up to this generation is in the mirror
     uint64_t synced_epoch = 0;   // the submission that last brought it up to date
-    uint64_t last_value = 0;     // (the newest submission that bound it: its mirror is in use until that one is done)
+    uint64_t last_value = 0;     // (the newest submission that bound it: its mirror is in use until that one is done; bound_in)
     uint64_t direct_write_epoch = 0;   // (the part that last wrote it in guest memory, before it had a mirror)
     uint64_t retired_value = 0;  // (retired: the submission that may still use it)
+    uint64_t free_epoch = 0;     // (evicted: its leaving's grace epoch; it and its import are freed past it, evicted_pools_reap)
     bool was_mirrored = false;   // (its mirror was given back: its pages stay in the captures, for the next one)
+    // (a binding of it by the submission recorded as value: last_value raised to it, never lowered, by bindings on several
+    // threads at once, gpu_buffer_bind's without pools_mu)
+    void bound_in(uint64_t value) {
+        std::atomic_ref<uint64_t> v(last_value);
+        uint64_t was = v.load(std::memory_order_relaxed);
+        while (was < value && !v.compare_exchange_weak(was, value, std::memory_order_relaxed)) {}
+    }
+    uint64_t last_used() const {   // (last_value as bound_in leaves it: read beside bindings without the lock)
+        return std::atomic_ref<uint64_t>(const_cast<uint64_t&>(last_value)).load(std::memory_order_relaxed);
+    }
     // (longshot) the bytes bound from it, at most 1 MB a binding (mirror_heat_cap_kb), decayed every 16 submissions: which
     // pools the GPU reads most, for mirrors_by_heat. Added to without the lock (__atomic), read under it. Neither the whole bound
     // ranges nor the bindings alone: on a 4 GB RTX 3050 Ti a 160 MB pool bound ~0.6 times a submission, 57 MB a binding (21 GB of
@@ -182,6 +193,11 @@ struct GuestPool {
 
 std::vector<GuestPool> guest_pools;   // by lo, from the host
 std::atomic<uint64_t> guest_pools_gen{1};   // (bumped when that table is replaced: a span cached without the lock goes stale)
+// (longshot) Bumped by every imported_take, before anything else changes, and wherever a pool's binding buffer changes: a memo of
+// a pool kept without pools_mu (tl_pools, bind_memo and span_memo_tbl through calc_bind_stamp, a context's last_pool) is stale
+// once it moves. gpu_buffer_bind's path without the lock reads it again after the buffer: a pool that left the table meanwhile is
+// looked up under the lock. What left stays until ctx_all_past its leaving's epoch (dead_imports, evicted_pools)
+std::atomic<uint64_t> pools_gen{1};
 std::map<uint64_t, Pool> imported;    // by lo, made on first use
 
 using TableRun = PageTableRun;   // (page_table_census.h: its host check reads them too)
@@ -244,8 +260,10 @@ std::map<uint64_t, Pool>::iterator imported_add(const Pool& p) {
     if (added) live_reach.add(p.hi - p.lo);
     return it;
 }
-/// An import out of the table, its node (and the Pool in it) kept where it is, no longer counted (pools_mu held)
+/// An import out of the table, its node (and the Pool in it) kept where it is, no longer counted; pools_gen moved first, so the
+/// memos of it kept without the lock are stale before it changes (pools_mu held)
 std::map<uint64_t, Pool>::node_type imported_take(std::map<uint64_t, Pool>::iterator it) {
+    pools_gen.fetch_add(1);
     live_reach.remove(it->second.hi - it->second.lo);
     return imported.extract(it);
 }
@@ -303,7 +321,8 @@ VkBufferUsageFlags pool_usage() { return kUsage | rt::scene_buffer_usage(); }
 // as before; dmabuf_piece_mb=<n>: pieces of at most n MB (to try the sparse path with the limit raised)
 struct UdmabufCreate { uint32_t memfd, flags; uint64_t offset, size; };
 constexpr unsigned long kUdmabufCreate = (1ul << 30) | (sizeof(UdmabufCreate) << 16) | ('u' << 8) | 0x42;   // (_IOW('u', 0x42, ...))
-int dmabuf_memfd = -2, dmabuf_dev = -1, dmabuf_failures = 0;
+int dmabuf_memfd = -2, dmabuf_dev = -1;   // (-2: not asked yet; asked once, import_dma_buf)
+std::atomic<int> dmabuf_failures{0};   // (the failures logged, the first 8: imports on several threads)
 uint64_t dmabuf_limit = 0;
 
 /// The memory of guest [lo, lo + size) as an imported dma-buf; VK_NULL_HANDLE when udmabuf or the import refused it
@@ -315,23 +334,25 @@ VkDeviceMemory dma_buf_memory(uint64_t lo, uint64_t size) {
             logf("vk: guest %#llx..%#llx: no udmabuf (errno %d)", (unsigned long long)lo, (unsigned long long)(lo + size), errno);
         return VK_NULL_HANDLE;
     }
-    static uint32_t type = UINT32_MAX;   // (the same for every dma-buf of the window: asked once)
-    if (type == UINT32_MAX) {
+    static std::atomic<uint32_t> type{UINT32_MAX};   // (the same for every dma-buf of the window: asked once, by whichever comes first)
+    uint32_t t = type.load(std::memory_order_relaxed);
+    if (t == UINT32_MAX) {
         VkMemoryFdPropertiesKHR fp{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
         if (vkGetMemoryFdPropertiesKHR(dev.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, fd, &fp) == VK_SUCCESS) {
-            for (uint32_t i = 0; i < dev.memory.memoryTypeCount && type == UINT32_MAX; i++)   // (host visible, coherent, first)
+            for (uint32_t i = 0; i < dev.memory.memoryTypeCount && t == UINT32_MAX; i++)   // (host visible, coherent, first)
                 if ((fp.memoryTypeBits >> i & 1) &&
                     (dev.memory.memoryTypes[i].propertyFlags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
                         (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
-                    type = i;
-            for (uint32_t i = 0; i < dev.memory.memoryTypeCount && type == UINT32_MAX; i++)
-                if (fp.memoryTypeBits >> i & 1) type = i;
+                    t = i;
+            for (uint32_t i = 0; i < dev.memory.memoryTypeCount && t == UINT32_MAX; i++)
+                if (fp.memoryTypeBits >> i & 1) t = i;
         }
-        if (type == UINT32_MAX) {
+        if (t == UINT32_MAX) {
             close(fd);
             if (dmabuf_failures++ < 8) logf("vk: a dma-buf of guest memory has no memory type");
             return VK_NULL_HANDLE;
         }
+        type.store(t, std::memory_order_relaxed);   // (two threads asking at once find the same one)
     }
     VkImportMemoryFdInfoKHR im{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
     im.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
@@ -342,7 +363,7 @@ VkDeviceMemory dma_buf_memory(uint64_t lo, uint64_t size) {
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.pNext = &im;
     ai.allocationSize = size;
-    ai.memoryTypeIndex = type;
+    ai.memoryTypeIndex = t;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     const VkResult r = vkAllocateMemory(dev.device, &ai, nullptr, &memory);
     if (r != VK_SUCCESS) {   // (the fd is the caller's again when the import fails)
@@ -432,7 +453,9 @@ void radv_import_headroom(uint64_t bytes);
 
 bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
     static uint64_t piece = 0;
-    if (dmabuf_memfd == -2) {
+    static std::once_flag asked;   // (the window, udmabuf and its limit: asked at the first import, on whichever thread it is)
+    std::call_once(asked, [] {
+        if (dmabuf_memfd != -2) return;   // (already settled: host pointers only)
         dmabuf_memfd = -1;
         typedef int (*MemfdFn)(void);
         const MemfdFn fn = env_on("RX_VK_NO_DMABUF") ? nullptr : (MemfdFn)dlsym(RTLD_DEFAULT, "hos_posix_guest_memfd");
@@ -463,7 +486,7 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
             logf("vk: dma-bufs of at most %llu MB (udmabuf's limit %llu MB); larger pools %s", (unsigned long long)(piece >> 20),
                  (unsigned long long)(dmabuf_limit >> 20),
                  dev.sparse_buffers ? "are several, in a sparse buffer" : "are host-pointer imports (no sparse binding)");
-    }
+    });
     if (dmabuf_memfd < 0 || (lo & 4095) || (hi & 4095)) return false;
     if (hi - lo > piece && !dev.sparse_buffers) return false;
     radv_import_headroom(hi - lo);
@@ -494,8 +517,8 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
     if (env_on("RX_VK_LOG_ADDR"))   // (as import_pool's: which buffer a device fault's address is in)
         logf("vk: addr dma-buf %#llx..%#llx at gpu %#llx..%#llx", (unsigned long long)lo, (unsigned long long)hi,
              (unsigned long long)p.address, (unsigned long long)(p.address + (hi - lo)));
-    static int64_t n = 0, bytes = 0, sparse = 0;
-    n++, bytes += (int64_t)(hi - lo), sparse += !p.pieces.empty();
+    static std::atomic<int64_t> made{0}, total{0}, in_pieces{0};   // (imports on several threads)
+    const int64_t n = ++made, bytes = total += (int64_t)(hi - lo), sparse = in_pieces += !p.pieces.empty();
     if (n <= 4 || n % 64 == 0 || (!p.pieces.empty() && sparse <= 4))
         logf("vk: pool %#llx..%#llx a dma-buf%s (%lld so, %lld in pieces, %lld MB)", (unsigned long long)lo, (unsigned long long)hi,
              p.pieces.empty() ? "" : "s in a sparse buffer", (long long)n, (long long)sparse, (long long)(bytes >> 20));
@@ -525,7 +548,7 @@ bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
         ~Report() {
             if (e.time_since_epoch().count() == 0) return;
             const double total = std::chrono::duration<double, std::milli>(e - a).count();
-            static int logged;
+            static std::atomic<int> logged;   // (imports on several threads: the background importer's too)
             if (total < 2.0 || logged++ >= 12) return;
             auto ms = [](clk::time_point x, clk::time_point y) { return std::chrono::duration<double, std::milli>(y - x).count(); };
             logf("vk: import %.1f ms: commit+properties %.1f, buffer %.1f, allocate %.1f, bind+address %.1f", total, ms(a, b),
@@ -957,8 +980,8 @@ void memory_sync() {
 namespace {
 constexpr uint64_t kPageShift = 12, kChunkPages = 1u << 16, kRegionPages = 512;
 constexpr uint64_t kPages = 1ull << 27;
-std::vector<std::unique_ptr<uint64_t[]>> gen_chunks(kPages / kChunkPages);
-std::vector<uint64_t> region_gen(kPages / kRegionPages);
+std::vector<std::atomic<uint64_t*>> gen_chunks(kPages / kChunkPages);   // (each made by its first stamp, on any thread: stamp_page)
+std::vector<uint64_t> region_gen(kPages / kRegionPages);   // (raised by stamps on several threads: region_gen_raise; read by load_gen)
 // (and the generation every page of a region was written at, at least: a large stamp (a storage buffer a dispatch may
 // write, hundreds of MB) marks whole regions, not 512 pages each; it took dispatches 8-150 ms)
 std::vector<uint64_t> region_full(kPages / kRegionPages);
@@ -968,12 +991,17 @@ inline uint64_t load_gen(uint64_t& x) {
 inline void store_gen(uint64_t& x, uint64_t v) {
     std::atomic_ref<uint64_t>(x).store(v, std::memory_order_release);
 }
+inline void region_gen_raise(uint64_t r, uint64_t g) {   // (never lowered: of two stamps at once the newer stays)
+    std::atomic_ref<uint64_t> v(region_gen[r]);
+    uint64_t was = v.load(std::memory_order_relaxed);
+    while (was < g && !v.compare_exchange_weak(was, g, std::memory_order_release, std::memory_order_relaxed)) {}
+}
 inline uint64_t page_gen(uint64_t p) {
-    const auto& c = gen_chunks[p / kChunkPages];
+    uint64_t* const c = gen_chunks[p / kChunkPages].load(std::memory_order_acquire);
     return std::max(c ? load_gen(c[p % kChunkPages]) : uint64_t{0}, load_gen(region_full[p / kRegionPages]));
 }
-uint64_t gen_now = 1;
-uint64_t pages_collected = 0;
+std::atomic<uint64_t> gen_now{1};   // (stamped from the replay's threads, the captures' and the submit's)
+std::atomic<uint64_t> pages_collected{0};
 // (longshot) memory_collect_written takes every page's write mark, then marks the pages in the captured ranges again
 // for the next capture. A submit's capture made on the game's thread in between (capture_scan) found those pages
 // unmarked and left them out, and the work it was taken for read an older capture's copy of them: Kokiri Forest's
@@ -991,13 +1019,15 @@ std::mutex collect_mu;
 
 void stamp_page(uint64_t p, uint64_t g) {
     if (p >= kPages) return;
-    auto& c = gen_chunks[p / kChunkPages];
-    if (!c) {
-        c.reset(new uint64_t[kChunkPages]);
-        std::fill(c.get(), c.get() + kChunkPages, uint64_t{0});
+    std::atomic<uint64_t*>& chunk = gen_chunks[p / kChunkPages];
+    uint64_t* c = chunk.load(std::memory_order_acquire);
+    if (!c) {   // (the chunk's first stamp: two threads stamping it at once make one, the other's copy goes)
+        uint64_t* const made = new uint64_t[kChunkPages]();
+        if (chunk.compare_exchange_strong(c, made, std::memory_order_acq_rel)) c = made;
+        else delete[] made;
     }
     store_gen(c[p % kChunkPages], g);
-    region_gen[p / kRegionPages] = g;
+    region_gen_raise(p / kRegionPages, g);
 }
 } // namespace
 
@@ -1135,7 +1165,7 @@ bool memory_written_since(uint64_t guest, uint64_t size, uint64_t gen) {
     if (!size) return false;
     const uint64_t p0 = guest >> kPageShift, p1 = std::min((guest + size - 1) >> kPageShift, kPages - 1);
     for (uint64_t r = p0 / kRegionPages; r <= p1 / kRegionPages; r++) {
-        if (region_gen[r] <= gen) continue;
+        if (load_gen(region_gen[r]) <= gen) continue;
         if (load_gen(region_full[r]) > gen) return true;
         const uint64_t a = std::max(p0, r * kRegionPages), b = std::min(p1, r * kRegionPages + kRegionPages - 1);
         for (uint64_t p = a; p <= b; p++)
@@ -1147,7 +1177,7 @@ void memory_written_runs(uint64_t guest, uint64_t size, uint64_t gen, std::vecto
     if (!size) return;
     const uint64_t p0 = guest >> kPageShift, p1 = std::min((guest + size - 1) >> kPageShift, kPages - 1);
     for (uint64_t r = p0 / kRegionPages; r <= p1 / kRegionPages; r++) {
-        if (region_gen[r] <= gen) continue;
+        if (load_gen(region_gen[r]) <= gen) continue;
         const uint64_t a = std::max(p0, r * kRegionPages), b = std::min(p1, r * kRegionPages + kRegionPages - 1);
         for (uint64_t p = a; p <= b; p++) {
             if (page_gen(p) <= gen) continue;
@@ -1281,7 +1311,7 @@ void memory_stamp(uint64_t guest, uint64_t size) {
             if (const char* e = getenv("RX_VK_LOG_STAMP")) sscanf(e, "%llx:%llx", &a, &b);
             return std::pair<uint64_t, uint64_t>{a, b};
         }();
-        static int logged;
+        static std::atomic<int> logged;   // (stamps on several threads)
         if (range.second && guest < range.second && guest + size > range.first && logged++ < 300)
             logf("vk: stamp %#llx +%#llx (gen %llu) from %p", (unsigned long long)guest, (unsigned long long)size, (unsigned long long)(gen_now + 1),
                  __builtin_return_address(0));
@@ -1292,7 +1322,7 @@ void memory_stamp(uint64_t guest, uint64_t size) {
     for (uint64_t p = p0; p <= p1;) {
         if (p % kRegionPages == 0 && p + kRegionPages - 1 <= p1) {   // (a whole region)
             store_gen(region_full[p / kRegionPages], g);
-            region_gen[p / kRegionPages] = g;
+            region_gen_raise(p / kRegionPages, g);
             p += kRegionPages;
             continue;
         }
@@ -4378,7 +4408,6 @@ namespace {
 /// The imported pool holding [guest, guest + size) (imported now if it was not yet); null outside the pools.
 /// pools_mu held.
 Pool* pool_cache[4096];   // (by 64 KB page: the pools buffer bindings hit lately)
-std::atomic<uint64_t> pools_gen{1};   // (bumped when a pool leaves the table: the recording threads' caches go stale)
 struct TlPool {
     Pool* p;
     uint64_t gen;
@@ -4869,9 +4898,12 @@ uint64_t mirror_small_cap() {
     return pct >= 100 ? UINT64_MAX : mirror_budget() / 100 * pct;
 }
 bool mem_check_recording_open() { return mstream().mirror_upload; }   // (RX_VK_MEM_CHECK: read where a take or a collection begins)
-inline uint64_t calc_bind_stamp(bool mirror_upload) {   // (mirror_upload: the stream's, MemStream)
-    return pools_gen.load(std::memory_order_relaxed) ^ (mirror_epoch * 0x9E3779B97F4A7C15ull) ^
-           (mirror_upload ? 0xD6E8FEB86659FD93ull : 0ull);
+// (mirror_upload: the stream's, MemStream; gen and epoch: the pools' generation and the submission the answer it stamps was found
+// at, by default the ones now: under pools_mu the lookup's own. mirror_epoch moves under the lock while gpu_buffer_bind's path
+// without it reads it: atomic_ref)
+inline uint64_t calc_bind_stamp(bool mirror_upload, uint64_t gen = pools_gen.load(std::memory_order_relaxed),
+                                uint64_t epoch = std::atomic_ref<uint64_t>(mirror_epoch).load(std::memory_order_relaxed)) {
+    return gen ^ (epoch * 0x9E3779B97F4A7C15ull) ^ (mirror_upload ? 0xD6E8FEB86659FD93ull : 0ull);
 }
 inline void update_bind_stamp_fast() {
     g_bind_stamp_fast.store(calc_bind_stamp(mstream().mirror_upload), std::memory_order_relaxed);
@@ -5403,7 +5435,7 @@ void retire_pool(std::map<uint64_t, Pool>::iterator it) {
     Pool* old = &it->second;
     shadow_free(*old);   // (its write-backs in this submission, if any, copied whole)
     guest_pages_set(old->lo, old->hi, 0);
-    old->retired_value = std::max(old->last_value, mstream().mem_rec_value);
+    old->retired_value = std::max(old->last_used(), mstream().mem_rec_value);
     old->retired_ms = import_now_ms();   // (the wait before its import is given back counts from here)
     std::erase(mirror_wanted, old);   // (the new pool gets the mirror)
     if (old->any_wanted) std::erase(sparse_wanted, old), old->any_wanted = false;   // (and the blocks a binding wanted)
@@ -5413,9 +5445,8 @@ void retire_pool(std::map<uint64_t, Pool>::iterator it) {
     // foliage records, written by the GPU while the scene loaded and its pools were remade larger, came out zero: every
     // count 0, the trees' leaf clusters never drawn. So the new mirror inherits them (mirror_make)
     if (old->mstate == Pool::MIRROR_ON) old->inherit_pending = true, old->retired_epoch = mirror_epoch;
-    pools_gen++;
+    retired_pools.push_back(imported_take(it));   // (pools_gen moved: the threads' memos of it stale)
     update_bind_stamp_fast();
-    retired_pools.push_back(imported_take(it));
     std::fill(std::begin(pool_cache), std::end(pool_cache), nullptr);
     static int logged;
     if (logged++ < 8 || retired_pools.size() % 64 == 0)
@@ -5586,7 +5617,7 @@ void mirror_sync(Pool& p) {
     const uint64_t end_page = (p.hi + 4095) >> kPageShift;
     const bool note_writes = memory_wb_followed(p.lo, p.hi);   // (wb_learn.h: once a pool, not a page)
     for (uint64_t page = p.lo >> kPageShift; page < end_page;) {
-        if (region_gen[page / kRegionPages] <= p.synced_gen) {   // (a clean 2 MB region, or its rest when the pool starts in it)
+        if (load_gen(region_gen[page / kRegionPages]) <= p.synced_gen) {   // (a clean 2 MB region, or its rest when the pool starts in it)
             page = std::min(end_page, (page / kRegionPages + 1) * kRegionPages);
             continue;
         }
@@ -5918,7 +5949,7 @@ BufferRef gpu_buffer(uint64_t gpu, uint64_t size) {
     Pool* p = pool_of(mcx(), guest, size);
     if (!p) return {};
     const uint64_t mem_rec_value = mstream().mem_rec_value;
-    if (p->last_value < mem_rec_value) p->last_value = mem_rec_value;   // (in use: not given back under it, imports_give_back)
+    p->bound_in(mem_rec_value);   // (in use: not given back under it, imports_give_back)
     note_in_place_read();   // (the pool itself, read by the GPU where the caller's work runs)
     return {p->buffer, guest - p->lo, size, p->address + (guest - p->lo)};
 }
@@ -5937,7 +5968,8 @@ void memory_pool_created(uint64_t gpu, uint64_t size) {
     bg_cv.notify_one();
 }
 
-struct DeadImport { VkBuffer buffer; VkDeviceMemory memory; uint64_t value; uint64_t lo, bytes; std::vector<VkDeviceMemory> pieces; };
+// (epoch: the grace epoch of its import's drop, retired_import_drop; freed past it and once the GPU is past value, dead_imports_reap)
+struct DeadImport { VkBuffer buffer; VkDeviceMemory memory; uint64_t value; uint64_t lo, bytes; std::vector<VkDeviceMemory> pieces; uint64_t epoch; };
 std::deque<DeadImport> dead_imports;
 
 extern std::deque<std::map<uint64_t, Pool>::node_type> evicted_pools;   // (imports_give_back's, below)
@@ -6080,14 +6112,18 @@ bool bind_memo_hit(uint64_t guest, uint64_t size, uint64_t stamp, uint64_t cache
 struct BindMemo {
     uint64_t guest = 0, size = 0, stamp = 0;
     BufferRef ref{};
+    uint64_t value = 0;   // (the recording that bound it, whose last_value the binding raised: another recording's is a miss)
 };
 thread_local BindMemo bind_memo[256];
 thread_local ReadSpan* tl_span_out = nullptr;
 
 // Populates *tl_span_out with the widest contiguous read-only span [lo, hi) sharing the same pool_base
-// and VkBuffer under the current bind stamp, respecting sparse residency and mirror sync state.
+// and VkBuffer under the bind stamp of gen (the pools' generation the binding was found at: gpu_buffer_bind's path without the
+// lock passes the one it checked), respecting sparse residency and mirror sync state.
 inline void maybe_populate_read_span(Pool& p, uint64_t gpu, uint64_t off, uint64_t size, VkBuffer buf,
-                                     const MemStream& ms, bool sparse_resident = false) {
+                                     const MemStream& ms, bool sparse_resident = false,
+                                     uint64_t gen = pools_gen.load(std::memory_order_relaxed),
+                                     uint64_t epoch = std::atomic_ref<uint64_t>(mirror_epoch).load(std::memory_order_relaxed)) {
     if (!tl_span_out) return;
     static_assert(Pool::MIRROR_NONE == (uint8_t)ReadSpanMirrorState::None);
     static_assert(Pool::MIRROR_WANTED == (uint8_t)ReadSpanMirrorState::Wanted);
@@ -6106,8 +6142,8 @@ inline void maybe_populate_read_span(Pool& p, uint64_t gpu, uint64_t off, uint64
         p.has.size(),
         p.last_bound.size(),
     };
-    mkwvk::maybe_populate_read_span(tl_span_out, view, gpu, off, size, buf, sparse_resident, calc_bind_stamp(ms.mirror_upload),
-                                    mirror_on(), ms.mirror_upload, mirror_epoch);
+    mkwvk::maybe_populate_read_span(tl_span_out, view, gpu, off, size, buf, sparse_resident,
+                                    calc_bind_stamp(ms.mirror_upload, gen, epoch), mirror_on(), ms.mirror_upload, epoch);
 }
 
 // 8-entry MRU/swap TLS span cache for non-sparse, read-only, synced mirrored pools (RX_VK_DESC_SPAN_FAST).
@@ -6244,23 +6280,26 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     // (the stream's mirror_upload, mem_rec_value and writebacks: each read where it is used, some under the lock, as the
     // globals they were)
     MemStream& ms = mstream();
-    // (the same read, while that stamp still stands: the buffer and the offset are the ones found before. a miss
-    // runs the lookup below, including a mirror sync, and remembers what it returned. a write is not remembered)
-    auto remember = [&](BufferRef ref) {
+    // (the same read, while the stamp it was found at still stands: the buffer and the offset are the ones found before. a
+    // miss runs the lookup below, including a mirror sync, and remembers what it returned with the stamp after it (remember);
+    // one served without the lock, with the stamp of the generation it was checked at (remember_at). a write is not remembered)
+    auto remember_at = [&](BufferRef ref, uint64_t stamp) {
         if (!written && ref.buffer != VK_NULL_HANDLE && size)
-            bind_memo[bind_slot(guest, size)] = BindMemo{guest, size, calc_bind_stamp(ms.mirror_upload), ref};
+            bind_memo[bind_slot(guest, size)] = BindMemo{guest, size, stamp, ref, ms.mem_rec_value};
         return ref;
     };
+    auto remember = [&](BufferRef ref) { return remember_at(ref, calc_bind_stamp(ms.mirror_upload)); };
     if (!written) {
         if (!tl_span_out) {
             const uint64_t stamp = calc_bind_stamp(ms.mirror_upload);
             const BindMemo& m = bind_memo[bind_slot(guest, size)];
-            if (bind_memo_hit(guest, size, stamp, m.guest, m.size, m.stamp, m.ref.buffer != VK_NULL_HANDLE))
+            if (bind_memo_hit(guest, size, stamp, m.guest, m.size, m.stamp, m.ref.buffer != VK_NULL_HANDLE) &&
+                m.value == ms.mem_rec_value)
                 return m.ref;
             if (desc_span_fast_on()) {
                 BufferRef span_ref{};
                 if (span_memo_hit(guest, size, stamp, span_ref)) {
-                    bind_memo[bind_slot(guest, size)] = BindMemo{guest, size, stamp, span_ref};
+                    bind_memo[bind_slot(guest, size)] = BindMemo{guest, size, stamp, span_ref, ms.mem_rec_value};
                     return span_ref;
                 }
             }
@@ -6270,23 +6309,38 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     // without the lock (each draw binds several uniform buffers: the pool's lookup under the lock was ~8% of the replay's
     // time in a race); the rest under it, as below)
     TlPool& tl = tl_pools[(guest >> 16) & 1023];
-    if (!written && tl.p && tl.gen == pools_gen.load(std::memory_order_relaxed) && guest >= tl.p->lo &&
+    const uint64_t seen = pools_gen.load(std::memory_order_acquire);
+    // (the submission, read once: a mirror is served for the one its sync is compared with, and remembered for that one only)
+    const uint64_t epoch = std::atomic_ref<uint64_t>(mirror_epoch).load(std::memory_order_relaxed);
+    if (!written && tl.p && tl.gen == seen && guest >= tl.p->lo &&
         guest <= tl.p->hi && size <= tl.p->hi - guest) {   // (longshot: no wrap-around for a huge size, as pool_of)
         Pool* p = tl.p;
         const uint64_t off = guest - p->lo;
-        if (p->last_value < ms.mem_rec_value) p->last_value = ms.mem_rec_value;
+        p->bound_in(ms.mem_rec_value);
         __atomic_fetch_add(&p->heat, Pool::heat_of(size), __ATOMIC_RELAXED);   // (longshot: mirrors_by_heat)
+        // (the buffer read, then pools_gen again: a pool another thread took out of the table, or whose buffer it changed, since
+        // the memo was checked moved it first, and is looked up under the lock below; one still unchanged then is served, and
+        // its buffer stays until no Direct context's op begun before its leaving is left: dead_imports, evicted_pools)
+        const auto unchanged = [seen] {
+            std::atomic_thread_fence(std::memory_order_acquire);
+            return pools_gen.load(std::memory_order_relaxed) == seen;
+        };
         if (!mirror_on() || !ms.mirror_upload || p->mstate == Pool::MIRROR_REFUSED || p->mstate == Pool::MIRROR_WANTED) {
-            maybe_populate_read_span(*p, gpu, off, size, p->buffer, ms, false);
-            note_in_place_read(!ms.mirror_upload);
-            return remember({p->buffer, off, size, 0});
-        }
-        if (p->mstate == Pool::MIRROR_ON && p->synced_epoch == mirror_epoch &&
-            sparse_has(*p, off, size)) {   // (a sparse mirror's block with no memory: under the lock, below)
-            sparse_touch(*p, off, size);
-            maybe_populate_read_span(*p, gpu, off, size, p->mirror, ms, true);
-            if (desc_span_fast_on() && !p->sparse) span_memo_store(p, calc_bind_stamp(ms.mirror_upload));
-            return remember({p->mirror, off, size, 0});
+            const VkBuffer buffer = p->buffer;
+            if (unchanged()) {
+                maybe_populate_read_span(*p, gpu, off, size, buffer, ms, false, seen, epoch);
+                note_in_place_read(!ms.mirror_upload);
+                return remember_at({buffer, off, size, 0}, calc_bind_stamp(ms.mirror_upload, seen, epoch));
+            }
+        } else if (p->mstate == Pool::MIRROR_ON && p->synced_epoch == epoch &&
+                   sparse_has(*p, off, size)) {   // (a sparse mirror's block with no memory: under the lock, below)
+            const VkBuffer mirror = p->mirror;
+            if (unchanged()) {
+                sparse_touch(*p, off, size);
+                maybe_populate_read_span(*p, gpu, off, size, mirror, ms, true, seen, epoch);
+                if (desc_span_fast_on() && !p->sparse) span_memo_store(p, calc_bind_stamp(ms.mirror_upload, seen, epoch));
+                return remember_at({mirror, off, size, 0}, calc_bind_stamp(ms.mirror_upload, seen, epoch));
+            }
         }
     }
     std::lock_guard lk(pools_mu);
@@ -6308,7 +6362,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     Pool* p = pool_of(mc, guest, size);
     if (!p) return {};
     tl = {p, pools_gen.load(std::memory_order_relaxed)};
-    if (p->last_value < ms.mem_rec_value) p->last_value = ms.mem_rec_value;
+    p->bound_in(ms.mem_rec_value);
     __atomic_fetch_add(&p->heat, Pool::heat_of(size), __ATOMIC_RELAXED);   // (longshot: mirrors_by_heat)
     const uint64_t off = guest - p->lo;
     if (!mirror_on() || !ms.mirror_upload || p->mstate == Pool::MIRROR_REFUSED) {
@@ -6421,6 +6475,17 @@ std::deque<DeadMirror> dead_mirrors;
 // reaches it. The node stays (pointers to it are kept elsewhere); only its buffer and memory go. RX_VK_KEEP_RETIRED=1: kept
 uint64_t st_retired_imports_freed = 0, st_retired_import_bytes_freed = 0;
 uint64_t dead_import_bytes = 0;   // (queued in dead_imports: still in the heap's use until the GPU is past them)
+/// (pools_mu held) The dropped imports the GPU is past and no Direct context's op begun before their drop can still hold
+void dead_imports_reap() {
+    while (!dead_imports.empty() && dead_imports.front().value <= mem_completed && ctx_all_past(dead_imports.front().epoch)) {
+        destroy_import_buffer(dead_imports.front().buffer);
+        vkFreeMemory(dev.device, dead_imports.front().memory, nullptr);
+        for (VkDeviceMemory m : dead_imports.front().pieces) vkFreeMemory(dev.device, m, nullptr);
+        st_retired_imports_freed++, st_retired_import_bytes_freed += dead_imports.front().bytes;
+        dead_import_bytes -= std::min(dead_import_bytes, dead_imports.front().bytes);
+        dead_imports.pop_front();
+    }
+}
 void reap_mirrors() {   // (pools_mu held)
     while (!dead_mirrors.empty() && dead_mirrors.front().value <= mem_completed) {
         if (env_on("RX_VK_LOG_ADDR")) {
@@ -6432,14 +6497,7 @@ void reap_mirrors() {   // (pools_mu held)
         destroy_buffer(dead_mirrors.front().buffer, dead_mirrors.front().alloc);
         dead_mirrors.pop_front();
     }
-    while (!dead_imports.empty() && dead_imports.front().value <= mem_completed) {
-        destroy_import_buffer(dead_imports.front().buffer);
-        vkFreeMemory(dev.device, dead_imports.front().memory, nullptr);
-        for (VkDeviceMemory m : dead_imports.front().pieces) vkFreeMemory(dev.device, m, nullptr);
-        st_retired_imports_freed++, st_retired_import_bytes_freed += dead_imports.front().bytes;
-        dead_import_bytes -= std::min(dead_import_bytes, dead_imports.front().bytes);
-        dead_imports.pop_front();
-    }
+    dead_imports_reap();
 }
 bool system_heap_usage(uint64_t* used, uint64_t* budget);   // (vk_vma.cpp; said here too: the pressure probe below runs before imports_give_back's own forward of it)
 #ifdef __linux__
@@ -6572,6 +6630,18 @@ void memory_account_sample(uint64_t known[2]) {
     known[RAM] += account.spares[RAM];
     known[account.captures_in_vram ? VRAM : RAM] += account.captures.load(std::memory_order_relaxed);
 }
+/// (pools_mu held) A retired pool's import given back: its buffer and memory freed once the GPU is past the submissions that
+/// bound it and no Direct context's op begun before now is left (dead_imports_reap). pools_gen moves first: a binding without
+/// the lock that read the pool meanwhile looks it up again (gpu_buffer_bind)
+void retired_import_drop(Pool& p, uint64_t mem_rec_value) {
+    pools_gen.fetch_add(1);
+    dead_imports.push_back({p.buffer, p.memory, std::max(mem_rec_value, p.last_used()), p.lo, p.hi - p.lo, std::move(p.pieces),
+                            ctx_epoch_advance()});
+    dead_import_bytes += p.hi - p.lo;
+    p.pieces.clear();
+    p.buffer = VK_NULL_HANDLE, p.memory = VK_NULL_HANDLE, p.address = 0;
+    update_bind_stamp_fast();
+}
 void retired_imports_give_back() {   // (pools_mu held)
     using retired_give_back::Mode;
     const uint64_t mem_rec_value = mstream().mem_rec_value;
@@ -6617,13 +6687,8 @@ void retired_imports_give_back() {   // (pools_mu held)
         // the more of them the fuller VRAM was when they were refused
         if ((p.mstate == Pool::MIRROR_NONE || p.mstate == Pool::MIRROR_REFUSED) && !p.inherit_pending &&
             p.retired_value <= mem_completed &&
-            p.last_value <= mem_completed && retired_give_back::due(mode, idle, idle_ms, floor_ms, want > 0)) {
-            dead_imports.push_back({p.buffer, p.memory, std::max(mem_rec_value, p.last_value), p.lo, p.hi - p.lo, std::move(p.pieces)});
-            dead_import_bytes += p.hi - p.lo;
-            p.pieces.clear();
-            p.buffer = VK_NULL_HANDLE, p.memory = VK_NULL_HANDLE, p.address = 0;
-            pools_gen++;
-            update_bind_stamp_fast();
+            p.last_used() <= mem_completed && retired_give_back::due(mode, idle, idle_ms, floor_ms, want > 0)) {
+            retired_import_drop(p, mem_rec_value);
             want -= std::min(want, p.hi - p.lo);   // (the short wait ends once the low watermark's worth is queued)
             continue;
         }
@@ -6648,6 +6713,7 @@ void retired_imports_give_back() {   // (pools_mu held)
     }
 }
 void mirror_free(Pool& p) {
+    pools_gen.fetch_add(1);   // (first: a binding without the lock that reads the mirror after this looks the pool up again)
     p.was_mirrored = true;
     const uint64_t mem_rec_value = mstream().mem_rec_value;
     {   // (the table back to guest memory, for a pool still in use only: a retired one's range is another pool's now, and its
@@ -6657,7 +6723,7 @@ void mirror_free(Pool& p) {
     }
     const uint64_t size = mirror_size(p);
     if (p.sparse) {   // (its buffer, then its blocks' memory: sparse_reap. A released block's is in dead_blocks already)
-        dead_sparse.push_back({p.mirror, std::max(mem_rec_value, p.last_value), {}, sparse_tl_value.load(std::memory_order_relaxed)});
+        dead_sparse.push_back({p.mirror, std::max(mem_rec_value, p.last_used()), {}, sparse_tl_value.load(std::memory_order_relaxed)});
         if (sparse_spare_cap() && p.sparse_made) {   // (sparse_spare.h: kept once the GPU is past it, what is bound to it now unbound then)
             DeadSparse& d = dead_sparse.back();
             d.spare = {p.mirror, p.sparse_made, p.sparse_size, p.sparse_block_bytes, p.sparse_types, 0};
@@ -6682,7 +6748,7 @@ void mirror_free(Pool& p) {
         p.resident_bytes = 0;
         p.sparse_made = 0;
     } else {
-        dead_mirrors.push_back({p.mirror, p.mirror_alloc, std::max(mem_rec_value, p.last_value)});
+        dead_mirrors.push_back({p.mirror, p.mirror_alloc, std::max(mem_rec_value, p.last_used())});
     }
     shadow_free(p);
     p.mirror = VK_NULL_HANDLE, p.mirror_alloc = nullptr;
@@ -6691,7 +6757,6 @@ void mirror_free(Pool& p) {
     st_mirror_bytes_freed += size;
     st_mirrors_freed++;
     p.mstate = Pool::MIRROR_NONE;
-    pools_gen++;   // (the threads' pool caches: looked up again)
     update_bind_stamp_fast();
 }
 void mirrors_give_back(uint64_t want_bytes) {   // (pools_mu held)
@@ -6719,7 +6784,7 @@ void mirrors_give_back(uint64_t want_bytes) {   // (pools_mu held)
     std::vector<Pool*> idle;
     uint64_t kept_bytes = 0;
     for (auto& [lo, p] : imported)
-        if (p.mstate == Pool::MIRROR_ON && mirror_epoch - p.synced_epoch > kIdleEpochs && p.last_value <= mem_completed) {
+        if (p.mstate == Pool::MIRROR_ON && mirror_epoch - p.synced_epoch > kIdleEpochs && p.last_used() <= mem_completed) {
             if (p.gpu_only || p.gpu_written) kept_bytes += p.hi - p.lo;
             else idle.push_back(&p);
         }
@@ -6759,9 +6824,23 @@ uint64_t evicted_import_bytes = 0;
 int64_t st_imports_evicted = 0;
 uint64_t st_import_bytes_evicted = 0;
 constexpr uint64_t kImportIdle = 600;
-
-void imports_give_back() {   // (pools_mu held)
-    while (!evicted_pools.empty() && evicted_pools.front().mapped().retired_value <= mem_completed) {
+/// (pools_mu held) An idle import out of the table, freed once the GPU is past retired_value and no Direct context's op begun
+/// before its leaving is left (evicted_pools_reap). The lookups' shared memo of it goes with it (pool_cache, read under the lock):
+/// its node is freed by the reap, whatever the memo still says
+void import_evict(std::map<uint64_t, Pool>::iterator it, uint64_t retired_value) {
+    Pool& p = it->second;
+    guest_pages_set(p.lo, p.hi, 0);
+    p.retired_value = retired_value;
+    evicted_import_bytes += p.hi - p.lo;
+    std::replace(std::begin(pool_cache), std::end(pool_cache), &p, static_cast<Pool*>(nullptr));
+    evicted_pools.push_back(imported_take(it));
+    evicted_pools.back().mapped().free_epoch = ctx_epoch_advance();
+}
+/// (pools_mu held) The evicted imports the GPU is past and no Direct context's op begun before their leaving can still hold
+void evicted_pools_reap() {
+    while (!evicted_pools.empty() && evicted_pools.front().mapped().retired_value <= mem_completed &&
+           ctx_all_past(evicted_pools.front().mapped().free_epoch) &&
+           evicted_pools.front().mapped().last_used() <= mem_completed) {   // (a binding without the lock raised it since)
         Pool& p = evicted_pools.front().mapped();
         evicted_import_bytes -= std::min(evicted_import_bytes, p.hi - p.lo);
         destroy_import_buffer(p.buffer);
@@ -6769,6 +6848,10 @@ void imports_give_back() {   // (pools_mu held)
         for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);   // (a pool imported as several dma-bufs)
         evicted_pools.pop_front();
     }
+}
+
+void imports_give_back() {   // (pools_mu held)
+    evicted_pools_reap();
     // (longshot) Default by OS and vendor: on off Windows, and on Windows NVIDIA (below); off on Windows AMD and Intel (device
     // losses on Intel Arc and AMD right after imports went back, issues 17, 309 and 571): RX_VK_IMPORT_HIGH=85 turns it on
     // there. Retired imports have their own valve at the same watermarks (retired_imports_give_back), on by default on Windows
@@ -6849,23 +6932,20 @@ void imports_give_back() {   // (pools_mu held)
     std::vector<std::map<uint64_t, Pool>::iterator> idle;
     for (auto it = imported.begin(); it != imported.end(); ++it) {
         const Pool& p = it->second;
-        if ((p.mstate == Pool::MIRROR_NONE || p.mstate == Pool::MIRROR_REFUSED) && p.last_value <= mem_completed &&
-            mem_rec_value > p.last_value + kImportIdle)
+        if ((p.mstate == Pool::MIRROR_NONE || p.mstate == Pool::MIRROR_REFUSED) && p.last_used() <= mem_completed &&
+            mem_rec_value > p.last_used() + kImportIdle)
             idle.push_back(it);
     }
-    std::sort(idle.begin(), idle.end(), [](auto a, auto b) { return a->second.last_value < b->second.last_value; });
+    std::sort(idle.begin(), idle.end(), [](auto a, auto b) { return a->second.last_used() < b->second.last_used(); });
     uint64_t freed = 0;
     int n = 0;
     for (auto it : idle) {
         if (freed >= want_bytes) break;
         Pool& p = it->second;
-        guest_pages_set(p.lo, p.hi, 0);
-        p.retired_value = mem_rec_value;   // (this submission's recording is being made: freed once it is done)
-        if (grace) p.retired_value = ~0ull, p.retired_ms = import_now_ms();   // (AMD, Intel on Windows: after the wait, above)
+        if (grace) p.retired_ms = import_now_ms();   // (AMD, Intel on Windows: freed after the wait, above)
         freed += p.hi - p.lo;
-        evicted_import_bytes += p.hi - p.lo;
         n++;
-        evicted_pools.push_back(imported_take(it));
+        import_evict(it, grace ? ~0ull : mem_rec_value);   // (this submission's recording is being made: freed once it is done)
     }
     if (for_linux) episode_given += freed - std::min(freed, want);
     if (!n) {
@@ -6880,9 +6960,7 @@ void imports_give_back() {   // (pools_mu held)
         }
         return;
     }
-    pools_gen++;
     update_bind_stamp_fast();
-    std::fill(std::begin(pool_cache), std::end(pool_cache), nullptr);
     if (mirror_on()) publish_cap_ranges();
     st_imports_evicted += n, st_import_bytes_evicted += freed;
     if (for_linux) {
@@ -7047,7 +7125,7 @@ void mirrors_by_heat() {   // (pools_mu held)
         // they cannot take the room back from it, which would need twice its heat)
         std::vector<Pool*> cold;
         for (auto& [lo, p] : imported)
-            if (p.mstate == Pool::MIRROR_ON && !p.gpu_only && !p.gpu_written && !p.inherit_pending && p.last_value <= mem_completed &&
+            if (p.mstate == Pool::MIRROR_ON && !p.gpu_only && !p.gpu_written && !p.inherit_pending && p.last_used() <= mem_completed &&
                 __atomic_load_n(&p.heat, __ATOMIC_RELAXED) < wh / 2)
                 cold.push_back(&p);
         std::sort(cold.begin(), cold.end(), [](const Pool* a, const Pool* b) {   // (heat per MB of mirror given back)
@@ -7106,7 +7184,7 @@ void memory_begin_submission() {
     reap_mirrors();
     sparse_reap();   // (longshot, RX_VK_MIRROR_SPARSE: released blocks and freed sparse mirrors the GPU is past)
     retired_imports_give_back();
-    mirror_epoch++;
+    std::atomic_ref<uint64_t>(mirror_epoch).store(mirror_epoch + 1, std::memory_order_relaxed);   // (read without the lock: gpu_buffer_bind)
     ms.mirror_upload = true;
     update_bind_stamp_fast();
     mirror_synced.clear();
@@ -7320,7 +7398,7 @@ bool mirror_make(Pool& pool) {
                     parts.push_back({a - r.lo, a - p->lo, b - a});
                 else
                     from_guest = mirror_inherit::runs(a, b, r.lo, p->lo, kPageShift, kRegionPages,
-                                                      [&](uint64_t region) { return region_gen[region] <= synced; },
+                                                      [&](uint64_t region) { return load_gen(region_gen[region]) <= synced; },
                                                       [&](uint64_t page) {
                                                           return page_gen(page) <= synced ||
                                                                  (protect_bare_on() && prot_page_since(page, synced));
@@ -7584,7 +7662,7 @@ void sparse_release() {
             const uint64_t a = p.lo + (uint64_t)i * b, e = std::min(p.hi, a + b);
             if (e > a) guest_pages_set(a, e, p.address + (a - p.lo));
             p.released[i] = p.blocks[i];
-            dead_blocks.push_back({p.mirror, &p, i, p.blocks[i], std::max(mem_rec_value, p.last_value), ++p.release_gen[i]});
+            dead_blocks.push_back({p.mirror, &p, i, p.blocks[i], std::max(mem_rec_value, p.last_used()), ++p.release_gen[i]});
             p.blocks[i] = nullptr;
             p.resident_bytes -= std::min(p.resident_bytes, b);
             mirror_bytes -= std::min(mirror_bytes, b);
@@ -7733,7 +7811,7 @@ bool wb_diff_on() {
 }
 void shadow_free(Pool& p) {   // (pools_mu held: destroyed once the submissions so far are done)
     if (!p.shadow) return;
-    dead_shadows.push_back({p.shadow, p.shadow_alloc, std::max(mstream().mem_rec_value, p.last_value), std::move(p.shadow_blocks), p.shadow_sparse});
+    dead_shadows.push_back({p.shadow, p.shadow_alloc, std::max(mstream().mem_rec_value, p.last_used()), std::move(p.shadow_blocks), p.shadow_sparse});
     shadow_bytes -= p.shadow_held;
     p.shadow = VK_NULL_HANDLE, p.shadow_alloc = nullptr, p.shadow_address = 0;
     p.shadow_known.clear();

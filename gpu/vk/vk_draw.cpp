@@ -170,8 +170,20 @@ const char* const kFineC[] = {"draws", "descriptor builds", "descriptors", "desc
                                       "push constants", "pipeline keys from the fast pair", "pipeline keys from the thread's map",
                                       "sets allocated (over the push limit)", "descriptors in them", "storage buffer descriptors built"};
 static_assert(std::size(kFineT) == FT_COUNT && std::size(kFineC) == FC_COUNT, "every section and count is named");
+/// (longshot) A diagnostic sum several threads add to (RX_VK_PROF_FINE's): a relaxed load and store, no locked instruction.
+/// Two threads adding at once may lose an addition; a plain integer added to from several threads was a data race
+template <class T>
+struct Stat {
+    std::atomic<T> v{};
+    Stat& operator+=(T n) {
+        v.store(v.load(std::memory_order_relaxed) + n, std::memory_order_relaxed);
+        return *this;
+    }
+    void operator++(int) { *this += 1; }
+    operator T() const { return v.load(std::memory_order_relaxed); }
+};
 const bool g_fine = env_on("RX_VK_PROF_FINE");
-int64_t fine_ns[FT_COUNT], fine_n[FC_COUNT];
+Stat<int64_t> fine_ns[FT_COUNT], fine_n[FC_COUNT];   // (added to by every thread that draws, read for the frame's log line)
 struct FineScope {
     int ph;
     int64_t t0;
@@ -377,6 +389,8 @@ void gp_table_check_log(bool final) {
         return e ? atoi(e) : 0;
     }();
     if (!Shader::Backend::SPIRV::graphics_table_loads) return;
+    static std::mutex log_mu;   // (its time and the count last told: asked at a present and at close)
+    std::lock_guard log_lock(log_mu);
     static auto next = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     const auto now = std::chrono::steady_clock::now();
     if (!final && now < next) return;
@@ -799,6 +813,14 @@ struct KeptVertex {
     int ok = 0;
 };
 
+/// (longshot) The draw path's statistics, counted in the recording's context (DrawCtx::stats) and added into the totals that
+/// draw_stats and the others read once a recording, at its start and its end (draw_stats_flush): nothing shared is written
+/// per draw
+struct DrawStats {
+    int64_t draws = 0, skipped = 0, dispatches = 0, passes = 0, mesh = 0, pending_skips = 0, waits = 0, dummy_textures = 0,
+            desc_slotgen_saves = 0, desc_reused = 0, clears = 0, masked_clears = 0;
+    double wait_ms = 0;
+};
 /// (longshot) The draw path's state of the stream being translated, in the context (vk_direct_ctx.h): each thread the replay
 /// records on has its own, as it had these as its thread_locals; a Direct context has one for the command buffer it translates.
 /// A function that reads it more than once takes it once (DrawCtx& dx = dcx()): each dcx() is a call's worth of loads
@@ -846,6 +868,8 @@ struct DrawCtx {
     int mesh_mode = 0;   // (this recording's RX_VK_MESH_CONV: mesh_conv_begin_recording)
     mesh_conv::Batch mesh_batch;   // (RX_VK_MESH_CONV=2: the draws converted at the last barrier of the game's)
     KeptVertex kept_vb[16];
+    DrawStats stats;            // (this context's counts since its last flush: draw_stats_flush)
+    int64_t ub_copied = 0;      // (uniform_range's copies into the stream, for its log line's throttle)
 };
 TLS_OBJECT(dcx, DrawCtx)
 
@@ -921,7 +945,7 @@ bool stream_next(RecordingRes& r, uint64_t need) {
         if (!stream_insert(r, next, bytes)) return false;
         r.si = next;
         stream_extra += bytes, stream_grown++;
-        static int logged;
+        static std::atomic<int> logged{0};
         if (logged++ < 8)
             logf("vk: a recording needed more than its %llu KB stream: one of %llu MB made (%llu MB of them in all)",
                  (unsigned long long)(r.size >> 10), (unsigned long long)(bytes >> 20), (unsigned long long)(stream_extra.load() >> 20));
@@ -942,7 +966,7 @@ bool stream_reserve_in(RecordingRes* cur, uint64_t n, uint64_t align) {
     }
     if (n > UINT64_MAX - align) return false;
     if (stream_next(*cur, n + align)) return true;
-    static int logged;
+    static std::atomic<int> logged{0};
     if (logged++ < 4) logf("vk: the recording's stream is full (%llu MB)", (unsigned long long)(cur->size >> 20));
     return false;
 }
@@ -1591,12 +1615,11 @@ static bool movie_upscale_prewarm();
 static VkPipeline movie_upscale_pipe = VK_NULL_HANDLE;
 static VkPipelineLayout movie_upscale_layout = VK_NULL_HANDLE;
 static VkSampler movie_upscale_linear = VK_NULL_HANDLE;
-static bool movie_upscale_tried = false;
-static bool movie_upscale_made = false;
+static std::once_flag movie_upscale_once;            // (movie_upscale_init: made once, whichever thread asks first)
+static std::atomic<bool> movie_upscale_made{false};
 
-static bool movie_upscale_init() {
-    if (movie_upscale_tried) return movie_upscale_made;
-    movie_upscale_tried = true;
+/// (movie_upscale_init's, once) the movie upscale's layout, pipeline and sampler
+static void movie_upscale_make() {
     VkDescriptorSetLayoutBinding bind[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
                                             {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
@@ -1628,18 +1651,18 @@ static bool movie_upscale_init() {
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     si.maxLod = 0.25f;
     vkCreateSampler(dev.device, &si, nullptr, &movie_upscale_linear);
-    movie_upscale_made = movie_upscale_pipe != VK_NULL_HANDLE;
-    return movie_upscale_made;
+    movie_upscale_made.store(movie_upscale_pipe != VK_NULL_HANDLE, std::memory_order_release);
+}
+static bool movie_upscale_init() {
+    std::call_once(movie_upscale_once, movie_upscale_make);
+    return movie_upscale_made.load(std::memory_order_acquire);
 }
 
 static bool movie_upscale_prewarm() {
-    static bool logged = false;
+    static std::atomic<bool> logged{false};
     if (!dev.push_descriptor || !vkCmdPushDescriptorSetKHR) return false;
     const bool ok = movie_upscale_init();
-    if (!logged) {
-        logged = true;
-        logf("vk: movie upscale pipeline prewarmed: %s", ok ? "yes" : "no");
-    }
+    if (!logged.exchange(true, std::memory_order_relaxed)) logf("vk: movie upscale pipeline prewarmed: %s", ok ? "yes" : "no");
     return ok;
 }
 
@@ -1648,7 +1671,7 @@ static bool movie_upscale_prewarm() {
 // One tiny dispatch of the movie upscale shader at startup: the first real dispatch otherwise
 // pays the driver's shader compile (213.9 ms in the v3.2.0 log) while the movie clock runs.
 static void movie_upscale_prewarm_dispatch() {
-    if (!movie_upscale_made) return;
+    if (!movie_upscale_made.load(std::memory_order_acquire)) return;
     const VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -1826,14 +1849,76 @@ struct PipeEntry {
     std::atomic<uint8_t> how{0};   // (the census: how play made it, UseCounters::made_how; 0: before play, or not made)
     std::atomic<uint8_t> quick{0};   // (longshot: quick_pipeline's, before the full build: quick_pipe.h's kNone, kMaking, kTried)
 };
-std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;   // (the replay thread's)
+/// (longshot) The pipelines by key, shared by every thread that draws: looked up under a shared lock, added to under the
+/// unique one (pipe_entry), each key's entry made once. An entry lives for the session: a PipeEntry* found stays good without
+/// the lock
+std::shared_mutex pipelines_mu;
+std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;   // (pipelines_mu)
+/// The entry of key, or null when there is none
+PipeEntry* pipe_find(uint64_t key) {
+    std::shared_lock lk(pipelines_mu);
+    const auto it = pipelines.find(key);
+    return it != pipelines.end() ? it->second.get() : nullptr;
+}
+/// The entry of key, made when there is none. made_here: this call made it, so its caller builds it (graphics_pipeline); every
+/// other caller gets the same entry, not ready until that build is
+PipeEntry* pipe_entry(uint64_t key, bool& made_here) {
+    made_here = false;
+    if (PipeEntry* e = pipe_find(key)) return e;
+    auto made = std::make_unique<PipeEntry>();   // (before the lock: another thread's lookups wait for none of it)
+    std::unique_lock lk(pipelines_mu);
+    const auto [it, fresh] = pipelines.try_emplace(key, std::move(made));
+    made_here = fresh;
+    return it->second.get();
+}
+/// (the precompile's) key's entry made ready with made, unless key has one already. false: it had (made is not published, the
+/// caller's to destroy)
+bool pipe_entry_put(uint64_t key, VkPipeline made) {
+    auto e = std::make_unique<PipeEntry>();
+    e->pipeline.store(made, std::memory_order_relaxed);
+    e->ready.store(true, std::memory_order_relaxed);   // (published by the lock's release below)
+    std::unique_lock lk(pipelines_mu);
+    return pipelines.try_emplace(key, std::move(e)).second;
+}
+/// (longshot) e made ready here, by the thread that made it (no job: a cached, kept, linked or synchronous pipeline, or none):
+/// a draw on another thread waiting for it in jobs_wait wakes, as it does when a job sets it (vk_jobs.h)
+void pipe_ready(PipeEntry* e) {
+    e->ready.store(true, std::memory_order_release);
+    jobs_notify();
+}
+/// (longshot) A compute program's pipeline published: the first one made is the program's for the session (a recording may hold
+/// it); one made after it, by another thread that built it meanwhile, is destroyed here by its maker, never seen. true: made is
+/// the program's now (or both are null)
+bool compute_pipeline_publish(Program& p, VkPipeline made) {
+    VkPipeline none = VK_NULL_HANDLE;
+    if (p.compute_pipeline.compare_exchange_strong(none, made, std::memory_order_acq_rel, std::memory_order_acquire)) return true;
+    if (made) vkDestroyPipeline(dev.device, made, nullptr);
+    return false;
+}
 // (longshot) Pipelines made ahead of their first draw by the load at a program's create call (vk_programs.cpp), by their keys.
-// `pipelines` is the replay's own and has no lock, so a background job puts what it made here and
-// the draw's lookup takes it the first time it asks for that key (graphics_pipeline)
+// A background job puts what it made here, and the draw that makes the key's entry (pipe_entry) takes it (graphics_pipeline)
 std::mutex kept_ready_mu;
 std::unordered_map<uint64_t, VkPipeline> kept_ready;
 std::atomic<size_t> kept_ready_n{0};
-int64_t st_draws, st_skipped, st_dispatches, st_passes, st_mesh, st_pending_skips, st_waits;
+// (the totals of every context's DrawStats, added at its recordings' starts and ends: draw_stats_flush)
+std::atomic<int64_t> st_draws, st_skipped, st_dispatches, st_passes, st_mesh, st_pending_skips, st_waits, st_dummy_textures,
+    st_desc_slotgen_saves, st_desc_reused, st_clears, st_masked_clears;
+std::atomic<double> st_wait_ms;
+/// (longshot) s added into the totals and set to zero: once a recording, by the thread that recorded it
+void draw_stats_flush(DrawStats& s) {
+    const auto add = [](std::atomic<int64_t>& total, int64_t& n) {
+        if (n) total.fetch_add(n, std::memory_order_relaxed), n = 0;
+    };
+    add(st_draws, s.draws), add(st_skipped, s.skipped), add(st_dispatches, s.dispatches), add(st_passes, s.passes);
+    add(st_mesh, s.mesh), add(st_pending_skips, s.pending_skips), add(st_waits, s.waits), add(st_dummy_textures, s.dummy_textures);
+    add(st_desc_slotgen_saves, s.desc_slotgen_saves), add(st_desc_reused, s.desc_reused), add(st_clears, s.clears);
+    add(st_masked_clears, s.masked_clears);
+    if (s.wait_ms != 0) {
+        double was = st_wait_ms.load(std::memory_order_relaxed);
+        while (!st_wait_ms.compare_exchange_weak(was, was + s.wait_ms, std::memory_order_relaxed)) {}
+        s.wait_ms = 0;
+    }
+}
 // (longshot) skips by the line that made them, reported with the frame statistics (draw_skip_report)
 namespace {
 struct SkipSite { std::atomic<int> line{0}; std::atomic<int64_t> n{0}; int64_t last = 0; };
@@ -1847,7 +1932,7 @@ int skip_slot(int line) {
     return 47;
 }
 }  // namespace
-#define SKIP_HERE() do { static const int slot_ = skip_slot(__LINE__); skip_sites[slot_].n.fetch_add(1, std::memory_order_relaxed); st_skipped++; return; } while (0)
+#define SKIP_HERE() do { static const int slot_ = skip_slot(__LINE__); skip_sites[slot_].n.fetch_add(1, std::memory_order_relaxed); dcx().stats.skipped++; return; } while (0)
 void skip_report_impl(double frames) {
     char line[600];
     int n = snprintf(line, sizeof line, "vk: skips a frame by vk_draw.cpp line:");
@@ -1864,7 +1949,6 @@ void skip_report_impl(double frames) {
 }
 std::atomic<int64_t> st_pipelines, st_links, st_link_us, st_lib_hits, st_lib_cold, st_lib_built, st_lib_build_us;
 std::atomic<int64_t> st_pipeline_us;
-double st_wait_ms;
 
 bool depth_aspect(VkFormat f) {
     return is_depth_format(f) && f != VK_FORMAT_S8_UINT;
@@ -3773,12 +3857,12 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
             PipeEntry* fast_pe = fast_l1_pe;
             if (!fast_pe) {
                 if (auto m = mine.find(key); m != mine.end()) fast_pe = m->second;
-                else if (auto it = pipelines.find(key); it != pipelines.end()) fast_pe = it->second.get();
+                else if (PipeEntry* found = pipe_find(key)) fast_pe = found;
             }
             PipeEntry* base_pe = base_l1_pe;
             if (!base_pe) {
                 if (auto m = mine.find(base_key); m != mine.end()) base_pe = m->second;
-                else if (auto it = pipelines.find(base_key); it != pipelines.end()) base_pe = (mine[base_key] = it->second.get());
+                else if (PipeEntry* found = pipe_find(base_key)) base_pe = (mine[base_key] = found);
             }
             pipe_fast_check_record(pf_st, p, at, eds_mask, key, base_key, fast_pe, base_pe, fast_l1_pe != nullptr);
             key = base_key;
@@ -3813,10 +3897,10 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         return FINE_X(FC_PIPE_MAP, 1), remember(m->second);
     }
     PROF_EXACT();   // (new to this thread, or new: rare, and a pipeline made can take milliseconds)
-    auto it = pipelines.find(key);
-    if (it != pipelines.end()) return remember(mine[key] = it->second.get());
+    bool made_here = false;
+    PipeEntry* e = pipe_entry(key, made_here);
+    if (!made_here) return remember(mine[key] = e);   // (another thread's, built or being built: not built twice)
     pcache_init();
-    PipeEntry* e = pipelines.emplace(key, std::make_unique<PipeEntry>()).first->second.get();
     if (kept_ready_n.load(std::memory_order_acquire)) {   // (made at its program's create call: ready, as one the precompile built)
         VkPipeline kept = VK_NULL_HANDLE;
         bool deferred = false;
@@ -3831,7 +3915,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         }
         if (kept) {
             e->pipeline = kept;
-            e->ready.store(true, std::memory_order_release);
+            pipe_ready(e);
             census.pipes_taken++;
             return remember(e);
         }
@@ -3841,7 +3925,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
             const quick_pipe::Raise asking(ask_start_first);
             if (const VkPipeline pl = build_graphics(p, s, at, topo, -1, &cold)) {
                 e->pipeline = pl;
-                e->ready.store(true, std::memory_order_release);
+                pipe_ready(e);
                 return remember(e);
             }
             census.load_pipes_cold++;
@@ -3855,7 +3939,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     static const bool sync = env_on("RX_VK_SYNC_PIPELINES");
     if (sync) {
         if (program_cache_complete_graphics(p)) e->pipeline = build_graphics(p, s, at, topo);
-        e->ready = true;
+        pipe_ready(e);
         return remember(e);
     }
     // (linked here, from the libraries: the draw goes ahead, and the worker's full build replaces it when it is done. Not linked
@@ -3863,7 +3947,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     uint64_t cold[2]{};
     if (gpl_wanted() && !p.fallback) {
         if (!program_cache_complete_graphics(p)) {
-            e->ready.store(true, std::memory_order_release);
+            pipe_ready(e);
             return remember(e);
         }
         const auto t0 = std::chrono::steady_clock::now();
@@ -3872,7 +3956,7 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         st_links++;
         if (linked) {
             e->pipeline = linked;
-            e->ready.store(true, std::memory_order_release);
+            pipe_ready(e);
         }
     }
     struct Job {
@@ -4357,10 +4441,12 @@ SamplerInfo sampler_info(const VkSamplerCreateInfo& ci) {
 /// past the room sampler_room keeps, the least recently resolved one is retired: out of every table at once, and destroyed once
 /// the GPU is past every recording made so far (vk_retirement_value), since a thread's own tables (sampler_for's, mine) may still
 /// hand it to the draws it is recording until it reads retired_gen again. Those tables hide a sampler's use from the book, so
-/// from half the retiring point on (watching) their entries last a present: each sampler in use resolves here once a present
+/// from half the retiring point on (watching) their entries last a present: each sampler in use resolves here once a present.
+/// The threads that draw share the book: sampler_mu guards it. A retired sampler also waits for every Direct context's op begun
+/// before its retirement (ctx_all_past): such an op may have found it a moment before and still record it
 struct SamplerBook {
     struct Made { VkSampler s; uint64_t used; };       // (used: tick when a key last resolved to it here; only the order to retire in)
-    struct Retired { VkSampler s; uint64_t after; };   // (destroyed once the timeline reaches after; 0: never)
+    struct Retired { VkSampler s; uint64_t after, epoch; };   // (destroyed once the timeline reaches after (0: never) and ctx_all_past(epoch))
     std::unordered_map<SamplerInfo, Made, SamplerInfoHash> made;   // (the owner)
     std::unordered_map<uint64_t, Made*> keys;   // (sampler_make's key -> its sampler in made; several keys may share one)
     std::vector<Retired> retired;
@@ -4369,16 +4455,31 @@ struct SamplerBook {
     std::atomic<bool> watching{false};      // (near the device's limit, for good: the threads' tables last a present)
 };
 SamplerBook sampler_book;
-/// (longshot) The retired samplers the GPU is done with (the timeline at completed), destroyed
+/// (longshot) The book's made, keys, retired, tick and retirements, sampler_room, sampler_retire, samplers_reap and sampler_make's
+/// failure set: held for a lookup in the book and for a sampler's creation, so each sampler is made once
+std::mutex sampler_mu;
+/// (longshot, sampler_mu held) The retired samplers the GPU is done with (the timeline at completed), and no context's op may
+/// still hold, destroyed
 void samplers_reap(uint64_t completed) {
-    std::erase_if(sampler_book.retired, [completed](const SamplerBook::Retired& r) {
-        if (!r.after || r.after > completed) return false;
+    auto& retired = sampler_book.retired;
+    // (in retirement order, so their epochs ascend and ctx_all_past holds for a first part of them: found with log2(n) walks
+    // of the contexts, not one walk each)
+    size_t lo = 0, hi = retired.size();
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (ctx_all_past(retired[mid].epoch)) lo = mid + 1;
+        else hi = mid;
+    }
+    if (!lo) return;
+    const uint64_t past = retired[lo - 1].epoch;
+    std::erase_if(retired, [completed, past](const SamplerBook::Retired& r) {
+        if (r.epoch > past || !r.after || r.after > completed) return false;
         vkDestroySampler(dev.device, r.s, nullptr);
         return true;
     });
 }
-/// (longshot) The least recently resolved sampler retired (sampler_book). false: none, or no room to note it (it stays made: one
-/// not noted would never be destroyed)
+/// (longshot, sampler_mu held) The least recently resolved sampler retired (sampler_book). false: none, or no room to note it (it
+/// stays made: one not noted would never be destroyed)
 bool sampler_retire() {
     SamplerBook& b = sampler_book;
     if (b.made.empty()) return false;
@@ -4386,7 +4487,7 @@ bool sampler_retire() {
     for (auto it = b.made.begin(); it != b.made.end(); ++it)
         if (it->second.used < lru->second.used) lru = it;
     try {
-        b.retired.push_back({lru->second.s, vk_retirement_value()});
+        b.retired.push_back({lru->second.s, vk_retirement_value(), 0});
     } catch (const std::exception&) {
         return false;
     }
@@ -4395,17 +4496,20 @@ bool sampler_retire() {
     b.made.erase(lru);
     b.retired_gen.fetch_add(1, std::memory_order_acq_rel);
     samplers_changed();   // (sampler_for's tables and the descriptors kept by reuse resolve theirs again)
+    // (the epoch after it is out of every table: an op begun from here on finds it nowhere, one begun before keeps it)
+    b.retired.back().epoch = ctx_epoch_advance();
     if (++b.retirements == 1 || b.retirements % 1000 == 0)
         logf("vk: samplers: %zu made, the device allows %u: the least recently used retired (%llu so far), each destroyed once "
              "the GPU is past the recordings that may use it", b.made.size() + 1, dev.props.limits.maxSamplerAllocationCount,
              (unsigned long long)b.retirements);   // (made + 1: as many as there were)
     return true;
 }
-/// (longshot) Whether sampler_make may make one more sampler. The room: maxSamplerAllocationCount (4000, Vulkan's least, when not
-/// known) less a reserve of 64 (a quarter of a smaller limit) for the renderer's other samplers (the blits', the upscalers', frame
-/// generation's) and an upscaler SDK's. From 3/4 of it the least recently resolved ones are retired, one for each made; the last
-/// 1/4 is for those made while retired ones are still the GPU's. Full only when the GPU may still use every one of those: then
-/// nothing is retired and the draw waits for a later present (the failed key's rule), as one whose creation failed does
+/// (longshot, sampler_mu held) Whether sampler_make may make one more sampler. The room: maxSamplerAllocationCount (4000,
+/// Vulkan's least, when not known) less a reserve of 64 (a quarter of a smaller limit) for the renderer's other samplers (the
+/// blits', the upscalers', frame generation's) and an upscaler SDK's. From 3/4 of it the least recently resolved ones are
+/// retired, one for each made; the last 1/4 is for those made while retired ones are still the GPU's. Full only when the GPU
+/// may still use every one of those: then nothing is retired and the draw waits for a later present (the failed key's rule),
+/// as one whose creation failed does
 bool sampler_room() {
     SamplerBook& b = sampler_book;
     const uint64_t limit = dev.props.limits.maxSamplerAllocationCount ? dev.props.limits.maxSamplerAllocationCount : 4000;
@@ -4519,26 +4623,34 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
     if (g != mine_gen || f != mine_frame) mine.clear(), mine_gen = g, mine_frame = f;
     if (auto m = mine.find(key); m != mine.end()) return m->second;
     SamplerBook& book = sampler_book;
-    if (auto it = book.keys.find(key); it != book.keys.end()) {
-        it->second->used = ++book.tick;
-        try { mine.emplace(key, it->second->s); } catch (const std::exception&) {}   // (the book still owns it)
-        return it->second->s;
-    }
     // Keep valid cache hits ahead of failure tracking. A bad key gets at most one failed attempt per present;
     // unrelated keys can still work, and a later present can retry without changing the registration.
-    static uint64_t failed_frame = UINT64_MAX;
+    static uint64_t failed_frame = UINT64_MAX;   // (these three: sampler_mu)
     static std::unordered_set<uint64_t> failed;
     static bool tracking_failed = false;
-    const uint64_t frame = texture_frame_no();
-    if (failed_frame != frame) {
-        failed.clear();
-        failed_frame = frame;
-        tracking_failed = false;
-    }
-    if (tracking_failed || failed.count(key)) return VK_NULL_HANDLE;
-    auto remember_failure = [&] {
+    auto remember_failure = [&] {   // (sampler_mu held)
         try { failed.insert(key); } catch (const std::exception&) { tracking_failed = true; }
     };
+    VkSampler known_s = VK_NULL_HANDLE;
+    {
+        std::lock_guard lk(sampler_mu);
+        if (auto it = book.keys.find(key); it != book.keys.end()) {
+            it->second->used = ++book.tick;
+            known_s = it->second->s;
+        } else {
+            const uint64_t frame = texture_frame_no();
+            if (failed_frame != frame) {
+                failed.clear();
+                failed_frame = frame;
+                tracking_failed = false;
+            }
+            if (tracking_failed || failed.count(key)) return VK_NULL_HANDLE;
+        }
+    }
+    if (known_s) {
+        try { mine.emplace(key, known_s); } catch (const std::exception&) {}   // (the book still owns it)
+        return known_s;
+    }
     VkSamplerCreateInfo ci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     ci.magFilter = p.magf == NVN_MAG_FILTER_NEAREST ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
     ci.minFilter = (p.minf == NVN_MIN_FILTER_NEAREST || p.minf == NVN_MIN_FILTER_NEAREST_MIPMAP_NEAREST ||
@@ -4629,6 +4741,8 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
         ci.pNext = &rm;
     }
     const SamplerInfo info = sampler_info(ci);
+    // (made under the lock: two threads after one key, or two keys that sample alike, find one sampler made, not two)
+    std::lock_guard lk(sampler_mu);
     if (auto it = book.made.find(info); it != book.made.end()) {   // (another key's sampler samples alike: shared, not made again)
         it->second.used = ++book.tick;
         try { book.keys.emplace(key, &it->second); } catch (const std::exception&) {}   // (only the keys' table: made owns it)
@@ -4811,25 +4925,27 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
     const uint64_t pgen = texture_pack_generation();
     const uint64_t key = (uint64_t)(handle & 0xFFFFF) | (uint64_t)want << 20 | (uint64_t)use << 28 | (uint64_t)storage_as << 32;
     static const bool log_hits = env_on("RX_VK_LOG_HITS");
-    static int64_t st_hit, st_new, st_ver, st_gen, st_n;
-    const auto it = handle_hits().find(key);
+    // (M1 3d: the drawing threads' counts together; each thread's memo of its own, handle_hits, taken once)
+    static std::atomic<int64_t> st_hit{0}, st_new{0}, st_ver{0}, st_gen{0}, st_n{0};
+    FlatMap<uint64_t, HandleHit>& hits = handle_hits();
+    const auto it = hits.find(key);
     if (log_hits) {   // (the counters were a second search of this map on every binding, with the log off)
-        if (++st_n % 200000 == 0)
-            logf("vk: handle hits %lld, new %lld, slot re-registered %lld, a texture destroyed %lld", (long long)st_hit,
-                 (long long)st_new, (long long)st_ver, (long long)st_gen);
-        if (it == handle_hits().end()) st_new++;
-        else if (it->second.version != version) st_ver++;
-        else if (it->second.destroy_gen != dgen) st_gen++;
-        else st_hit++;
+        if ((st_n.fetch_add(1, std::memory_order_relaxed) + 1) % 200000 == 0)
+            logf("vk: handle hits %lld, new %lld, slot re-registered %lld, a texture destroyed %lld", (long long)st_hit.load(),
+                 (long long)st_new.load(), (long long)st_ver.load(), (long long)st_gen.load());
+        if (it == hits.end()) st_new.fetch_add(1, std::memory_order_relaxed);
+        else if (it->second.version != version) st_ver.fetch_add(1, std::memory_order_relaxed);
+        else if (it->second.destroy_gen != dgen) st_gen.fetch_add(1, std::memory_order_relaxed);
+        else st_hit.fetch_add(1, std::memory_order_relaxed);
     }
     // (RX_VK_EXACT_STALE=0: as before) a texture went since, but not this handle's: what it resolved to stands
     static const bool exact = [] { const char* e = getenv("RX_VK_EXACT_STALE"); return !(e && env_value_off(e)); }();
-    if (exact && it != handle_hits().end() && it->second.version == version && it->second.destroy_gen != dgen &&
+    if (exact && it != hits.end() && it->second.version == version && it->second.destroy_gen != dgen &&
         texture_still_resolved(it->second.tex_id, it->second.destroy_gen, dgen))
         it->second.destroy_gen = dgen;
     // (longshot) and a texture pack's override that came or went since stands for no resolved view: not even one the exact
     // path above kept (texture_pack_generation moves without destroy_gen)
-    if (it != handle_hits().end() && it->second.version == version && it->second.destroy_gen == dgen &&
+    if (it != hits.end() && it->second.version == version && it->second.destroy_gen == dgen &&
         it->second.pack_gen == pgen) {
         if (it->second.tex && it->second.tex_epoch != texture_epoch()) {   // (once a submission: its age and contents)
             if (!texture_touch_quick(it->second.tex, it->second.sampling)) texture_touch(it->second.tex, it->second.sampling);
@@ -4854,8 +4970,11 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
         if (tex) level = image_level(tex, has_view ? view_level(&v) : 0);
     }
     if (!view) {   // (what a shader reads as the dummy instead: once per texture slot)
+        static std::mutex told_mu;   // (M1 3d: any thread that draws)
         static std::unordered_map<uint32_t, int> told;
+        std::unique_lock tk(told_mu);
         if (told.size() < 64 && !told[handle & 0xFFFFF]++) {
+            tk.unlock();
             if (!known)
                 logf("vk: texture slot %#x (handle %#x) is not registered: sampled as the dummy", handle & 0xFFFFF, handle);
             else
@@ -4866,8 +4985,8 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
                      has_view && v.set_format ? v.format : 0, has_view && v.set_target ? v.target : -1, (int)want, (int)use);
         }
     }
-    handle_hits()[key] = {view, tex, dgen, pgen, level, version, texture_epoch(), use == ViewUse::Sample || use == ViewUse::Storage,
-                          tex && view ? tex->id : 0, last_view_format};
+    hits[key] = {view, tex, dgen, pgen, level, version, texture_epoch(), use == ViewUse::Sample || use == ViewUse::Storage,
+                 tex && view ? tex->id : 0, last_view_format};
     if (tex_out) *tex_out = tex;
     if (level_out) *level_out = level;
     return view;
@@ -5160,7 +5279,7 @@ VkDescriptorBufferInfo uniform_range(DrawCtx& dx, const NvnState& s, const Stage
         if (check)
             for (uint32_t off = 0; off < n; off += 4) {
                 const uint32_t w = driver_bank_word(s, (int)index, st.nvn_stage, off);
-                static int bad;
+                static std::atomic<int> bad{0};
                 if (std::memcmp(&w, tmp.data() + off, 4) && bad++ < 20)
                     logf("vk: bank c%u stage %d word %#x: fill %#x, word path %#x", index, st.nvn_stage, off,
                          *(const uint32_t*)(tmp.data() + off), w);
@@ -5241,9 +5360,9 @@ VkDescriptorBufferInfo uniform_range(DrawCtx& dx, const NvnState& s, const Stage
                         if (ubo_ssbo_fast_mismatches <= 20)
                             logf("vk: ubo_ssbo_fast ub_active mismatch (addr=%#llx n=%#llx): may_overlap=0 but ub_overlay=%#llx (count=%u lo=%#llx hi=%#llx)",
                                  (unsigned long long)u.addr, (unsigned long long)n, (unsigned long long)at,
-                                 (unsigned)g_ub_active.count.load(std::memory_order_relaxed),
-                                 (unsigned long long)g_ub_active.lo.load(std::memory_order_relaxed),
-                                 (unsigned long long)g_ub_active.hi.load(std::memory_order_relaxed));
+                                 (unsigned)ub_active().count.load(std::memory_order_relaxed),
+                                 (unsigned long long)ub_active().lo.load(std::memory_order_relaxed),
+                                 (unsigned long long)ub_active().hi.load(std::memory_order_relaxed));
                         ubo_ssbo_fast_log_summary_if_due();
                     }
                     FINE_N(FC_UBO_OVERLAY, 1);
@@ -5298,8 +5417,8 @@ VkDescriptorBufferInfo uniform_range(DrawCtx& dx, const NvnState& s, const Stage
         }
         if (memo && !hit)
             memo->addr = u.addr, memo->n = n, memo->view = view, memo->epoch = cur->ub_snap_epoch, memo->at = at, memo->buf = cur->stream;
-        static int64_t copied;
-        if (++copied % 5000 == 1)
+        const int64_t copied = ++dx.ub_copied;   // (this context's: a log line every 5000 of its copies)
+        if (copied % 5000 == 1)
             logf("vk: uniform buffer %#llx +%#llx copied into the stream (%s; %lld so; after a GPU write in the submission: "
                  "%lld bound in place, %lld copied all the same; after one in a submission still on the GPU: %lld bound in "
                  "place, %lld copied all the same)", (unsigned long long)u.addr, (unsigned long long)n,
@@ -5380,7 +5499,6 @@ bool dump_sampled_wanted(uint64_t key) {
     return std::find(want.begin(), want.end(), key) != want.end();
 }   // (RX_VK_DUMP: the storage images the descriptors let the program write)
 TLS_OBJECT(dump_inputs, std::string)               // (and what it samples)
-int64_t st_dummy_textures;               // (textures sampled as the dummy: no image for the handle)
 
 void dump_input(char kind, uint32_t index, uint32_t handle, const Texture* tex) {
     char b[160];
@@ -5432,17 +5550,18 @@ void debug_rows_apply(int descriptor_reuse, int sampler_cache) {   // (vk_draw.h
 }
 namespace {
 int desc_reuse_level() {
-    static int start = -1;
-    static bool env = false;
-    if (start < 0) {
+    struct Start { int level; bool env; };   // (read once, whichever thread asks first)
+    static const Start once = [] {
         const char* e = getenv("RX_VK_DESC_REUSE");
-        env = e != nullptr;
-        start = e && !strcmp(e, "never") ? 0 : switch_env_on("RX_VK_DESC_REUSE", settings_start().descriptor_reuse) ? 2 : 1;
-        if (start == 2)
+        const int level = e && !strcmp(e, "never") ? 0 : switch_env_on("RX_VK_DESC_REUSE", settings_start().descriptor_reuse) ? 2 : 1;
+        if (level == 2)
             logf("vk: descriptor slotgen ready: draws keep their descriptors through the registrations of slots they do not "
                  "sample (menu: Descriptor reuse)");
-        if (start == 0) logf("vk: RX_VK_DESC_REUSE=never: every draw builds its own descriptors");
-    }
+        if (level == 0) logf("vk: RX_VK_DESC_REUSE=never: every draw builds its own descriptors");
+        return Start{level, e != nullptr};
+    }();
+    const int start = once.level;
+    const bool env = once.env;
     const int row = env ? -1 : desc_reuse_row.load(std::memory_order_relaxed);
     const int level = row < 0 ? start : row ? 2 : 1;
     static std::atomic<int> last{-1};
@@ -5461,13 +5580,14 @@ bool desc_delta_on() {
 /// The row applies in play (debug_rows_apply): what is kept is checked by the slot's version, so entries from before it was
 /// turned off and on again are still good while the slot was not registered anew. RX_VK_SAMPLER_CACHE holds it for the run
 bool sampler_cache_on() {
-    static int start = -1;
-    static bool env = false;
-    if (start < 0) {
-        env = getenv("RX_VK_SAMPLER_CACHE") != nullptr;
-        start = switch_env_on("RX_VK_SAMPLER_CACHE", settings_start().sampler_cache);
-        if (start) logf("vk: sampler cache ready: sampler ids answer their parameters without the registrations' lock (menu: Sampler cache)");
-    }
+    struct Start { bool on, env; };   // (read once, whichever thread asks first)
+    static const Start once = [] {
+        const bool on = switch_env_on("RX_VK_SAMPLER_CACHE", settings_start().sampler_cache);
+        if (on) logf("vk: sampler cache ready: sampler ids answer their parameters without the registrations' lock (menu: Sampler cache)");
+        return Start{on, getenv("RX_VK_SAMPLER_CACHE") != nullptr};
+    }();
+    const bool start = once.on;
+    const bool env = once.env;
     const int row = env ? -1 : sampler_cache_row.load(std::memory_order_relaxed);
     return row < 0 ? start != 0 : row != 0;
 }
@@ -5485,7 +5605,7 @@ void desc_fp_note(DrawCtx& dx, uint32_t handle) {   // (build_descriptors': its 
 /// (a descriptor that took over 2 ms to resolve: logged, 40 of them)
 void slow_descriptor(std::chrono::steady_clock::time_point t0, const char* what, uint64_t addr, uint64_t size) {
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    static int logged;
+    static std::atomic<int> logged{0};
     if (ms >= 2.0 && logged++ < 40)
         logf("vk: slow descriptor %.1f ms: %s %#llx size %#llx", ms, what, (unsigned long long)addr, (unsigned long long)size);
 }
@@ -5658,12 +5778,14 @@ void build_descriptors(const NvnState& s, const Program& p) {
     DrawCtx& dx = dcx();
     out.build_id = ++dx.build_seq;
     out.ubo_delta_safe = program_ubo_delta_safe(p);
-    desc_fp().clear(), dx.desc_fp_dummy = false;   // (Descriptor reuse: the samplers' generation is read before the first handle,
-    if (draw_overhead_lean_mode != 0 && desc_fp().capacity() < 32) desc_fp().reserve(32);
+    std::vector<uint64_t>& dfp = desc_fp();
+    dfp.clear(), dx.desc_fp_dummy = false;   // (Descriptor reuse: the samplers' generation is read before the first handle,
+    if (draw_overhead_lean_mode != 0 && dfp.capacity() < 32) dfp.reserve(32);
     dx.desc_fp_on = desc_slotgen_on();             // (the row read once for the whole build: it changes in play)
     dx.desc_samp_seen = sampler_registrations_generation();   // (so one registered during the build still forces the next rebuild)
     dx.desc_destroy_seen = texture_destroy_generation();      // (an eviction retires views behind the slots' backs: it bumps only this)
-    draw_sampled().clear();
+    std::vector<const Texture*>& dsamp = draw_sampled();
+    dsamp.clear();
     dump_written().clear();
     dump_inputs().clear();
     // (longshot) how many of each the program has: its own, the same at every build. Counted once and kept with the program
@@ -5960,9 +6082,11 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 {   // (longshot) RX_VK_LOG_WRITEBACK=1: the programs that bind a big written storage buffer (each written
                     // range is copied back to guest memory at the submission's end), 40 of them
                     static const bool log_wb = env_on("RX_VK_LOG_WRITEBACK");
-                    static int logged;
-                    if (log_wb && d.is_written && n >= (8ull << 20) && logged < 40) {
+                    static std::atomic<int> logged{0};
+                    if (log_wb && d.is_written && n >= (8ull << 20) && logged.load(std::memory_order_relaxed) < 40) {
+                        static std::mutex seen_mu;
                         static std::vector<std::pair<uint64_t, uint32_t>> seen;
+                        std::lock_guard seen_lock(seen_mu);
                         const std::pair<uint64_t, uint32_t> key{p.key, d.cbuf_offset + k * 16};
                         if (std::find(seen.begin(), seen.end(), key) == seen.end()) {
                             seen.push_back(key);
@@ -6127,8 +6251,8 @@ void build_descriptors(const NvnState& s, const Program& p) {
             tm_sgen = sampler_registrations_generation();
             tex_desc_memo::sync_generations(*tm_st, tm_reg, tm_sgen, texture_slot_version, desc_span_fast_on());
             tm_epoch = texture_epoch();
-            tm_fp = dx.desc_fp_on ? &desc_fp() : nullptr;
-            tm_sampled = &draw_sampled();
+            tm_fp = dx.desc_fp_on ? &dfp : nullptr;
+            tm_sampled = &dsamp;
         }
         auto tm_touch_cb = [&](tex_desc_memo::State& st_ref, tex_desc_memo::Entry& e_ref, uint32_t ep, bool def) {
             tex_desc_touch_slow(st_ref, e_ref, ep, def, &tm_dgen);
@@ -6168,7 +6292,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                         }
                         if (hr.sampled_tex) tm_sampled->push_back(hr.sampled_tex);
                         if (hr.depth_tex) out.depth_samples.push_back({hr.depth_tex, out.imgs.size()});
-                        if (hr.nonzero_dummy) st_dummy_textures++;
+                        if (hr.nonzero_dummy) dx.stats.dummy_textures++;
                         if (draw_overhead_lean::image_unbindable(hr.img, dev.null_descriptor)) out.unbindable_image = true;
                         out.imgs.push_back(hr.img);
                         continue;
@@ -6184,7 +6308,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                     const bool depth_img = raw_view && is_depth_texture(tex);
                     if (raw_view && tex && tex->gpu_written) tm_sampled->push_back(tex);
                     if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
-                    const VkImageView view = raw_view ? raw_view : (st_dummy_textures += handle != 0, dummy_view);
+                    const VkImageView view = raw_view ? raw_view : (dx.stats.dummy_textures += handle != 0, dummy_view);
                     const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
                     const VkDescriptorImageInfo img{samp, view,
                         depth_img ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
@@ -6287,8 +6411,10 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              (void*)view);
                 }
                 if (dump_on() && view && tex && dump_sampled_wanted(p.key)) {
+                    static std::mutex done_mu;
                     static std::unordered_set<uint32_t> done;
                     static int last_seq = 0;
+                    std::lock_guard done_lock(done_mu);
                     if (dump_seq() < last_seq) done.clear();
                     last_seq = dump_seq();
                     if (done.size() < 96 && done.insert(tex->id).second) dump_sampled().push_back(tex);
@@ -6300,9 +6426,9 @@ void build_descriptors(const NvnState& s, const Program& p) {
                                (void*)view, view ? "" : " (dummy)");
                 const VkImageView raw_view = view;
                 const bool depth_img = view && is_depth_texture(tex);
-                if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
+                if (view && tex && tex->gpu_written) dsamp.push_back(tex);
                 if (depth_img) out.depth_samples.push_back({tex, out.imgs.size()});
-                if (!view) view = dummy_view, st_dummy_textures += handle != 0;
+                if (!view) view = dummy_view, dx.stats.dummy_textures += handle != 0;
                 // (an image of one level: no anisotropy of the row's, sampler_make)
                 const VkSampler samp = sampler_for((int)(handle >> 20), d.is_depth, tex && tex->levels <= 1);
                 const VkDescriptorImageInfo actual_img{samp, view,
@@ -6368,7 +6494,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                 VkImageView view = handle ? texture_view_of(handle, vt, ViewUse::Storage, image_format(d.format), &tex, &level)
                                           : VK_NULL_HANDLE;
                 if (view && tex && d.is_written) texture_written(tex, "a storage image of a draw");
-                if (view && tex) draw_sampled().push_back(tex);
+                if (view && tex) dsamp.push_back(tex);
                 if (log_img_wanted(p.key)) {
                     static std::atomic<int> told{0};
                     if (told++ < 16)
@@ -6378,7 +6504,7 @@ void build_descriptors(const NvnState& s, const Program& p) {
                              (int)last_view_format, tex ? (int)tex->format : -1);
                 }
                 if (tex && tex->sparse && d.is_written) {
-                    static int logged;
+                    static std::atomic<int> logged{0};
                     if (logged++ < 20)
                         logf("vk: program %016llx stores into sparse texture %#llx (handle %#x, view format %d, %s)",
                              (unsigned long long)p.key, (unsigned long long)tex->gpu, handle, (int)image_format(d.format),
@@ -7092,9 +7218,8 @@ void buffer_markers_report() {
 
 void draw_records_log(uint64_t lo, uint64_t hi);
 void checkpoints_report() {
-    static bool done;
-    if (done) return;
-    done = true;
+    static std::atomic<bool> done{false};
+    if (done.exchange(true)) return;
     if (env_on("RX_VK_FAULT_INFO")) device_fault_report();   // (now, while the process is still alive: the faulting address)
     {   // (RX_VK_FLASH_RECORD=<program,...>: those programs' last draws, sizes and all)
         const uint64_t f = texture_frame_no();
@@ -7194,7 +7319,6 @@ struct DescBound {
     uint64_t samp = 0, destroy = 0;
     bool depth_feedback = false;
 };
-int64_t st_desc_slotgen_saves;   // (reuses the global registrations' generation check would have rebuilt for)
 struct LastVb { VkBuffer b[16]; VkDeviceSize o[16], z[16], s[16]; };
 // (the guest streams and index buffer already bound on this command buffer; a new recording drops them)
 struct VertexSet {
@@ -7209,7 +7333,6 @@ struct IndexBind {
     uint32_t type = 0;
     bool on = false;
 };
-int64_t st_desc_reused;
 
 Targets targets(NvnState& s) {
     DrawCtx& dx = dcx();
@@ -7370,7 +7493,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at, VkImageAspectFlags depth
     ps.sampled.clear(), ps.sampled_targets = 0, ps.written = 0;
     vkCmdBeginRendering(cmd, &ri);
     ps.open = true;
-    st_passes++;
+    dcx().stats.passes++;
 }
 
 /// The dynamic state a draw sets, compared with what the command buffer has (only what changed is set again: most
@@ -7700,7 +7823,9 @@ void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, Vk
             k += snprintf(line + k, sizeof line - k, " c%d:%s wm%x en%u %d/%d/%d", i, at.color[i] ? "" : "none", d.wm[i],
                           d.en[i], (int)d.eq[i].srcColorBlendFactor, (int)d.eq[i].dstColorBlendFactor,
                           (int)d.eq[i].colorBlendOp);
+        static std::mutex last_mu;
         static std::string last;
+        std::lock_guard last_lock(last_mu);
         if (last != line) last = line, logf("vk: dump-st %03d %s", dump_seq(), line);
     }
     if (DYN_CHANGED(vp)) vkCmdSetViewportWithCount(cmd, 1, &d.vp);
@@ -7888,7 +8013,7 @@ void make_dummies() {
                 if (img[j]) destroy_image(img[j], mem[j]);
                 img[j] = VK_NULL_HANDLE, mem[j] = nullptr;
             }
-            static int logged;
+            static std::atomic<int> logged{0};
             if (logged++ < 4) logf("vk: the dummy images (no nullDescriptor): not made");
             return;
         }
@@ -7963,7 +8088,10 @@ struct ClearFailure { int tries = 0, waited = 0; };   // (a key whose pipeline c
 std::unordered_map<uint64_t, ClearFailure> clear_failures;
 constexpr int kClearTries = 3;          // (failed this often, a key backs off: no try a frame)
 constexpr int kClearRetryEvery = 600;   // (a key that backed off is tried once in this many of its clears)
-VkPipelineLayout clear_layout = VK_NULL_HANDLE;
+VkPipelineLayout clear_layout = VK_NULL_HANDLE;   // (made once, before any clear pipeline: a pipeline returned is read after it)
+/// (longshot) clear_pipes, clear_failures and clear_layout: the threads that draw record masked clears. Not held while the
+/// driver makes a pipeline: two threads may make one key's, and the second is destroyed, never used
+std::mutex clear_mu;
 
 /// The pipeline of a masked clear, made on its first use. A layout, module or pipeline the driver did not make is not
 /// used and not kept: the key is tried again on its next clears, kClearTries times, then once every kClearRetryEvery of its
@@ -7972,26 +8100,33 @@ VkPipeline clear_pipeline(const Targets& at, int index, uint32_t mask, int kind)
     uint64_t key = mix((uint64_t)index << 8 | mask << 4 | (uint64_t)kind, (uint64_t)at.samples);
     for (int i = 0; i < at.n; i++) key = mix(key, (uint64_t)at.color_format[i]);
     key = mix(key, (uint64_t)at.depth_format);
-    auto it = clear_pipes.find(key);
-    if (it != clear_pipes.end()) return it->second;
-    ClearFailure& failed = clear_failures[key];
-    if (failed.tries >= kClearTries && ++failed.waited < kClearRetryEvery) return VK_NULL_HANDLE;
-    failed.waited = 0;
-    auto fail = [&](const char* what, VkResult r) -> VkPipeline {
-        if (++failed.tries == kClearTries)
+    auto fail = [key](const char* what, VkResult r) -> VkPipeline {
+        std::lock_guard lk(clear_mu);
+        if (++clear_failures[key].tries == kClearTries)
             logf("vk: masked clear: no %s (VkResult %d); this clear is left out, tried again every %d clears", what, (int)r,
                  kClearRetryEvery);
         return VK_NULL_HANDLE;
     };
-    if (!clear_layout) {
-        const VkPushConstantRange r{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
-        VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        li.pushConstantRangeCount = 1;
-        li.pPushConstantRanges = &r;
-        VkPipelineLayout made = VK_NULL_HANDLE;
-        const VkResult lr = vkCreatePipelineLayout(dev.device, &li, nullptr, &made);
-        if (lr != VK_SUCCESS || !made) return fail("pipeline layout", lr);
-        clear_layout = made;
+    {
+        std::unique_lock lk(clear_mu);
+        auto it = clear_pipes.find(key);
+        if (it != clear_pipes.end()) return it->second;
+        ClearFailure& failed = clear_failures[key];
+        if (failed.tries >= kClearTries && ++failed.waited < kClearRetryEvery) return VK_NULL_HANDLE;
+        failed.waited = 0;
+        if (!clear_layout) {
+            const VkPushConstantRange r{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
+            VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            li.pushConstantRangeCount = 1;
+            li.pPushConstantRanges = &r;
+            VkPipelineLayout made = VK_NULL_HANDLE;
+            const VkResult lr = vkCreatePipelineLayout(dev.device, &li, nullptr, &made);
+            if (lr != VK_SUCCESS || !made) {
+                lk.unlock();
+                return fail("pipeline layout", lr);
+            }
+            clear_layout = made;
+        }
     }
     const auto fs = kind == 1 ? BUILTIN_SPV(CLEAR_U_FRAG_SPV) : kind == 2 ? BUILTIN_SPV(CLEAR_I_FRAG_SPV) : BUILTIN_SPV(CLEAR_F_FRAG_SPV);
     const uint32_t* fw = fs.code;
@@ -8055,9 +8190,14 @@ VkPipeline clear_pipeline(const Targets& at, int index, uint32_t mask, int kind)
         if (pl) vkDestroyPipeline(dev.device, pl, nullptr);
         return fail("pipeline", pr);
     }
-    clear_failures.erase(key);
-    clear_pipes[key] = pl;
-    return pl;
+    VkPipeline kept;
+    {
+        std::lock_guard lk(clear_mu);
+        clear_failures.erase(key);
+        kept = clear_pipes.try_emplace(key, pl).first->second;
+    }
+    if (kept != pl) vkDestroyPipeline(dev.device, pl, nullptr);   // (another thread's was kept meanwhile: this one never used)
+    return kept;
 }
 
 int format_kind(VkFormat f) {   // 0 float, 1 unsigned integer, 2 signed integer
@@ -8072,7 +8212,6 @@ int format_kind(VkFormat f) {   // 0 float, 1 unsigned integer, 2 signed integer
     }
 }
 
-int64_t st_clears, st_masked_clears;
 
 // doc: docs/dev/reference/architecture.md#rules-from-mkw (rule 5: clears after draws get a pass of their own)
 /// A clear after draws of the open pass: in a pass of its own, after a full barrier (begin_pass makes it). In the pass
@@ -8081,11 +8220,12 @@ int64_t st_clears, st_masked_clears;
 /// before it still sampled them: a band of the picture, below or above a line that moved, for a frame (the fog's flat
 /// colour over a Grand Prix intro, the shadows' dark band in its race).
 void clear_after_draws(VkCommandBuffer cmd) {
-    if (!pass().open || pass().draws == 0) return;
-    static int logged;
+    Pass& ps = pass();
+    if (!ps.open || ps.draws == 0) return;
+    static std::atomic<int> logged{0};
     if (logged++ < 6)
         logf("vk: a clear after %d draws of its pass (%ux%u, %d colour targets%s, last program %016llx): a pass of its own",
-             pass().draws, pass().width, pass().height, pass().n, pass().depth ? " + depth" : "", (unsigned long long)pass().prog);
+             ps.draws, ps.width, ps.height, ps.n, ps.depth ? " + depth" : "", (unsigned long long)ps.prog);
     end_pass(cmd);
 }
 
@@ -8144,15 +8284,17 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
         if (at.color[i] && target_write_mask(p, s, i)) writes |= (uint16_t)(1u << i);
     if (depth_writes_enabled(s, at)) writes |= 1u << 8;
     samples = 0;
-    if (!cmd_fast_on() || !gfx_sampled().empty() || !gfx_depth_sampled().empty()) {
-        for (const Texture* t : gfx_sampled()) {
+    const auto& gs = gfx_sampled();
+    const auto& gds = gfx_depth_sampled();
+    if (!cmd_fast_on() || !gs.empty() || !gds.empty()) {
+        for (const Texture* t : gs) {
             if (!t) continue;
             for (int i = 0; i < at.n; ++i)
                 if (at.color[i] == t) samples |= (uint16_t)(1u << i);
             if (at.depth == t) samples |= 1u << 8;
         }
         if (at.depth && !(samples & (1u << 8)))
-            for (const Texture* t : gfx_depth_sampled())
+            for (const Texture* t : gds)
                 if (at.depth == t) { samples |= 1u << 8; break; }
         const uint16_t feedback = samples & writes;
         static std::atomic<int> self_logged{0};
@@ -8175,7 +8317,7 @@ uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, 
     if (!kind && writes_sampled_target(writes, ps.sampled_targets))
         kind = "writes a target an earlier draw sampled";
     if (!kind) return writes;
-    static int logged;
+    static std::atomic<int> logged{0};
     if (logged++ < 8)
         logf("vk: a draw (program %016llx) %s, after %d draws of the pass (%ux%u): a pass of its own", (unsigned long long)p.key,
              kind, ps.draws, ps.width, ps.height);
@@ -8198,7 +8340,8 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     const uint32_t lw = at.width, lh = at.height;
     const VkRect2D rect = clear_rect(s, lw, lh);
     if (!rect.extent.width || !rect.extent.height) return;
-    st_clears++, pass().clears++;
+    Pass& ps = pass();
+    dcx().stats.clears++, ps.clears++;
     if (mask == 0xF) {
         VkClearAttachment ca{};
         ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -8206,15 +8349,15 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
         std::memcpy(&ca.clearValue.color, rgba, 16);
         const VkClearRect cr{rect, 0, 1};
         vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
-        pass().written |= (uint16_t)(1u << index);
+        ps.written |= (uint16_t)(1u << index);
         return;
     }
-    pass().written |= (uint16_t)(1u << index);
+    ps.written |= (uint16_t)(1u << index);
     pcache_init();
     const int kind = format_kind(at.color_format[index]);
     const VkPipeline pl = clear_pipeline(at, index, mask, kind);
     if (!pl) return;
-    st_masked_clears++;
+    dcx().stats.masked_clears++;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl);
     bound().reset_keeping_index();   // (the clear binds no index buffer: the draws' one stays bound)
     descriptors_disturbed();   // (the next draw pushes all its descriptors, not only those that changed)
@@ -8234,7 +8377,7 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
     if (stencil_mask && has_stencil(at.depth_format)) aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
     if (!aspect) return;
     if (stencil_mask && (stencil_mask & 0xFF) != 0xFF) {
-        static int logged;
+        static std::atomic<int> logged{0};
         if (logged++ < 4) logf("vk: stencil clear with write mask %#x: cleared whole", stencil_mask);
     }
     clear_after_draws(cmd);
@@ -8260,7 +8403,7 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
         vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
     }
     pass().written |= 1u << 8;
-    st_clears++, pass().clears++;
+    dcx().stats.clears++, pass().clears++;
 }
 
 void clear_stats(int64_t* clears, int64_t* masked) {
@@ -8272,6 +8415,7 @@ namespace {
 } // namespace
 
 void draw_flush_recording(int slot) {
+    draw_stats_flush(dcx().stats);   // (the recording's counts, into the totals the frame's statistics read)
     const RecordingRes& r = res[slot];
     // Earlier descriptors still name streams we outgrew; later retained streams were not used this recording.
     // (none when the slot's first stream could not be made: draw_begin_recording)
@@ -8337,6 +8481,7 @@ static void sim_turf_prepare_readback(RecordingRes& r) {
 
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     DrawCtx& dx = dcx();
+    draw_stats_flush(dx.stats);   // (what was counted between recordings)
     dx.rec_cmd = cmd;
     cmd_fast_begin_recording();      // (RX_VK_CMD_FAST read for the recording; HOS_AB flips between recordings)
     mesh_conv_begin_recording();   // (RX_VK_MESH_CONV read for the recording; the last batch let go)
@@ -8388,7 +8533,7 @@ void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
         r.si = 0, r.stream = VK_NULL_HANDLE, r.stream_alloc = nullptr, r.mapped = nullptr, r.size = 0;
     }
     if (r.before + r.used > stream_peak.load(std::memory_order_relaxed)) stream_peak.store(r.before + r.used, std::memory_order_relaxed);
-    static int64_t begun;
+    static std::atomic<int64_t> begun{0};
     static std::atomic<size_t> c1_peak{0};   // (the most c1 stages a recording uploaded: c1_at's size before its reset)
     if (r.c1_at.size() > c1_peak.load(std::memory_order_relaxed)) c1_peak.store(r.c1_at.size(), std::memory_order_relaxed);
     static std::atomic<uint32_t> sets_peak{0}, descs_peak[6]{};   // (the most a recording took of its pools: RecordingRes)
@@ -8595,13 +8740,13 @@ void probe_draw(const NvnState& s, const Program& p, int pass_draws) {
 }
 void probe_dump_all(const char* why) {
     if (!probe_lite() || !probe_map) return;
+    std::lock_guard lk(probe_mu);   // (and its own count of files)
     static int left = 8, n = 0;
     if (left <= 0) return;
     left--;
     char path[64];
     snprintf(path, sizeof path, "probe_all_%d.txt", n++);
     logf("vk: %s: %s, frame %llu", why, path, (unsigned long long)texture_frame_no());
-    std::lock_guard lk(probe_mu);
     if (FILE* o = fopen(path, "w")) {
         const uint64_t now = texture_frame_no();
         for (uint64_t f = now >= 15 ? now - 15 : 0; f <= now; f++) {
@@ -8622,6 +8767,7 @@ void probe_dump_all(const char* why) {
 }
 void probe_log(uint64_t f) {
     if (!probe_on() || !probe_map) return;
+    std::lock_guard lk(probe_mu);   // (the probe's frames, as probe_image writes them, and its own count)
     static int left = 30;
     if (left <= 0) return;
     const uint32_t a = (uint32_t)((f - 1) % kProbeFrames), b = (uint32_t)(f % kProbeFrames), c = (uint32_t)((f + 1) % kProbeFrames);
@@ -9195,7 +9341,7 @@ void log_dump_draw(const NvnState& s, const Program& p, const DrawArgs& d) {
     }
     logf("%s", line);
 }
-extern int64_t presents_now;   // (vk_replay.cpp)
+extern std::atomic<int64_t> presents_now;   // (vk_replay.cpp)
 uint32_t stage_cbuf_word(const NvnState& s, const Stage& st, uint32_t index, uint32_t offset);   // (vk_shader.cpp)
 // (longshot) RX_VK_EXPOSURE_LOG=1: the final pass's exposure (c3+0x38 of its fragment stage, the game's 73320e720a317817) at each
 // frame, kept for exposure_log_dump when the frame log sees a white picture
@@ -9220,13 +9366,14 @@ void exposure_note(const NvnState& s, const Program& p) {
     for (const Stage& st : p.stages)
         if (st.nvn_stage == 1) {
             const uint32_t w = stage_cbuf_word(s, st, 3, 0x38);
+            const int64_t pnow = presents_now.load(std::memory_order_relaxed);
             std::lock_guard lk(exposure_mu);
-            exposure_ring[exposure_at++ % 32] = {presents_now, w};
+            exposure_ring[exposure_at++ % 32] = {pnow, w};
             static const bool every = getenv("RX_VK_EXPOSURE_LOG") && atoi(getenv("RX_VK_EXPOSURE_LOG")) == 2;
             if (every) {
                 float f;
                 std::memcpy(&f, &w, 4);
-                logf("vk: exposure %llu %g", (unsigned long long)presents_now, f);
+                logf("vk: exposure %llu %g", (unsigned long long)pnow, f);
             }
         }
 }
@@ -10451,7 +10598,7 @@ bool fallback_pipelines_ready(Program& p) {
     if (p.compute_state.load(std::memory_order_acquire) != 2) {
         static std::atomic<int> told{0};
         if (told++ < 40) logf_at(log_debug, "vk: fallback draw of %016llx left out: its compute pipelines are still compiling", (unsigned long long)p.key);
-        st_pending_skips++;
+        dcx().stats.pending_skips++;
         return false;
     }
     return !p.fallback_compute.empty();
@@ -10844,12 +10991,18 @@ struct MaskOld {
     VkImageView view;
     uint64_t frame;
 };
-std::vector<MaskOld> mask_old;
+std::vector<MaskOld> mask_old;   // (mask_old_mu)
+/// (longshot) mask_old's own lock: history_blend takes it inside its hist_mu, and a retirer or reaper outside it is safe too
+std::mutex mask_old_mu;
 void mask_retire(VkImage& image, VmaAllocation& mem, VkImageView& view, uint64_t frame) {
-    if (image || view) mask_old.push_back({image, mem, view, frame});
+    if (image || view) {
+        std::lock_guard lk(mask_old_mu);
+        mask_old.push_back({image, mem, view, frame});
+    }
     image = VK_NULL_HANDLE, mem = nullptr, view = VK_NULL_HANDLE;
 }
 void mask_reap(uint64_t frame) {
+    std::lock_guard lk(mask_old_mu);
     for (size_t i = 0; i < mask_old.size();) {
         if (frame - mask_old[i].frame < 120) {
             i++;
@@ -11175,12 +11328,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }
     VkPrimitiveTopology topo = kMeshDrawTopology;
     if (!d.mesh && !topology(d.prim, topo)) {
-        static int logged[32];
+        static std::atomic<int> logged[32]{};
         if (d.prim >= 0 && d.prim < 32 && logged[d.prim]++ < 2) logf("vk: draws of NVN primitive %d are left out", d.prim);
         SKIP_HERE();
     }
     if (!d.mesh && d.prim == NVN_DRAW_PRIMITIVE_PATCHES) {   // (said here: topology() is draw_key.h's, which logs nothing)
-        static int logged;
+        static std::atomic<int> logged{0};
         if (logged++ < 5) logf("vk: a draw with patches");
     }
     Targets at = bare_targets(s, targets(s));
@@ -11373,8 +11526,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         const int queued = jobs_pending();
         const bool here = jobs_wait(ready);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        st_waits++;
-        st_wait_ms += ms;
+        dx.stats.waits++;
+        dx.stats.wait_ms += ms;
         static std::atomic<int> told{0};
         if (here && told++ < 10)   // (longshot: that the steal ran, with the queue the wait would have stood behind)
             logf("vk: a draw's %s ran where it waited, ahead of the queue (%d other jobs queued or running), in %.1f ms",
@@ -11403,7 +11556,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     }();
     if (rt_capture_unready(*cp)) return rt_capture_drop();
     if (!cp->ready.load(std::memory_order_acquire)) {
-        if (!actor_turf && legacy_translation_skip && targets_persistent(at)) return use.skipped(), void(st_pending_skips++);
+        if (!actor_turf && legacy_translation_skip && targets_persistent(at)) return use.skipped(), void(dx.stats.pending_skips++);
         if (!actor_turf && !always_wait && translate_wait_ms >= 0 && targets_persistent(at)) {
             static thread_local uint64_t budget_frame = ~0ull;
             static thread_local double budget_left = 0;
@@ -11416,12 +11569,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 ready = jobs_wait_for(cp->ready, budget_left);
                 const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 budget_left -= took;
-                st_waits++;
-                st_wait_ms += took;
+                dx.stats.waits++;
+                dx.stats.wait_ms += took;
             } else {
                 ready = cp->ready.load(std::memory_order_acquire);
             }
-            if (!ready) return use.skipped(), void(st_pending_skips++);
+            if (!ready) return use.skipped(), void(dx.stats.pending_skips++);
         } else {
             wait_for(cp->ready);
         }
@@ -11505,8 +11658,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                         return ok;
                     },
                     now_ms);
-                if (waited >= 0) st_waits++, st_wait_ms += waited;
-                if (!ready) return use.skipped(), void(st_pending_skips++);
+                if (waited >= 0) dx.stats.waits++, dx.stats.wait_ms += waited;
+                if (!ready) return use.skipped(), void(dx.stats.pending_skips++);
             } else {
                 wait_for(pe->ready);
             }
@@ -11640,7 +11793,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             each_guard.cmd = cmd;
     }
     if (sw().log_draws) {
-        static int logged;
+        static std::atomic<int> logged{0};
         if (logged++ < 40)
             logf("vk: draw: program %016llx, %d stages, %d targets %ux%u, colour 0 %#llx format %d, topology %d, count %d",
                  (unsigned long long)p.key, (int)p.stages.size(), at.n, at.width, at.height,
@@ -11672,30 +11825,31 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 if (d.is_written) return true;
         return false;
     }();
+    DescWriter& dwr = dw();
+    std::vector<Texture*>& gds = gfx_depth_sampled();
     const bool depth_w = depth_writes_enabled(s, at);
     const bool prev_depth_fb = cb.desc.valid && cb.desc.depth_feedback;
     const bool may_depth_fb = depth_w && at.depth &&
-                              std::find(gfx_depth_sampled().begin(), gfx_depth_sampled().end(), at.depth) !=
-                                  gfx_depth_sampled().end();
+                              std::find(gds.begin(), gds.end(), at.depth) != gds.end();
     const bool same_desc = !no_reuse && !early_rebind && !prev_depth_fb && !may_depth_fb &&
                            cb.desc.valid && cb.desc.prog == &p &&
                            (cb.desc.bind == s.bind_gen || (desc_delta_on() && desc_stages_match(cb.desc, s, p, false))) &&
                            cb.desc.ub == ub_gen && cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
-                           (!p.fallback || dw().prog == &p);
+                           (!p.fallback || dwr.prog == &p);
     const bool ubo_delta = !same_desc && desc_delta_on() && !no_reuse && !early_rebind &&
                            !prev_depth_fb && !may_depth_fb && cb.desc.valid && cb.desc.prog == &p &&
                            cb.desc.dgen == dgen && cb.desc.pgen == pgen &&
                            (slotgen ? cb.desc.fp_on && desc_slots_kept(cb.desc, reg_gen) : cb.desc.reg == reg_gen) &&
-                           dw().prog == &p && dw().build_id == cb.desc.build_id &&
-                           dw().ubo_delta_safe && !dw().ubo_entries.empty() &&
+                           dwr.prog == &p && dwr.build_id == cb.desc.build_id &&
+                           dwr.ubo_delta_safe && !dwr.ubo_entries.empty() &&
                            desc_stages_match(cb.desc, s, p, true) && !dump_on() && !watched(p.key);
-    if (p.fallback && !same_desc && dw().prog != &p && cb.desc.valid && cb.desc.prog == &p) {
+    if (p.fallback && !same_desc && dwr.prog != &p && cb.desc.valid && cb.desc.prog == &p) {
         static std::atomic<int> told{0};
         if (told++ < 3) logf("vk: fallback: %016llx's descriptors built again after a dispatch", (unsigned long long)p.key);
     }
-    if (same_desc && slotgen && cb.desc.reg != reg_gen) st_desc_slotgen_saves++;   // (the global check would have rebuilt)
-    std::vector<uint32_t>& dirty_ubo_writes = dw().dirty_ubo_writes;
+    if (same_desc && slotgen && cb.desc.reg != reg_gen) dx.stats.desc_slotgen_saves++;   // (the global check would have rebuilt)
+    std::vector<uint32_t>& dirty_ubo_writes = dwr.dirty_ubo_writes;
     if (ubo_delta) {
         PROF_HOT(PROF_DESC);
         dirty_ubo_writes.clear();
@@ -11710,7 +11864,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         dx.ub_prog_key = p.key;   // (the Grass distance row and the mods' constant hooks: uniform_range)
         build_descriptors(s, p);   // (textures first used here are uploaded by the recording's upload command buffer)
         dx.ub_prog_key = 0;
-        FINE_N(FC_WRITES, (int64_t)dw().writes.size());
+        FINE_N(FC_WRITES, (int64_t)dwr.writes.size());
+        static std::mutex last_logged_mu;
         static std::string last_logged;
         if (dump_on()) {
             char head[256];
@@ -11721,6 +11876,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                                    s.rt.has_cview[i] && s.rt.cview[i].set_format ? (int)s.rt.cview[i].format
                                                                                  : (int)s.rt.color[i]->d.format,
                                    (int)at.color_format[i]);
+            std::lock_guard last_logged_lock(last_logged_mu);
             if (last_logged != head + dump_inputs())
                 last_logged = head + dump_inputs(), logf("vk: dump-in %03d draw %s", dump_seq(), last_logged.c_str());
         }
@@ -11732,10 +11888,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (!same_desc) {
         cb.desc.valid = false;
         if (!ubo_delta) {
-            gfx_depth_sampled().clear();
-            for (const auto& ds : dw().depth_samples) gfx_depth_sampled().push_back(ds.tex);
+            gds.clear();
+            for (const auto& ds : dwr.depth_samples) gds.push_back(ds.tex);
         }
     }
+    const std::vector<const Texture*>& gs = gfx_sampled();
     // (longshot) NVIDIA DLAA before the game's bloom and tone map: the frame's draws into the scene and those that read it, and
     // at the bloom's first draw DLAA on the scene, before this draw reads it (vk_temporal.cpp, pre_bloom.h). Its passes and
     // its actor motion's draws bound a pipeline, a viewport, vertex streams and descriptors of their own: this draw sets
@@ -11743,7 +11900,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // map, where DLAA ran before it) would take the actor motion's upright viewport for the game's upside-down one
     // (dynamic_state) and draw the 3D upside down
     // (RX_VK_DRAW_OVERHEAD_LEAN=1: asked only while a temporal engine or frame generation can run, skin_check_needed)
-    const bool pre_recorded = (lean_mode != 1 || skin_on) && temporal_pre_bloom(cmd, p.key, gfx_sampled(), at.color, at.n);
+    const bool pre_recorded = (lean_mode != 1 || skin_on) && temporal_pre_bloom(cmd, p.key, gs, at.color, at.n);
     if (lean_mode == 2 && !skin_on) [[unlikely]] {
         const bool after = draw_overhead_lean::skin_check_needed(
             kEnvTemporalOrFg, upscaler_row, opts.framegen, upscaler_rows::OFF, upscaler_rows::MAKO);
@@ -11774,12 +11931,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         at.depth_layout = depth_attachment_layout((samples & (1u << 8)) != 0, (writes & (1u << 8)) != 0, open_ro);
         depth_fb = at.depth_layout == VK_IMAGE_LAYOUT_GENERAL;
         if (depth_fb) {
-            for (const auto& ds : dw().depth_samples)
-                if (ds.tex == at.depth) dw().imgs[ds.img_index].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            for (const auto& ds : dwr.depth_samples)
+                if (ds.tex == at.depth) dwr.imgs[ds.img_index].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         }
     }
     if (depth_fb || prev_depth_fb) descriptors_disturbed();
-    for (Texture* t : gfx_depth_sampled()) {
+    for (Texture* t : gds) {
         if (!is_depth_texture(t)) continue;
         const VkImageLayout want = (depth_fb && t == at.depth) ? VK_IMAGE_LAYOUT_GENERAL
                                                                : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
@@ -11819,6 +11976,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                     static std::vector<uint64_t> prog_at(kMeshArgs);
                     static uint32_t last_window = 0;
                     static int windows_told = 0;
+                    static std::mutex perprog_mu;   // (prog_at and the windows told: the threads that draw)
+                    std::lock_guard perprog_lock(perprog_mu);
                     const uint32_t window = mesh_args_at / 4096;
                     if (window != last_window && mesh_args_at >= 8192 && windows_told < 40) {
                         last_window = window;
@@ -11884,7 +12043,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     ps.prog = p.key;
     if (!ps.first_prog) ps.first_prog = p.key;
     if (pass_trace_on() && ps.sampled.size() < 6) {
-        for (const Texture* t : gfx_sampled()) {
+        for (const Texture* t : gs) {
             if (!t || std::find(ps.sampled.begin(), ps.sampled.end(), t) != ps.sampled.end()) continue;
             ps.sampled.push_back(t);
             if (ps.sampled.size() == 6) break;
@@ -11920,7 +12079,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             cb.desc.destroy = dx.desc_destroy_seen;
         desc_stages_record(cb.desc, s, p);
     } else {
-        st_desc_reused++;
+        dx.stats.desc_reused++;
     }
     if (p.rt_gi) rt::gi_bind_set(cmd, p, rt_guard.at, (s.color.blend_en & 1) != 0);   // (vk_rt.h: its set 1, once its own set is bound; blended: the water takes none of the surface behind it)
     if (p.rt_refl) rt::refl_bind_set(cmd, p, rt_guard.at);   // (and the traced reflection lookup's set)
@@ -12005,8 +12164,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (p.fallback) {   // (longshot: the generated vertex stage reads the records; one vertex a corner)
             occ.issue();
             vkCmdDrawIndirect(cmd, dx.fallback_draw_records, 0, 1, sizeof(VkDrawIndirectCommand));   // (its count: the records taken)
-            st_mesh++;
-            st_draws++, ps.draws++;
+            dx.stats.mesh++;
+            dx.stats.draws++, ps.draws++;
             return;
         }
         {   // (amd-fix, diagnosis) RX_VK_LOG_MESH_PROGS=1: each mesh program's first draw and every 600th, with what its
@@ -12071,8 +12230,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
                 else
                     vkCmdDrawMeshTasksIndirectEXT(cmd, dx.mesh_conv_buf, dx.mesh_conv_off, conv_n, 12);
                 dx.mesh_conv_buf = VK_NULL_HANDLE;
-                st_mesh++;
-                st_draws++, ps.draws++;
+                dx.stats.mesh++;
+                dx.stats.draws++, ps.draws++;
                 return;
             }
             if (d.max < 0 || d.stride < 0) SKIP_HERE();   // (longshot: the game's ints; a negative count was ~4e9 draws)
@@ -12106,8 +12265,8 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             vkCmdDrawMeshTasksEXT(cmd, (uint32_t)std::max(d.groups[0], 0), (uint32_t)std::max(d.groups[1], 1),
                                   (uint32_t)std::max(d.groups[2], 1));
         }
-        st_mesh++;
-        st_draws++, ps.draws++;
+        dx.stats.mesh++;
+        dx.stats.draws++, ps.draws++;
         return;
     }
     // vertex streams (from their pools, strides dynamic) and the zero stream
@@ -12211,7 +12370,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         occ.issue();
         vkCmdDrawIndexed(cmd, quads * 6, (uint32_t)std::max(1, d.instances), 0, d.indexed ? d.base_vertex : 0,
                          (uint32_t)d.base_instance);
-        st_draws++, ps.draws++;
+        dx.stats.draws++, ps.draws++;
         return;
     }
     if (d.indirect) {
@@ -12272,7 +12431,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         occ.issue();
         vkCmdDraw(cmd, (uint32_t)d.count, (uint32_t)std::max(1, d.instances), (uint32_t)d.first, (uint32_t)d.base_instance);
     }
-    st_draws++, ps.draws++;
+    dx.stats.draws++, ps.draws++;
 }
 
 /// A dispatch over 2 ms is logged, 60 times, and only while RX_VK_SLOW_DISPATCH is set. Off, the clock is not read.
@@ -12289,7 +12448,7 @@ struct DispatchClock {   // (a dispatch over 2 ms: logged, with where its time w
         if (!slow_dispatch_timing()) return;
         const auto t1 = std::chrono::steady_clock::now();
         const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-        static int logged;
+        static std::atomic<int> logged{0};
         if (ms < 2.0 || logged >= 60) return;
         logged++;
         auto at = [&](std::chrono::steady_clock::time_point t) {
@@ -12631,7 +12790,9 @@ static bool fixed_share_upscale(VkCommandBuffer cmd, VkImageView input_view, VkI
     static VkPipelineLayout layout = VK_NULL_HANDLE;
     static VkSampler linear = VK_NULL_HANDLE;
     static bool tried = false;
+    static std::mutex made_mu;   // (pipe, layout, linear and tried: made once, whichever drawing thread asks first)
     struct Push { int32_t size[2]; uint32_t pad[2]; uint32_t con[16]; };
+    std::unique_lock made_lock(made_mu);
     if (!tried) {
         tried = true;
         VkDescriptorSetLayoutBinding b[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
@@ -12667,6 +12828,7 @@ static bool fixed_share_upscale(VkCommandBuffer cmd, VkImageView input_view, VkI
         vkDestroyShaderModule(dev.device, m, nullptr);
         logf("vk: fixed shares' upscale: FSR 1 EASU%s", pipe ? "" : ": its pipeline was not made, the plain stretch draws it");
     }
+    made_lock.unlock();
     if (!pipe) return false;
     Push pc{};
     pc.size[0] = (int32_t)ow, pc.size[1] = (int32_t)oh;
@@ -14374,8 +14536,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                 }
                 std::lock_guard lk(pre->mu);
                 if (!pre->abandoned) {
-                    std::atomic_ref<VkPipeline>(p.compute_pipeline).store(made, std::memory_order_release);
-                    if (made && quick) p.optimize_owed.store(true, std::memory_order_release);
+                    if (compute_pipeline_publish(p, made) && made && quick) p.optimize_owed.store(true, std::memory_order_release);
                 } else if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (the game went on: it builds its own)
             } else if (i < computes.size() + fallbacks.size()) {
                 // (a program a draw is already building is left to it: compute_state, as in fallback_pipelines_ready)
@@ -14400,14 +14561,8 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                     const VkPipeline made = build_graphics(*p, n.s, note_targets(n), (VkPrimitiveTopology)n.topo);
                     pre->graphics_begun = true;
                     if (first.owns_lock()) first.unlock();
-                    std::lock_guard lk(note_mu);
-                    auto it = pipelines.find(n.key);
-                    if (it == pipelines.end()) {
-                        auto e = std::make_unique<PipeEntry>();
-                        e->pipeline = made;
-                        e->ready.store(true, std::memory_order_release);
-                        pipelines.emplace(n.key, std::move(e));
-                    } else if (made) vkDestroyPipeline(dev.device, made, nullptr);   // (unpublished: play or another note already owns the entry)
+                    if (!pipe_entry_put(n.key, made) && made)
+                        vkDestroyPipeline(dev.device, made, nullptr);   // (unpublished: play or another note already owns the entry)
                 }
             }
             pre->done++;
@@ -15125,8 +15280,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     if (cp && !cp->ready.load(std::memory_order_acquire)) {
         const auto t0 = std::chrono::steady_clock::now();
         jobs_wait(cp->ready);
-        st_waits++;
-        st_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        dcx().stats.waits++;
+        dcx().stats.wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
     if (!cp || cp->failed) {   // (longshot) the program's resources, once a control section: what a rejected dispatch reads/writes
         static std::mutex mu2;
@@ -15181,7 +15336,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         // (a gameplay upscale's picture, as the dispatch below copies its own: frame generation's HUD mark)
         if (stub_picture)
             finish_upscale_picture(cmd, stub_picture, 0, stub_input, temporal_colour_pair(stub_picture->format, stub_picture->format));
-        return void(st_dispatches++);
+        return void(dcx().stats.dispatches++);
     }
     if (slow_network) SKIP_HERE();   // (an earlier pass of the network: the stub is its last pass)
     if (!cp || !cp->ready.load(std::memory_order_acquire) || cp->failed) SKIP_HERE();
@@ -15203,11 +15358,12 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     texture_watch_prog(cp->key);
     {   // (longshot, RX_VK_LOG_PUSH=<key prefix>: once, that program's push constants and the c0 words it reads)
         static const char* want = getenv("RX_VK_LOG_PUSH");
-        static bool done;
+        static std::atomic<bool> done{false};
         char hex[24];
-        if (want && !done) snprintf(hex, sizeof hex, "%016llx", (unsigned long long)cp->key);   // (only with the switch: once per dispatch)
-        if (want && !done && !strncmp(hex, want, strlen(want))) {
-            done = true;
+        if (want && !done.load(std::memory_order_relaxed))
+            snprintf(hex, sizeof hex, "%016llx", (unsigned long long)cp->key);   // (only with the switch: once per dispatch)
+        if (want && !done.load(std::memory_order_relaxed) && !strncmp(hex, want, strlen(want)) &&
+            !done.exchange(true, std::memory_order_relaxed)) {
             char line[1600];
             int n = snprintf(line, sizeof line, "vk: program %s: %u bytes pushed; c0:", hex, s.cs_push_n);
             for (uint32_t off = 0; off < 0x100 && n < (int)sizeof line - 16; off += 4)
@@ -15233,8 +15389,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     // culling programs, every recording thread stopped behind it and the screen stayed black after the opening (6950 XT, RX 6600,
     // 2026-11-08). The dispatch waits up to 50 ms for it, which covers NVIDIA's compiles; one still compiling after that is left
     // out until it is ready, as graphics draws are)
-    // (compute_pipeline is written by the build worker and the precompile's threads while dispatches read it: always atomically)
-    const auto cpipe = [&p] { return std::atomic_ref<VkPipeline>(p.compute_pipeline).load(std::memory_order_acquire); };
+    // (compute_pipeline is published by the build worker, the precompile's threads and other dispatches while this one reads it:
+    // compute_pipeline_publish)
+    const auto cpipe = [&p] { return p.compute_pipeline.load(std::memory_order_acquire); };
     if (use.on) use.pipeline(cpipe() != VK_NULL_HANDLE, false);
     if (!cpipe() && !taau_key(p.key) && p.compute_state.load(std::memory_order_acquire) != 2) {
         int none = 0;
@@ -15269,7 +15426,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                         return;
                     }
                     if (const VkPipeline c = compute_pipeline_cached(q, true)) {
-                        std::atomic_ref<VkPipeline>(q.compute_pipeline).store(c, std::memory_order_release);
+                        compute_pipeline_publish(q, c);
                         st_pipelines++;
                         // (from a cache: the play caches say which, create_cached; before play, the start's, as below)
                         made_how->store(use_counters.made_how ? use_counters.made_how : 2, std::memory_order_relaxed);
@@ -15287,9 +15444,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
                     static std::atomic<int> told{0};
                     if (told++ < 20) logf("vk: compute pipeline of %016llx not made (%d)", (unsigned long long)q.key, (int)r);
                     q.failed = true;
-                } else {
-                    std::atomic_ref<VkPipeline>(q.compute_pipeline).store(made, std::memory_order_release);
-                    if (quick) jobs_push_serial([job] { compute_optimize(const_cast<Program&>(*job)); });
+                } else if (compute_pipeline_publish(q, made) && quick) {
+                    jobs_push_serial([job] { compute_optimize(const_cast<Program&>(*job)); });
                 }
                 const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
                 if (ms >= 200)
@@ -15305,13 +15461,12 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             if (use.on) use.pipeline(false, true);
             if (use.on && !on_worker) use.pipeline_made(cached ? 2 : 3);
             if (cached) {
-                std::atomic_ref<VkPipeline>(p.compute_pipeline).store(cached, std::memory_order_release);
+                compute_pipeline_publish(p, cached);
                 st_pipelines++;
                 p.compute_state.store(2, std::memory_order_release);
             } else {
-                auto failed = [job]() noexcept {
+                auto failed = [job]() noexcept {   // (one another thread published meanwhile stays the program's)
                     Program& q = const_cast<Program&>(*job);
-                    std::atomic_ref<VkPipeline>(q.compute_pipeline).store(VK_NULL_HANDLE, std::memory_order_release);
                     q.failed = true;
                     q.compute_state.store(2, std::memory_order_release);
                 };
@@ -15332,7 +15487,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         if (p.compute_state.load(std::memory_order_acquire) != 2) {
             static std::atomic<int> told{0};
             if (told++ < 40) logf_at(log_debug, "vk: dispatch of %016llx left out: its compute pipeline is still compiling", (unsigned long long)p.key);
-            st_pending_skips++;
+            dcx().stats.pending_skips++;
             use.skipped();
             return;
         }
@@ -15354,7 +15509,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             p.failed = true;
             SKIP_HERE();
         }
-        std::atomic_ref<VkPipeline>(p.compute_pipeline).store(built, std::memory_order_release);
+        compute_pipeline_publish(p, built);   // (or another dispatch's, made meanwhile: cpipe() below reads which)
         {
             const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
             if (ms >= 200) logf("vk: compute pipeline of %016llx: SLOW compile, %lld ms", (unsigned long long)p.key, (long long)ms);
@@ -15427,7 +15582,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
             logf("%s", line);
         }
     }
-    if (rt_ssao_stand_in(s, p)) return void(st_dispatches++);   // (the traced AO is written in the game's SSAO dispatch's place: vk_rt_mask.cpp)
+    if (rt_ssao_stand_in(s, p)) return void(dx.stats.dispatches++);   // (the traced AO is written in the game's SSAO dispatch's place: vk_rt_mask.cpp)
     // (a gameplay upscale's picture, copied for frame generation's HUD mark once it is written, whoever writes it; and the
     // mods' screen effects on its input before any upscaler takes it, and on the picture after: vk_effects.h)
     uint32_t picture_level = 0;
@@ -15443,9 +15598,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     world_depth_at(cmd, s, p);   // (longshot: the mods' World roots' depth test, before an upscaler takes the dispatch)
     if (picture && !sharpen_only && fx_any() && fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE, scene_in, scene_format))
         bound().reset();   // (the effects bound pipelines of their own; the dispatch's descriptors are pushed again: fx_run)
-    if (fsr3_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(st_dispatches++);
-    if (temporal_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(st_dispatches++);
-    if (taau_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(st_dispatches++);
+    if (fsr3_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(dx.stats.dispatches++);
+    if (temporal_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(dx.stats.dispatches++);
+    if (taau_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(dx.stats.dispatches++);
     const VkPipeline pipe = cpipe();
     if (!pipe) SKIP_HERE();
     dump_ssbos(cmd, p, "before");
@@ -15548,7 +15703,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
         gprof_end(cmd, label);
     }
     finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only);   // (the game's own network drew the gameplay upscale)
-    st_dispatches++;
+    dx.stats.dispatches++;
     if (pass_trace_on())
         trace_line("dispatch %ux%ux%u%s prog %016llx", x, y, z, indirect ? " indirect" : "", (unsigned long long)p.key);
     if (probe_on())

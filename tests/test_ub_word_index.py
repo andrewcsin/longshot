@@ -24,7 +24,10 @@ def main():
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     source = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
-    cache = source[source.index("struct UbWord {"):source.index("// (a range an update does overlap:")]
+    # (the word memo's type, then ub_word_index and ub_word_hit; the memo is the context's, ReplayCtx, and the update list
+    # and recording value the stream's, ReplayStream: stand-ins below hold just those)
+    word = block(source, "struct UbWord {") + ";\n"
+    cache = source[source.index("uint32_t ub_word_index(uint64_t addr) {"):source.index("// (a range an update does overlap:")]
     fixture = r'''
 #include <algorithm>
 #include <array>
@@ -32,23 +35,31 @@ def main():
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <vector>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"FAIL:%d %s\n",__LINE__,#x); std::exit(1); } } while(0)
-uint64_t rec_value_now = 1;
 uint32_t stamp = 1;
 size_t ub_limit = SIZE_MAX;
 struct UbUpdate { uint64_t dst; std::vector<uint8_t> bytes; };
-std::vector<UbUpdate> ub_updates;
+''' + word + r'''
+struct ReplayCtx { UbWord ub_words[128]; };
+struct ReplayStream { std::deque<UbUpdate> ub_updates; uint64_t rec_value_now = 1; };
+ReplayCtx ctx_block;
+ReplayStream stream_block;
+ReplayCtx& rcx() { return ctx_block; }
+ReplayStream& rstream() { return stream_block; }
+std::deque<UbUpdate>& ub_updates = stream_block.ub_updates;
+uint64_t& rec_value_now = stream_block.rec_value_now;
 uint32_t memory_page_stamp(uint64_t) { return stamp; }
-bool ub_gap_holds(uint64_t addr, uint64_t n, size_t first, size_t lim) {
+bool ub_gap_holds(const ReplayCtx&, uint64_t addr, uint64_t n, size_t first, size_t lim) {
     for (size_t i = first; i < lim; i++) {
         const auto& u = ub_updates[i];
         if (u.dst < addr + n && addr < u.dst + u.bytes.size()) return false;
     }
     return true;
 }
-bool ub_try_gap(size_t first, size_t lim, uint64_t addr, uint64_t n) {
-    return ub_gap_holds(addr, n, first, lim);
+bool ub_try_gap(ReplayCtx& rc, const ReplayStream&, size_t first, size_t lim, uint64_t addr, uint64_t n) {
+    return ub_gap_holds(rc, addr, n, first, lim);
 }
 uint64_t reads = 0;
 bool fail_read = false;

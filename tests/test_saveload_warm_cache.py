@@ -174,6 +174,18 @@ static struct {
 } census;
 
 static std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;
+// (vk_draw.cpp's pipe_find and pipe_entry, one thread here: tests/test_pipe_map_threads.py runs the real ones on threads)
+static PipeEntry* pipe_find(uint64_t key) {
+    const auto it = pipelines.find(key);
+    return it != pipelines.end() ? it->second.get() : nullptr;
+}
+static PipeEntry* pipe_entry(uint64_t key, bool& made_here) {
+    const auto [it, fresh] = pipelines.try_emplace(key);
+    if (fresh) it->second = std::make_unique<PipeEntry>();
+    made_here = fresh;
+    return it->second.get();
+}
+static void pipe_ready(PipeEntry* e) { e->ready.store(true, std::memory_order_release); }   // (no draw waits on another thread here)
 static std::mutex kept_ready_mu;
 static std::unordered_map<uint64_t, VkPipeline> kept_ready;
 static std::atomic<size_t> kept_ready_n{0};

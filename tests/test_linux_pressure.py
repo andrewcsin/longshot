@@ -88,9 +88,12 @@ def check_source():
           "const uint64_t want_bytes = std::max(want, linux_want);",
           "if (for_linux) episode_given += freed - std::min(freed, want);",
           "vk: memory pressure on Linux: %d idle imports given back",
-          "evicted_import_bytes -= std::min(evicted_import_bytes, p.hi - p.lo);",
-          "evicted_import_bytes += p.hi - p.lo;",
+          "evicted_pools_reap();",
+          "import_evict(it, ",
           "if (freed >= want_bytes) break;"])
+    need("vk_memory.cpp: evicted_pools_reap()", block(mem, "void evicted_pools_reap()"),
+         ["evicted_import_bytes -= std::min(evicted_import_bytes, p.hi - p.lo);"])
+    need("vk_memory.cpp: import_evict()", block(mem, "void import_evict("), ["evicted_import_bytes += p.hi - p.lo;"])
     if "read_meminfo" in imp:
         raise SystemExit("vk_memory.cpp: imports_give_back() still reads /proc/meminfo under pools_mu")
 
@@ -121,7 +124,7 @@ def check_source():
     pipe = block(draw, "PipeEntry* graphics_pipeline(")
     need("vk_draw.cpp: graphics_pipeline()", pipe,
          ["if (program_cache_complete_graphics(p)) e->pipeline = build_graphics(p, s, at, topo);",
-          "if (!program_cache_complete_graphics(p)) {\n            e->ready.store(true, std::memory_order_release);\n            return remember(e);\n        }",
+          "if (!program_cache_complete_graphics(p)) {\n            pipe_ready(e);\n            return remember(e);\n        }",
           "if (!program_cache_complete_graphics(*job->p)) {\n            job->e->ready.store(true, std::memory_order_release);\n            return;\n        }"])
     bg = block(draw, "VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, int part, bool* cold) {")
     need("vk_draw.cpp: build_graphics()", bg, ["program_modules_dropped(p)"])

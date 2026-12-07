@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -15,14 +16,14 @@
 using VkPipeline = uint64_t;
 constexpr VkPipeline VK_NULL_HANDLE = 0;
 using VkPrimitiveTopology = unsigned;
+static void jobs_notify() {}   // (vk_jobs.h: no draw waits here)
 #include "pipe_entry.inc"
-static thread_local bool note_locked = false;
-struct CacheMutex {
-    std::mutex mutex;
-    void lock() { mutex.lock(); note_locked = true; }
-    void unlock() { note_locked = false; mutex.unlock(); }
-} note_mu;
-static std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;
+/// (the map's lock is held by no thread)
+static bool map_free() {
+    if (!pipelines_mu.try_lock()) return false;
+    pipelines_mu.unlock();
+    return true;
+}
 static std::unordered_map<VkPipeline, unsigned> destroyed;
 static std::unordered_set<VkPipeline> live, in_flight;
 static struct { unsigned device = 7; } dev;
@@ -38,7 +39,7 @@ static unsigned note_targets(const PipeNote&) { return 5; }
 static bool note_key_holds(const Program&, const PipeNote&) { return true; }   // (every note's key holds here)
 static VkPipeline build_graphics(const Program&, unsigned s, unsigned targets, VkPrimitiveTopology topo) {
     CHECK(s == 3 && targets == 5 && topo == 4);
-    CHECK(!note_locked); // Drivers may take arbitrarily long; do not hold the cache lock.
+    CHECK(map_free()); // Drivers may take arbitrarily long; do not hold the map's lock.
     ++builds;
     if (delay_build) {
         std::unique_lock lock(gate_mu);
@@ -51,7 +52,7 @@ static VkPipeline build_graphics(const Program&, unsigned s, unsigned targets, V
 }
 void vkDestroyPipeline(unsigned device, VkPipeline pipeline, const void* allocator) {
     CHECK(device == 7 && allocator == nullptr);
-    CHECK(note_locked); // Collision ownership is resolved under the publication lock.
+    CHECK(map_free()); // A pipeline that lost the entry was never published: destroyed with the map's lock let go.
     CHECK(pipeline != VK_NULL_HANDLE);
     CHECK(in_flight.count(pipeline) == 0);
     for (const auto& item : pipelines) CHECK(item.second->pipeline.load() != pipeline);
@@ -97,7 +98,7 @@ int main(int argc, char** argv) {
         }
         // Play publishes an in-flight fast pipeline while precompile is stuck in the driver.
         PipeEntry* old;
-        { std::lock_guard lock(note_mu); old = occupied(false); }
+        { std::unique_lock lock(pipelines_mu); old = occupied(false); }
         { std::lock_guard lock(gate_mu); resume_build = true; }
         gate.notify_all();
         worker.join();

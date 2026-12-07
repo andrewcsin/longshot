@@ -85,7 +85,8 @@ class TargetImagePoolTests(unittest.TestCase):
 
     def test_the_dead_list_pools_before_it_destroys_and_the_pool_is_trimmed_each_present(self):
         frame = block(self.tex, "void texture_frame(uint64_t completed)")
-        loop = frame[frame.index("for (auto it = dead.begin(); it != dead.end();) {"):]
+        self.assertIn("dead_reap(completed);", frame)
+        loop = block(self.tex, "void dead_reap(uint64_t completed)")   # (the dead list's loop: M1 3d moved it out of texture_frame)
         # (the dead images go to the reaper's thread, vk_vma.cpp destroy_image_later, with their views, buffer and memory)
         gone = "destroy_image_later(it->image, it->allocation, std::move(it->views), it->buffer, it->buffer_alloc, std::move(it->memory));"
         self.assertLess(loop.index("if (it->pool_key) {"), loop.index(gone))

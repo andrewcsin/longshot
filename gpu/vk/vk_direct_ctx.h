@@ -48,8 +48,8 @@ DirectCtx& ctx_of_thread();
 
 /// The calling thread's context: the one it bound, else its own
 inline DirectCtx& ctx() {
-    DirectCtx* c = t_ctx;
-    return c ? *c : ctx_of_thread();
+    if (DirectCtx* c = t_ctx) [[likely]] return *c;
+    return ctx_of_thread();
 }
 
 /// The replay's stream block, every thread's own context's (static storage, never freed)
@@ -87,13 +87,13 @@ void slot_delete(void* p) {
 
 /// A slot's object, made on its first use (value-initialized: zeroed, as a thread_local's static storage was)
 template <class T>
-T& ctx_make(DirectCtx& c, uint32_t slot) {
+[[gnu::noinline]] T& ctx_make(DirectCtx& c, uint32_t slot) {
     T* p = new T();
     c.slots[slot] = p;
     return *p;
 }
 template <class T>
-T& stream_make(StreamCtx& s, uint32_t slot) {
+[[gnu::noinline]] T& stream_make(StreamCtx& s, uint32_t slot) {
     T* p = new T();
     s.slots[slot] = p;
     return *p;
@@ -105,18 +105,20 @@ T& stream_make(StreamCtx& s, uint32_t slot) {
 // STREAM_OBJECT(name, type): name() the same in its stream block.
 #define TLS_OBJECT(name, ...)                                                                                 \
     const uint32_t name##_slot = ::mkwvk::ctx_slot_new(&::mkwvk::slot_delete<__VA_ARGS__>);                   \
-    inline __VA_ARGS__& name() {                                                                              \
-        ::mkwvk::DirectCtx& c = ::mkwvk::ctx();                                                               \
+    inline __VA_ARGS__& name(::mkwvk::DirectCtx& c) {                                                         \
         void* p = c.slots[name##_slot];                                                                       \
-        return p ? *static_cast<__VA_ARGS__*>(p) : ::mkwvk::ctx_make<__VA_ARGS__>(c, name##_slot);            \
+        if (p) [[likely]] return *static_cast<__VA_ARGS__*>(p);                                               \
+        return ::mkwvk::ctx_make<__VA_ARGS__>(c, name##_slot);                                                \
     }                                                                                                         \
+    inline __VA_ARGS__& name() { return name(::mkwvk::ctx()); }                                               \
     [[maybe_unused]] inline __VA_ARGS__* name##_made() { return static_cast<__VA_ARGS__*>(::mkwvk::ctx().slots[name##_slot]); }
 #define STREAM_OBJECT(name, ...)                                                                              \
     const uint32_t name##_slot = ::mkwvk::stream_slot_new(&::mkwvk::slot_delete<__VA_ARGS__>);                \
     inline __VA_ARGS__& name() {                                                                              \
         ::mkwvk::StreamCtx& s = ::mkwvk::stream();                                                            \
         void* p = s.slots[name##_slot];                                                                       \
-        return p ? *static_cast<__VA_ARGS__*>(p) : ::mkwvk::stream_make<__VA_ARGS__>(s, name##_slot);         \
+        if (p) [[likely]] return *static_cast<__VA_ARGS__*>(p);                                               \
+        return ::mkwvk::stream_make<__VA_ARGS__>(s, name##_slot);                                             \
     }
 
 /// A retirement's epoch: what it took out of a shared table is freed once ctx_all_past(it)

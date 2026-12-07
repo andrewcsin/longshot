@@ -42,7 +42,8 @@ def main():
             raise SystemExit(f"{marker} does not set {field}")
     if state.count("ssbo_gen[p.stage] = s.bind_gen") != 2:
         raise SystemExit("a storage buffer bind does not set ssbo_gen (NOP_BIND_BUFS and NOP_BIND_SSBO)")
-    if "s->tex_gen[k] = gen_base, s->ssbo_gen[k] = gen_base" not in block(replay, "void use_queue_state("):
+    fresh = block(replay, "void state_gens_fresh(NvnState& s, uint64_t* ubo_gen) {")
+    if "s.tex_gen[k] = base, s.ssbo_gen[k] = base" not in fresh or "state_gens_fresh(*s, ug);" not in block(replay, "void use_queue_state("):
         raise SystemExit("another state's generations are not made afresh with bind_gen")
     for name in ("s.tex[", "s.samp[", "s.img[", "s.ssbo["):
         stores = [m for m in re.finditer(re.escape(name) + r"[^;\n]*\]\s*=[^=]", replay + state)]

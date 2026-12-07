@@ -35,9 +35,8 @@ struct Occ { void issue() {} } occ;
 struct Stream { uint8_t* mapped; VkBuffer stream = 1; };
 uint8_t mapped[4096];
 Stream stream{mapped};
-struct { Stream* cur = &stream; } dx;   // (vk_draw.cpp's context block, as draw() took it: its stream)
+struct { Stream* cur = &stream; struct { int64_t draws = 0, mesh = 0; } stats; } dx;   // (vk_draw.cpp's context block, as draw() took it: its stream, its counts)
 struct Stats { int draws = 0; } ps;
-int st_draws;
 std::vector<uint8_t> game;   // (the game's index buffer)
 bool memory_read_as_submitted(uint64_t, void* dst, uint64_t n) {
     if (n > game.size()) return false;

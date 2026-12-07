@@ -31,6 +31,7 @@
 #include "module_ids.h"
 #include "load_default.h"
 #include "vk_programs.h"
+#include "vk_direct_ctx.h"   // (TLS_OBJECT: ProgramUse::begin's census, ProgCtx, in the context the thread translates for)
 #include "descriptor_array_census.h"
 #include "settings/settings.h"   // (settings_start: the load workers' settings)
 #include "setting_text.h"          // (program_load as RX_VK_LOAD's text, for load_default::choose)
@@ -680,9 +681,20 @@ void programs_freed(const nvn_prog* p) {
          (long long)game_presents.load(std::memory_order_relaxed), ms_between(l.created, now), (int)l.used);
 }
 
+namespace {
+// (longshot) ProgramUse::begin's census of the stream being translated, in the context (vk_direct_ctx.h): the last program of
+// each kind it drew with, and the serials it has seen
+struct ProgCtx {
+    uint64_t last_serial[2] = {};
+    std::unordered_set<uint64_t> seen;
+};
+TLS_OBJECT(pgcx, ProgCtx)
+} // namespace
+
 void ProgramUse::begin(const nvn_prog& prog, bool is_compute) {
-    static thread_local uint64_t last_serial[2];
-    static thread_local std::unordered_set<uint64_t> seen;
+    ProgCtx& pc = pgcx();   // (taken once)
+    uint64_t (&last_serial)[2] = pc.last_serial;
+    std::unordered_set<uint64_t>& seen = pc.seen;
     if (prog.serial == last_serial[is_compute]) return;
     last_serial[is_compute] = prog.serial;
     if (!seen.insert(prog.serial).second) return;

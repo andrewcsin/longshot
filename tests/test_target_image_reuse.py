@@ -25,6 +25,7 @@ FIXTURE = r"""
 #include <cstdint>
 #include <cstdio>
 #include <deque>
+#include <mutex>
 #include <set>
 #include <unordered_map>
 #include <vector>
@@ -50,10 +51,18 @@ struct Texture {   // (the real one is larger; destroy_later reads these)
     uint32_t id = 7;   // (its creation number: destroy_later names it to gone_note)
     std::vector<VkDeviceMemory> sparse_chunks;
     std::unordered_map<uint64_t, VkImageView> views;
+    std::recursive_mutex mu;   // (vk_texture.h: its views, destroy_later takes it)
+    std::atomic<bool> retired{false};
     struct BlockAttachment { VkImage image; VmaAllocation allocation; int format; uint32_t level; };
     std::vector<BlockAttachment> block_attachments;
 };
-static uint64_t destroy_gen = 1, total_bytes = 0, cap = 256ull << 20;
+static std::atomic<uint64_t> destroy_gen{1}, total_bytes{0};
+static uint64_t cap = 256ull << 20;
+// (M1 3d: the texture table's lock, the contexts' grace epoch: one thread here, no Direct context, so all is past at once)
+struct TexWrite {};
+static uint64_t ctx_epoch_advance() { static uint64_t e; return ++e; }
+static bool ctx_all_past(uint64_t) { return true; }
+static void total_bytes_less(uint64_t n) { total_bytes -= std::min<uint64_t>(total_bytes, n); }
 static uint64_t pool_cap() { return cap; }
 static std::set<VkImage> freed, pooled;
 static void destroy_image(VkImage i, VmaAllocation) { if (i) freed.insert(i); }
@@ -65,22 +74,21 @@ struct { bool in_pass = false; } compact;
 
 namespace {
 /* DEAD */
-std::deque<Dead> dead;
 std::atomic<uint64_t> dead_pooled_n{0};   // (vk_texture.cpp: render targets' images in the dead list on their way to the pool)
 void pool_put(Dead& d) { pooled.insert(d.image); }
 /* GONE */
 /* DESTROY_LATER */
-void dead_list(uint64_t completed) {
-/* DEAD_LOOP */
-}
+/* DEAD_REAP */
+void dead_list(uint64_t completed) { dead_reap(completed); }
 }
 
 #define CHECK(c, what) do { if (!(c)) { std::printf("FAIL: %s\n", what); return 1; } } while (0)
 
 // (an eviction at the present whose GPU has finished submission `completed`, of a texture last used in `last_value`)
-static Texture evict(bool target, uint64_t last_value, uint64_t completed) {
+static Texture& evict(bool target, uint64_t last_value, uint64_t completed) {   // (each a texture of its own: it has a mutex)
     dead.clear(), freed.clear(), pooled.clear();
-    Texture t;
+    static std::deque<Texture> made;
+    Texture& t = made.emplace_back();
     if (target) t.pool_key = 0x1235;
     t.views[7] = &the_view;
     t.last_value = last_value;
@@ -91,7 +99,7 @@ static Texture evict(bool target, uint64_t last_value, uint64_t completed) {
 
 int main() {
     {   // (a render target the GPU is done with: the pool's at once, for the next frame's target of its shape)
-        const Texture t = evict(true, 5, 9);
+        const Texture& t = evict(true, 5, 9);
         CHECK(pooled.count(&the_image), "a render target's image the GPU is done with was not pooled as it was evicted");
         CHECK(dead.empty(), "it also waits in the dead list, for the next present");
         CHECK(dead_pooled_n == 0, "it is counted as on its way to the pool though it is there");
@@ -138,6 +146,11 @@ def block(text, marker):
     return text[start:end]
 
 
+def between(text, first, last):
+    start = text.index(first)
+    return text[start:text.index(last, start)]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cxx", default="g++")
@@ -149,9 +162,9 @@ def main():
     # (gone_note, which destroy_later calls since the handle tables' stale log: the real one, with its log)
     gone = source[source.index("constexpr uint32_t kGoneLog"):source.index("void gone_note(uint32_t id) {")] + \
         block(source, "void gone_note(uint32_t id) {")
-    fixture = (FIXTURE.replace("/* GONE */", gone).replace("/* DEAD */", block(source, "struct Dead {") + ";")
+    fixture = (FIXTURE.replace("/* GONE */", gone).replace("/* DEAD */", between(source, "struct Dead {", "\n// ---- (longshot) Render target images"))
                .replace("/* DESTROY_LATER */", block(source, "void destroy_later(Texture& tex, uint64_t completed)"))
-               .replace("/* DEAD_LOOP */", block(frame, "    for (auto it = dead.begin(); it != dead.end();)")))
+               .replace("/* DEAD_REAP */", block(source, "void dead_reap(uint64_t completed)")))
     with tempfile.TemporaryDirectory(prefix="longshot-target-reuse-") as temp:
         cpp, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"
         cpp.write_text(fixture, encoding="utf-8")

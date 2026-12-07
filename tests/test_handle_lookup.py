@@ -14,12 +14,12 @@ def main():
     source = (ROOT / "gpu" / "vk" / "vk_draw.cpp").read_text(encoding="utf-8")
     start = source.index("VkImageView texture_view_of(")
     body = source[start:source.index("struct BankCache", start)]
-    finds = body.count("handle_hits().find")
+    finds = body.count("handle_hits().find") + body.count("hits.find(")   # (M1 3d: the memo taken once into `hits`)
     if finds != 1:
         raise SystemExit(f"texture_view_of searches the handle map {finds} times")
     if "RX_VK_LOG_HITS" not in body:
         raise SystemExit("the hit counters are gone")
-    stat = body.index("st_new++")
+    stat = body.index("st_new.fetch_add(")
     guard = body.rfind("if (log_hits)", 0, stat)
     if guard < 0:
         raise SystemExit("the hit counters run on every lookup")

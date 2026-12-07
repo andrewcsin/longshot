@@ -44,7 +44,7 @@ struct VkComputePipelineCreateInfo {
 // caches first, through the same cached_compute: tests/test_pipeline_state_computes.py)
 struct {uintptr_t device=0x1234;struct{bool pipelineCreationCacheControl=false;}vk13;}dev;
 VkPipelineCache pcache=0x5678;
-struct Program {struct Stage{uintptr_t module;};std::vector<Stage>stages{{0x2468}};unsigned workgroup[3]{32,1,1};uintptr_t layout=0x1357;VkPipeline compute_pipeline=0xbeef;std::atomic<bool> optimize_owed{false};};
+struct Program {struct Stage{uintptr_t module;};std::vector<Stage>stages{{0x2468}};unsigned workgroup[3]{32,1,1};uintptr_t layout=0x1357;std::atomic<VkPipeline> compute_pipeline{VK_NULL_HANDLE};std::atomic<bool> optimize_owed{false};};
 bool serial_builds_on(){return false;} bool intel_quick_compute(){return false;}   // (not Intel's one-at-a-time builds)
 struct Pre {std::mutex mu;bool abandoned=false;std::atomic<size_t> computes_cached{0},computes_compiled{0},computes_failed{0};};
 constexpr int VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT=0x1;
@@ -102,6 +102,7 @@ def main():
     assert armed != arm
     # (the precompile runs before play, where cached_compute is guarded_compute with the start's cache: vk_draw.cpp create_cached)
     stand_in='\nVkResult cached_compute(const VkComputePipelineCreateInfo*ci,VkPipeline*pl){return guarded_compute(pcache,ci,pl);}\n'
+    stand_in+=block(source,'bool compute_pipeline_publish(Program& p, VkPipeline made) {')+'\n'
     cpp=HEAD+wrapper+stand_in+info+'\n'+asked+'\nvoid actual_arm(Program&program,Pre*pre){std::vector<Program*>computes{&program};size_t i=0;'+armed+'\ncompleted=true;}\n'+r'''
 int main(int argc,char**argv){
  SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX|SEM_NOOPENFILEERRORBOX);
@@ -117,7 +118,7 @@ int main(int argc,char**argv){
  CHECK(pre.computes_cached==0&&pre.computes_compiled==(which==0||which==3?1u:0u)&&pre.computes_failed==(which==1||which==2?1u:0u));
  if(which==0)CHECK(program.compute_pipeline==0xcafe&&destroys==0);
  if(which==1||which==2)CHECK(program.compute_pipeline==0&&destroys==0);
- if(which==3)CHECK(program.compute_pipeline==0xbeef&&destroys==1);
+ if(which==3)CHECK(program.compute_pipeline==0&&destroys==1);
  return 0;
 }
 '''

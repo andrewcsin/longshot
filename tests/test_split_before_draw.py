@@ -50,21 +50,21 @@ def main():
 
     # maybe_split only asks; the old behaviour (the end at once) is what the setting's Off does
     ask = block(replay, "void maybe_split(VkCommandBuffer& cmd) {")
-    order("maybe_split", ask, ["++part_work < need", "if (part_ends_before_draw())", "part_end_wanted = true;", "return;",
+    order("maybe_split", ask, ["++rs.part_work < need", "if (part_ends_before_draw())", "part_end_wanted = true;", "return;",
                                "split_part(cmd);"])
     if "submit_recording" in ask:
         raise SystemExit("maybe_split submits a part itself again: the end belongs to split_part")
 
     # the end itself: the request is taken back first, and the part is ended and begun as before
     cut = block(replay, "void split_part(VkCommandBuffer& cmd) {")
-    order("split_part", cut, ["part_end_wanted = false;", "if (!rec_cur || rec_parts + 1 >= kMaxParts || dump_on()) return;",
+    order("split_part", cut, ["part_end_wanted = false;", "if (!rec_cur || rs.rec_parts + 1 >= kMaxParts || dump_on()) return;",
                               "end_pass(cmd);", "memory_end_submission(cmd, rec_cur->part);",
-                              "submit_recording(*rec_cur, false);", "begin_recording(rec_cur_value);", "part_work = 0;",
+                              "submit_recording(*rec_cur, false);", "begin_recording(rs.rec_cur_value);", "part_work = 0;",
                               "rec_parts++;"])
 
     # replay(): before the switch on the op, for the three plain draws only, and only one that will be recorded
     loop = block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActorSnapshot& turf_actor")
-    order("replay", loop, ["if (part_end_wanted &&", "h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT",
+    order("replay", loop, ["if (rs.part_end_wanted &&", "h.op == NOP_DRAW || h.op == NOP_DRAW_IDX || h.op == NOP_DRAW_INDIRECT",
                            "s.render_enabled && !s.raster_discard)", "split_part(cmd);", "switch (h.op) {"])
     head = loop[: loop.index("switch (h.op) {")]
     for op in ("NOP_DRAW_MESH", "NOP_DISPATCH"):
@@ -86,7 +86,7 @@ def main():
     need("skip_tail_before_dispatch", before, ["if (!s.has_prog || !skip_tail_on()) return;"])
 
     # a submission starts with no end asked for (both places a submission's first recording is begun)
-    if replay.count("rec_parts = 0, part_work = 0, part_end_wanted = false;") != 2:
+    if replay.count("rs.rec_parts = 0, rs.part_work = 0, rs.part_end_wanted = false;") != 2:
         raise SystemExit("a submission's start no longer takes back the part's end asked for in the one before")
 
     renderer_settings = (ROOT / "game/mods/renderer-settings/mod.toml").read_text(encoding="utf-8")

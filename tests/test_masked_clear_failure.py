@@ -35,7 +35,7 @@ def main():
     need(gate in body, "a key that failed kClearTries times is not backed off (or never tried again)")
     need(body.index(gate) < body.index("failed.waited = 0;") < body.index("guarded_shader_module"),
          "the back-off is checked after the work it should save, or its wait is not restarted on a try")
-    need("++failed.tries == kClearTries" in body, "the failure is logged every try, or never")
+    need("++clear_failures[key].tries == kClearTries" in body, "the failure is logged every try, or never")
     # (the gate itself, run: 3 failures, then one try in kClearRetryEvery clears)
     tries, waited, made, n = 0, 0, [], int(every.group(1))
     for clear in range(3 + 3 * n):
@@ -48,7 +48,7 @@ def main():
         tries += 1
     need(made == [0, 1, 2, 2 + n, 2 + 2 * n, 2 + 3 * n], "the back-off does not try once every kClearRetryEvery clears")
     # (every creation's result is looked at, and a failure goes out through fail, which counts it)
-    for call, check in (("vkCreatePipelineLayout(", "if (lr != VK_SUCCESS || !made) return fail("),
+    for call, check in (("vkCreatePipelineLayout(", "if (lr != VK_SUCCESS || !made) {"),
                         ("guarded_shader_module(&mi, &vm)", "if (vr != VK_SUCCESS || !vm) return fail("),
                         ("guarded_shader_module(&mi, &fm)", "if (fr != VK_SUCCESS || !fm) {"),
                         ("cached_graphics(&ci, &pl)", "if (pr != VK_SUCCESS || !pl) {")):
@@ -62,9 +62,11 @@ def main():
     need("vkDestroyShaderModule(dev.device, vm, nullptr);" in frag, "the vertex module leaks when the fragment one fails")
     pipe = block(body, "if (pr != VK_SUCCESS || !pl) {")
     need("return fail(" in pipe, "a failed pipeline is not counted as a failure")
-    need(body.index("if (pr != VK_SUCCESS || !pl)") < body.index("clear_pipes[key] = pl;"),
+    layout = block(body, "if (lr != VK_SUCCESS || !made) {")
+    need("return fail(" in layout, "a failed layout is not counted as a failure")
+    need(body.index("if (pr != VK_SUCCESS || !pl)") < body.index("clear_pipes.try_emplace(key, pl)"),
          "the pipeline is cached before its result is checked")
-    need(body.count("clear_pipes[key] =") == 1, "a pipeline is cached on more than one path")
+    need(body.count("clear_pipes.try_emplace(") == 1 and "clear_pipes[" not in body, "a pipeline is cached on more than one path")
     need("clear_failures.erase(key);" in body, "a key that worked keeps its count of failures")
     print("a masked clear that failed is not kept and is tried again, then backs off: ok")
 

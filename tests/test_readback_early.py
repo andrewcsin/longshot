@@ -557,12 +557,12 @@ def main():
     if inv.index("bool early_done = false;") > inv.index("const bool in_place_after = memory_in_place_part() > part;"):
         raise SystemExit("FAIL: invalidate: the early wait comes after the usual choice")
     rep = block(replay, "void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActorSnapshot& turf_actor")
-    split_end = "if (early_split_pending && part_work >= early_gap) early_split(cmd);\n        }\n"
+    split_end = "if (rs.early_split_pending && rs.part_work >= early_gap) early_split(cmd);\n        }\n"
     after = rep[rep.index(split_end) + len(split_end):] if split_end in rep else ""
     # (between the part's end and the next op only RX_VK_MESH_CONV's rescan may come: it records into the part just begun)
     gap = after[:after.index("        p += h.size;")] if "        p += h.size;" in after else None
-    rescan = "if (p == mesh_rescan_at) mesh_conv_at_barrier(cmd, p + h.size, end, true);"
-    if "if (split_after || memory_split_wanted()) early_split_pending = true;" not in rep or gap is None or \
+    rescan = "if (p == rc.mesh_rescan_at) mesh_conv_at_barrier(cmd, p + h.size, end, true);"
+    if "if (split_after || memory_split_wanted()) rs.early_split_pending = true;" not in rep or gap is None or \
             any(not (l.strip().startswith("//") or l.strip() == rescan) for l in gap.splitlines() if l.strip()):
         raise SystemExit("FAIL: replay: a part does not end after an op that asked for it, at least the gap into it")
     mem_note = block(memory, "void note_direct_write(")
@@ -619,7 +619,7 @@ def main():
             raise SystemExit("FAIL: %s finishes a recording without closing its RX_VK_LOG_RB_WRITERS span" % where)
     if replay.count("finish_recording(") != replay.count("rb_span_close(), finish_recording(") + 2:   # (+ its declaration, definition)
         raise SystemExit("FAIL: a recording is finished without closing its RX_VK_LOG_RB_WRITERS span")
-    if "++part_work < need" not in block(replay, "void maybe_split(VkCommandBuffer& cmd) {"):
+    if "++rs.part_work < need" not in block(replay, "void maybe_split(VkCommandBuffer& cmd) {"):
         raise SystemExit("FAIL: maybe_split no longer ends a part only from RX_VK_PART_MIN draws on (RX_VK_PART_FIRST for a first part)")
     # (the end after a writer: at once, or at the next plain draw where a part ends only there, RX_VK_SPLIT_BEFORE_DRAW;
     # tests/test_early_split_before_draw.py runs it)
@@ -629,8 +629,8 @@ def main():
     split = block(replay, "void split_part(VkCommandBuffer& cmd) {")
     if "part_work = 0;" not in split:
         raise SystemExit("FAIL: split_part: a part's count of draws is no longer kept")
-    if "early_split_pending = early_end_asked = false;" not in split or "(void)memory_split_wanted();" not in split or \
-            "(void)memory_split_wanted(), early_split_pending = early_end_asked = false;" not in block(replay, "bool run_submit("):
+    if "rs.early_split_pending = rs.early_end_asked = false;" not in split or "(void)memory_split_wanted();" not in split or \
+            "(void)memory_split_wanted(), rs.early_split_pending = rs.early_end_asked = false;" not in block(replay, "bool run_submit("):
         raise SystemExit("FAIL: a part ended by its count or its submission's end leaves a split asked for, and the next part ends at once")
     with tempfile.TemporaryDirectory(prefix="readback-early-") as tmp:
         tmp = Path(tmp)

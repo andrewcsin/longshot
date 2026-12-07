@@ -40,9 +40,9 @@ def main():
     need("const bool quick = serial && intel_quick_compute() && !(ci.flags & VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT);" in build,
          "the quick build is not limited to the serial builds and the row")
     need("if (quick) ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;" in build, "the first build keeps the optimizer")
-    made = build[build.index("std::atomic_ref<VkPipeline>(q.compute_pipeline).store(made, std::memory_order_release);"):]
-    need(made.index("if (quick) jobs_push_serial([job] { compute_optimize(const_cast<Program&>(*job)); });") <
-         made.index("const int64_t ms"), "the optimized build is not queued once the quick one is made")
+    made = build[build.index("} else if (compute_pipeline_publish(q, made) && quick) {"):]
+    need(made.index("jobs_push_serial([job] { compute_optimize(const_cast<Program&>(*job)); });") <
+         made.index("const int64_t ms"), "the optimized build is not queued once the quick one is made the program's")
     need("jobs_push_serial([job] { compute_optimize(const_cast<Program&>(*job)); }, " not in build,
          "the optimized build is queued in the front lane, ahead of the passes still to be built")
     # (bound once made, the quick one kept: a recording may hold it)
@@ -74,7 +74,7 @@ def main():
          run_computes.index("quick = precompile_compute_quick(ci);") < run_computes.index("cached_compute(&ci, &made)"),
          "the precompile does not take a cached optimized pipeline before building a quick one")
     owed = run_computes[run_computes.index("if (!pre->abandoned) {"):]
-    need("if (made && quick) p.optimize_owed.store(true, std::memory_order_release);" in owed and
+    need("if (compute_pipeline_publish(p, made) && made && quick) p.optimize_owed.store(true, std::memory_order_release);" in owed and
          owed.index("p.optimize_owed") < owed.index("} else if (made) vkDestroyPipeline"),
          "the precompile's quick pipeline owes no optimized build, or owes it once abandoned")
     need("jobs_push" not in run_computes, "the precompile queues optimized builds for programs never dispatched")

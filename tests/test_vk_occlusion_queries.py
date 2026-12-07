@@ -72,6 +72,7 @@ def batch_code(text):
 
 COMMON = r'''
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdarg>
@@ -81,6 +82,7 @@ COMMON = r'''
 #include <cstring>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <set>
 #include <unordered_map>
 #include <vector>
@@ -217,7 +219,14 @@ void gpu_copies() {
         }
     copies_recorded.clear();
 }
+// (vk_direct_ctx.h's STREAM_OBJECT: the stream block's object, here the one stream's; the ring cut below holds ReplayStream)
+#define STREAM_OBJECT(name, ...) __VA_ARGS__& name() { static __VA_ARGS__ object; return object; }
 ''' + "%RING%" + "%GUARD%" + r'''
+void state_gens_fresh(NvnState&, uint64_t*) {}   // (ReplayStream's own state's generations: none kept here)
+// (the stream block's reports and the recording's queries, as the checks below read them)
+std::deque<OccReport>& occ_pending = rstream().occ_pending;
+uint64_t& occ_part_lo = rstream().occ_part_lo;
+uint64_t& occ_part_hi = rstream().occ_part_hi;
 // a draw() with the real task-batch block and guard: path picks how it ends
 struct Program { bool fallback_task = false; } prog;
 uint32_t task_batch = 0;
@@ -792,15 +801,15 @@ def check_wiring(replay, draw):
     # being recorded, not the last begin_recording's value
     report = block(replay, "case NOP_REPORT_COUNTER: {")
     assert report.index("occ_close(s, ") < report.index("occ_reported(occ_run, ")
-    assert "occ_reported(occ_run, c.addr, rec[1], flag_written, rec_cur_value);" in report
+    assert "occ_reported(occ_run, c.addr, rec[1], flag_written, rs.rec_cur_value);" in report
     reset = block(replay, "case NOP_RESET_COUNTER: {")
-    assert "occ_counter_reset(s, rec_cur_value);" in reset
+    assert "occ_counter_reset(s, rs.rec_cur_value);" in reset
     assert "occ_value" not in replay, "a global value every begin_recording overwrites"
     # one numbering: set before the replay, written back however the replay returns
     handle = block(replay, "const uint8_t* replay_handle(")
-    assert handle.index("occ_begin_buffer(state, rec_cur_value, occ_open_oldest(&state));") < handle.index("replay(cmd, state, h, turf_actor);")
+    assert handle.index("occ_begin_buffer(state, rs.rec_cur_value, occ_open_oldest(&state));") < handle.index("replay(cmd, state, h, turf_actor);")
     assert handle.index("~OccEnd() { occ_end_buffer(s); }") < handle.index("replay(cmd, state, h, turf_actor);")
-    assert "occ_begin_buffer(*cur_state" in block(replay, "void bench_replay(")
+    assert "occ_begin_buffer(*rs.cur_state" in block(replay, "void bench_replay(")
     assert "occ_state_copied(it->second);" in block(replay, "void use_queue_state(uint64_t queue) {")
     # work held back at an event wait: its reports visible until replayed
     run = block(replay, "bool run_submit(")
@@ -816,7 +825,7 @@ def check_wiring(replay, draw):
         body = block(replay, marker)
         end = body.index('full_barrier(%s, "barrier (recording end)");' % c)
         assert end < body.index("occ_copy_part(%s);" % c) < body.index("submit_recording("), marker
-    assert "occ_part_lo = UINT64_MAX, occ_part_hi = 0;" in block(replay, "void submit_recording(")
+    assert "rs.occ_part_lo = UINT64_MAX, rs.occ_part_hi = 0;" in block(replay, "void submit_recording(")
     # draw(): the guard made after StatsQuery (it ends first, inside the pass: StatsQuery's end copies outside it); every
     # draw command after it preceded by its query's issue, with no way out between; nothing else begins it
     fn = block(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")

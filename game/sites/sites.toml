@@ -2102,12 +2102,12 @@ builds.e0f3ccfa = { fn = "f_805902c0", offset = 0x26c }
 # e0f3ccfa: f_8049dd00 sizes each shadow-casting character's shadow map every frame: the side is a float product (a factor of
 # the camera's distance, clamped to 0.01-5.0, times the object's base side at +0x6b0) made an integer, at least 1 (fcvtzs; cmp;
 # csinc), and stored at the shadow object's +0x5e8 (x27), which the render target's size, its viewport and its matrices are
-# made from (found with the write-watch). Before the store the host rounds w8 to a multiple of 64 (HOS_SHADOW_SIDE: up, nearest or down),
+# made from (found with the write-watch). Before the store the host rounds w8 up to a multiple of 64 (HOS_SHADOW_SIDE=0: off),
 # so the map keeps one size over many frames and the render target pool its image.
 [[site]]
 name = "shadow.characterSide"
 engine = "hos_site_shadow_character_side"
-doc = "A character's shadow map side is about to be stored (w8, at x27 + 0x5e8): rounded to a multiple of 64 (HOS_SHADOW_SIDE)"
+doc = "A character's shadow map side is about to be stored (w8, at x27 + 0x5e8): rounded up to a multiple of 64 (HOS_SHADOW_SIDE)"
 at = "before"
 shape = "data"
 thread = "worker"

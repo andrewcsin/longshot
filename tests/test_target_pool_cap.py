@@ -31,24 +31,15 @@ int main() {
     expect(9500, 768);    // (a 12 GB card with other programs open)
     expect(11229, 768);
     expect(23000, 768);   // (a 24 GB card: no more than 768)
-    // (RX_VK_TARGET_POOL_HOLD_USE unset, 1 or X,Y,p,R,B: the hold by use and size with its defaults or those; =0 the fixed hold)
-    using mkwvk::target_pool::use_mode;
-    using mkwvk::target_pool::use_params;
+    // (RX_VK_DYNAMIC_TARGET_POOL_HOLD: on unless 0; its values constants)
+    using namespace mkwvk::target_pool;
     const auto check = [](bool v, const char* what) { if (!v) { std::printf("FAIL: %s\n", what); fails++; } };
-    check(use_mode(nullptr) && use_mode("") && use_mode("1") && use_mode("500,100") && !use_mode("0"),
-          "the hold by use and size by default; RX_VK_TARGET_POOL_HOLD_USE=0 the fixed hold");
-    const auto d = use_params(nullptr);
-    check(d.x == 500 && d.y == 100 && d.p == 2.0 && d.r == 16ull << 20 && d.b == 10.0, "its defaults: 500, 100, 2, 16 MB, 10");
-    const auto one = use_params("1");
-    check(one.x == 500 && one.y == 100 && one.p == 2.0 && one.r == 16ull << 20 && one.b == 10.0, "=1: its defaults, not a window of 1");
-    const auto some = use_params("1000,300");
-    check(some.x == 1000 && some.y == 300 && some.p == 2.0 && some.r == 16ull << 20, "values left out keep their defaults");
-    const auto all = use_params("250,50,1.5,4,2");
-    check(all.x == 250 && all.y == 50 && all.p == 1.5 && all.r == 4ull << 20 && all.b == 2.0, "all five read");
-    const auto odd = use_params("0,-5,2,0,0.5");
-    check(odd.x == 1 && odd.y == 100 && odd.r == 0 && odd.b == 1.0, "X at least 1, a negative value ignored, R 0 no boost, B at least 1");
-    if (!fails) std::puts("PASS: the render target pool's default bound is a twelfth of the allowance, 256 to 768 MB; the hold by "
-                          "use and size's switches");
+    check(dynamic_hold_on(nullptr) && dynamic_hold_on("") && dynamic_hold_on("1") && !dynamic_hold_on("0"),
+          "the dynamic hold on by default, RX_VK_DYNAMIC_TARGET_POOL_HOLD=0 off");
+    check(kHoldWindow == 500 && kHoldWait == 100 && kHoldCurve == 2.0 && kHoldSmallBytes == 16ull << 20 && kHoldBoostMax == 10.0,
+          "its constants: 500 presents, 100, 2, 16 MB, 10");
+    if (!fails) std::puts("PASS: the render target pool's default bound is a twelfth of the allowance, 256 to 768 MB; the dynamic "
+                          "hold's switch and constants");
     return fails ? 1 : 0;
 }
 '''

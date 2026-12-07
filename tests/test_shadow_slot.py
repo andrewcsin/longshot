@@ -9,9 +9,9 @@ slot's layout where it is larger, HOS_SHADOW_BUCKET sets the step, 0 turns it of
 changed.
 
 The side itself: the shadow.characterSide site (game/sites/sites.toml, f_8049dd00, before the game stores the side its render
-target, viewport and matrices are made from) rounds it to a multiple of 64 (HOS_SHADOW_SIDE: up by default, nearest or down), so the map keeps one size
-while the side drifts and the render target pool keeps its image. The fixture checks shadow_slot.h hos_shadow_side_step (the sides
-one map took in Castle Town's market, a frame apart, become one size; up never less than the game's side, nearest at most 32 either way, down never more; 0 off), and the wiring:
+target, viewport and matrices are made from) rounds it up to a multiple of 64 (HOS_SHADOW_SIDE=0: off), so the map keeps one size
+while the side drifts and the render target pool keeps its image. The fixture checks shadow_slot.h hos_shadow_side_round (a side
+drifting inside a step makes one size; never less than the game's side; never across the 384 and 768 classes; 0 off), and the wiring:
 the site's row, its install as the core's C callback, and the callback rounding x8 with it.
 
 python -I -B tests/test_shadow_slot.py [--cc clang]
@@ -54,52 +54,40 @@ int main(void) {
                                                               hos_shadow_slot_side(1, 0x34, 1, 1, 500, 500, 1024) == 1024 &&
                                                               hos_shadow_slot_side(1, 0x34, 1, 1, 1500, 1500, 1024) == 1920);
     /* (the side's rounding: shadow.characterSide, HOS_SHADOW_SIDE) */
-#define UP(w) hos_shadow_side_round((w), HOS_SHADOW_SIDE_UP)
-#define NEAR(w) hos_shadow_side_round((w), HOS_SHADOW_SIDE_NEAREST)
-#define DOWN(w) hos_shadow_side_round((w), HOS_SHADOW_SIDE_DOWN)
+#define UP(w) hos_shadow_side_round(w)
     CHECK("the step is 64", HOS_SHADOW_SIDE_STEP == 64);
-    CHECK("the switch: up unset, the three names, 0 or off the game's own",
-          hos_shadow_side_mode(NULL) == HOS_SHADOW_SIDE_UP && hos_shadow_side_mode("") == HOS_SHADOW_SIDE_UP &&
-          hos_shadow_side_mode("up") == HOS_SHADOW_SIDE_UP && hos_shadow_side_mode("nearest") == HOS_SHADOW_SIDE_NEAREST &&
-          hos_shadow_side_mode("down") == HOS_SHADOW_SIDE_DOWN && hos_shadow_side_mode("0") == HOS_SHADOW_SIDE_OFF &&
-          hos_shadow_side_mode("off") == HOS_SHADOW_SIDE_OFF);
-    {   /* (the 26 sides one character's map took in 120 frames of Castle Town's market, from the write-watch) */
-        static const unsigned seen[] = {817, 816, 811, 804, 802, 801, 800, 799, 798, 797, 796, 795, 794, 793, 792, 791, 790, 789,
-                                        788, 787, 786, 785, 784, 783, 782, 781};
-        unsigned up = 0, last = 0;
-        for (unsigned i = 0; i < sizeof seen / sizeof seen[0]; i++) {
-            const unsigned r = UP(seen[i]);
-            if (r != last) up++, last = r;
+    CHECK("the switch: on unset or set, off at 0", hos_shadow_side_on(NULL) && hos_shadow_side_on("") && hos_shadow_side_on("1") &&
+                                                   !hos_shadow_side_on("0"));
+    {   /* (a side drifting by a few texels a frame inside one step: one size; across a step: the next) */
+        unsigned sizes = 0, last = 0;
+        for (unsigned w = 770; w <= 830; w += 3) {
+            const unsigned r = UP(w);
+            if (r != last) sizes++, last = r;
         }
-        CHECK("up: the 26 sides one map took in 120 frames become one size, 832", up == 1 && last == 832);
+        CHECK("a side drifting from 770 to 830 makes one size, 832", sizes == 1 && last == 832);
+        CHECK("and one across 832 the next, 896", UP(833) == 896 && UP(860) == 896);
     }
     CHECK("up", UP(384) == 384 && UP(385) == 448 && UP(395) == 448 && UP(449) == 512 && UP(1857) == 1920);
-    CHECK("nearest", NEAR(395) == 384 && NEAR(415) == 384 && NEAR(416) == 448 && NEAR(799) == 768 && NEAR(800) == 832 && NEAR(817) == 832);
-    CHECK("down", DOWN(395) == 384 && DOWN(447) == 384 && DOWN(448) == 448 && DOWN(817) == 768);
-    CHECK("down and nearest never below one step", DOWN(40) == 64 && NEAR(20) == 64);
-    CHECK("off: the game's own side", hos_shadow_side_round(395, HOS_SHADOW_SIDE_OFF) == 395);
+    CHECK("a size class the game or the Shadows mod tells apart stays: 384 and 768 are steps",
+          UP(384) == 384 && UP(383) == 384 && UP(768) == 768 && UP(767) == 768 && UP(769) == 832);
     CHECK("a side outside 2..8191, or one that would round past it: the game's own",
-          UP(0) == 0 && UP(1) == 1 && UP(9000) == 9000 && UP(8190) == 8190 && NEAR(8190) == 8190);
+          UP(0) == 0 && UP(1) == 1 && UP(9000) == 9000 && UP(8190) == 8190);
     {
-        long up_sum = 0, near_sum = 0, down_sum = 0;
+        long sum = 0;
         for (unsigned w = 64; w <= 8127; w++) {
-            const unsigned u = UP(w), n = NEAR(w), d = DOWN(w);
-            CHECK("up: never less, less than a step more", u >= w && u - w < 64);
-            CHECK("nearest: at most half a step either way", (n >= w ? n - w : w - n) <= 32);
-            CHECK("down: never more, less than a step less", d <= w && w - d < 64);
-            CHECK("all three a multiple of 64", u % 64 == 0 && n % 64 == 0 && d % 64 == 0);
-            up_sum += (long)u - w, near_sum += (long)n - w, down_sum += (long)d - w;
+            const unsigned u = UP(w);
+            CHECK("never less than the game's side, less than a step more, a multiple of 64", u >= w && u - w < 64 && u % 64 == 0);
+            CHECK("never across 384 or 768", (w <= 384) == (u <= 384) && (w <= 768) == (u <= 768));
+            sum += (long)u - w;
         }
-        const long count = 8127 - 64 + 1;
-        CHECK("on average: up +31.5, nearest about 0, down -31.5", up_sum * 2 == count * 63 && near_sum * 64 <= count * 64 &&
-                                                                    near_sum >= 0 && down_sum * 2 == -count * 63);
+        CHECK("on average +31.5", sum * 2 == (8127 - 64 + 1) * 63L);
     }
     for (unsigned w = 385; w <= 1856; w++)   /* (a rounded side still reserves a slot that holds it) */
         CHECK("the rounded side's slot holds it", SIDE(UP(w)) >= UP(w));
     /* (a side never reserves less than its own) */
     for (unsigned w = 385; w <= 1920; w++) CHECK("the slot is at least the map", SIDE(w) >= w && SIDE(w) - w < 384);
     if (!fails) puts("PASS: a ramped shadow map reserves the next multiple of 384; every other texture its own storage; its side "
-                     "rounds to a multiple of 64, up, nearest or down");
+                     "rounds up to a multiple of 64");
     return fails ? 1 : 0;
 }
 '''
@@ -143,8 +131,8 @@ def wiring():
     need("shadow_slot" not in own, "a made texture's own storage size is its own")
     # (shadow.characterSide: the row, its install, its callback)
     cb = block(src, "int hos_site_shadow_character_side(Ctx *c)")
-    need('hos_shadow_side_mode(getenv("HOS_SHADOW_SIDE"))' in cb, "the callback reads HOS_SHADOW_SIDE once")
-    need("c->x[8] = hos_shadow_side_round((uint32_t)c->x[8], mode);" in cb,
+    need('hos_shadow_side_on(getenv("HOS_SHADOW_SIDE"))' in cb, "the callback reads HOS_SHADOW_SIDE once")
+    need("if (on) c->x[8] = hos_shadow_side_round((uint32_t)c->x[8]);" in cb,
          "the callback rounds x8 (the side before its store) with shadow_slot.h")
     sites = (ROOT / "game" / "sites" / "sites.toml").read_text(encoding="utf-8")
     row = sites[sites.index('name = "shadow.characterSide"'):]

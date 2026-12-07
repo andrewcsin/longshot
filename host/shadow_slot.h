@@ -33,29 +33,18 @@ static inline uint32_t hos_shadow_slot_side(int is_2d, int format, uint32_t leve
 }
 
 /* A character's shadow map side as the shadow.characterSide site leaves it (host/nvn_native.c hos_site_shadow_character_side):
-   the game's side rounded to a multiple of 64, so the map keeps one size while its side drifts by a few texels a frame and the
-   render target pool keeps its image (a new render target for every side before: about one a frame in Castle Town's market).
-   HOS_SHADOW_SIDE picks the rounding: up (the default: never softer than the game's, +32 texels on average), nearest (as sharp
-   on average, 32 either way at most) or down (never sharper, -32 on average); off, and a side outside 2..8191, the game's own.
-   Down never goes below one step */
+   the game's side rounded up to a multiple of 64, so the map keeps one size while its side drifts by a few texels a frame and
+   the render target pool keeps its image (a new render target for every side before: about one a frame in Castle Town's
+   market). Never less than the game's own, so never softer (+32 texels on average), and never across a size class the game or
+   the Shadows mod tells apart by side (384, the slot's step above; 768, the mod's character bias), since both are multiples of
+   64. HOS_SHADOW_SIDE=0: the game's own; a side outside 2..8191 always */
 enum { HOS_SHADOW_SIDE_STEP = 64 };
-enum { HOS_SHADOW_SIDE_OFF = 0, HOS_SHADOW_SIDE_UP = 1, HOS_SHADOW_SIDE_NEAREST = 2, HOS_SHADOW_SIDE_DOWN = 3 };
-/* HOS_SHADOW_SIDE's value: unset or empty up; "nearest", "down", "up"; "0" or "off" the game's own; anything else up */
-static inline int hos_shadow_side_mode(const char *e) {
-    if (!e || !*e) return HOS_SHADOW_SIDE_UP;
-    if (!strcmp(e, "0") || !strcmp(e, "off")) return HOS_SHADOW_SIDE_OFF;
-    if (!strcmp(e, "nearest")) return HOS_SHADOW_SIDE_NEAREST;
-    if (!strcmp(e, "down")) return HOS_SHADOW_SIDE_DOWN;
-    return HOS_SHADOW_SIDE_UP;
-}
-static inline uint32_t hos_shadow_side_round(uint32_t side, int mode) {
-    const uint32_t step = HOS_SHADOW_SIDE_STEP;
-    if (mode == HOS_SHADOW_SIDE_OFF || side < 2 || side > 8191) return side;
-    uint32_t r = mode == HOS_SHADOW_SIDE_DOWN      ? side / step * step
-                 : mode == HOS_SHADOW_SIDE_NEAREST ? (side + step / 2) / step * step
-                                                   : (side + step - 1) / step * step;
-    if (r < step) r = step;
-    return r > 8191 ? side : r;
+/* HOS_SHADOW_SIDE: on unless "0" */
+static inline int hos_shadow_side_on(const char *e) { return !e || strcmp(e, "0") != 0; }
+static inline uint32_t hos_shadow_side_round(uint32_t side) {
+    if (side < 2 || side > 8191) return side;
+    const uint32_t up = (side + HOS_SHADOW_SIDE_STEP - 1) / HOS_SHADOW_SIDE_STEP * HOS_SHADOW_SIDE_STEP;
+    return up > 8191 ? side : up;
 }
 
 #endif

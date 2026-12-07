@@ -101,7 +101,7 @@ struct Texture {
     uint32_t id = 7;   // (its creation number: destroy_later names it to gone_note)
     std::vector<VkDeviceMemory> sparse_chunks;
     uint64_t sparse_tl = 0;
-    uint64_t live_key = 0;   // (the hold by use and size: the shape it counts as alive in)
+    uint64_t live_key = 0;   // (the dynamic hold: the shape it counts as alive in)
     std::unordered_map<uint64_t, VkImageView> views;
     struct BlockAttachment { VkImage image; VmaAllocation allocation; int format; uint32_t level; };
     std::vector<BlockAttachment> block_attachments;

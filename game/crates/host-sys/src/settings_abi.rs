@@ -5,7 +5,7 @@
 //! hands to the renderer and the host.
 
 /// The fields' hash (`LS_SETTINGS_LAYOUT`): a snapshot of another layout is refused.
-pub const LAYOUT: u64 = 0xaaa89d00d31f3e07;
+pub const LAYOUT: u64 = 0x77607aa0195dbe5b;
 /// The bytes of a device's id field, its NUL included.
 pub const ID_BYTES: usize = 512;
 
@@ -224,7 +224,6 @@ pub struct LsSettings {
     pub retire_seconds: i32,
     pub sparse_spare_mb: i32,
     pub target_pool_mb: i32,
-    pub target_pool_hold: i32,
     pub target_reuse_memory: i32,
     pub texture_ahead_us: i32,
     pub upload_budget_us: i32,
@@ -338,7 +337,7 @@ pub struct LsSettings {
 }
 
 /// Each setting the snapshot holds: (its key, its codec, its readers, restart).
-pub static SETTINGS: [(&str, &str, &[&str], bool); 312] = [
+pub static SETTINGS: [(&str, &str, &[&str], bool); 311] = [
     ("output_device", "device", &["host"], false),
     ("audio_output", "int", &["host"], true),
     ("microphone", "mic", &["host"], false),
@@ -540,7 +539,6 @@ pub static SETTINGS: [(&str, &str, &[&str], bool); 312] = [
     ("retire_seconds", "int", &["renderer"], true),
     ("sparse_spare_mb", "int", &["renderer"], true),
     ("target_pool_mb", "int", &["renderer"], true),
-    ("target_pool_hold", "int", &["renderer"], true),
     ("target_reuse_memory", "int", &["renderer"], true),
     ("texture_ahead_us", "int", &["renderer"], true),
     ("upload_budget_us", "int", &["renderer"], true),
@@ -868,7 +866,6 @@ impl LsSettings {
             retire_seconds: 0,
             sparse_spare_mb: 0,
             target_pool_mb: 0,
-            target_pool_hold: 0,
             target_reuse_memory: 0,
             texture_ahead_us: 0,
             upload_budget_us: 0,
@@ -1186,7 +1183,6 @@ impl LsSettings {
             "retire_seconds" => self.retire_seconds = v,
             "sparse_spare_mb" => self.sparse_spare_mb = v,
             "target_pool_mb" => self.target_pool_mb = v,
-            "target_pool_hold" => self.target_pool_hold = v,
             "target_reuse_memory" => self.target_reuse_memory = v,
             "texture_ahead_us" => self.texture_ahead_us = v,
             "upload_budget_us" => self.upload_budget_us = v,
@@ -1506,7 +1502,6 @@ impl LsSettings {
             "retire_seconds" => self.retire_seconds,
             "sparse_spare_mb" => self.sparse_spare_mb,
             "target_pool_mb" => self.target_pool_mb,
-            "target_pool_hold" => self.target_pool_hold,
             "target_reuse_memory" => self.target_reuse_memory,
             "texture_ahead_us" => self.texture_ahead_us,
             "upload_budget_us" => self.upload_budget_us,

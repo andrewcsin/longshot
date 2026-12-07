@@ -1334,9 +1334,11 @@ void occ_take(NvnState& s, DrawArgs& da) {
     }
 }
 
+bool burst_occ_should_collect();
+
 /// The next recording slot, begun, for the submission that will signal value
 Recording& begin_recording(uint64_t value) {
-    occ_collect();
+    if (burst_occ_should_collect()) occ_collect();
     Recording& r = recordings[recording_index];
     recording_index = (recording_index + 1) % kRecordings;
     if (r.value) {
@@ -1528,104 +1530,6 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (res != VK_SUCCESS && r.upload_idx > 0) vkQueueWaitIdle(dev.queue);
     if (res == VK_SUCCESS && signal_value) note_timeline_sent(signal.value);
-}
-void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n);
-void submit_engine_with_mirrors(engine::EngList* l, uint64_t value, bool signal, uint64_t at) {
-    ReplayStream& rs = rstream();
-    rs.rec_value_now = value;
-    rs.ub_first_of_recording = rs.ub_updates.size();
-    Recording& r = begin_recording(value);
-    memory_begin_submission();
-    memory_gpu_writes_begin();
-    memory_eng_sync_mirrors(l->mirror_binds);
-    for (const engine::EngTexUse& tu : l->tex_uses)
-        texture_eng_prepare_use(tu.tex, tu.gpu, tu.image, tu.for_sampling, tu.depth_sample);
-    for (const engine::EngEvent& ev : l->events) {
-        if (ev.kind != engine::kEngEventSignal || ev.e.mode != NVN_EVENT_SIGNAL_MODE_ADD) continue;
-        const uint64_t gpu = engine::resolve_event_gpu(ev.e.address);
-        if (!gpu) continue;
-        uint32_t old = 0;
-        if (host && host->gpu_read) host->gpu_read(gpu, &old, 4);
-        const uint32_t v = old + ev.e.value;
-        full_barrier(r.cmd, "barrier (engine event add)");
-        gpu_write(r.cmd, gpu, &v, 4);
-    }
-    const bool uploads = texture_uploads_recorded();
-    memory_eng_queue_writebacks(l->mirror_writes, r.cmd);
-    engine::apply_marks(*l);
-    memory_end_submission(r.cmd, r.part);
-    full_barrier(r.cmd, "barrier (engine end)");
-    draw_flush_recording(r.slot);
-    const bool upload_begun = part_adaptive_fast::take_upload_end(r.upload_state);
-    if (Recording*& up_rec = rcx().up_rec; up_rec == &r) up_rec = nullptr;
-    gprof_submitted(r.slot, uploads || r.upload_idx > 0);
-    gpu_time_end(r);
-    host_read_barrier(r.cmd);
-    if (upload_begun) vkEndCommandBuffer(r.upload);
-    vkEndCommandBuffer(r.cmd);
-    rec_end_pos[r.slot] = rec::produced();
-
-    VkSemaphoreSubmitInfo signals[2] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO},
-                                        {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
-    uint32_t nsig = 0;
-    if (signal) {
-        signals[nsig].semaphore = timeline;
-        signals[nsig].value = at;
-        signals[nsig].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        nsig++;
-    }
-    uint64_t seq = 0;
-    if (rec_timeline) {
-        seq = ++rec_seq;
-        signals[nsig].semaphore = rec_timeline;
-        signals[nsig].value = seq;
-        signals[nsig].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-        nsig++;
-    }
-    VkCommandBufferSubmitInfo cbi[3] = {{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO},
-                                        {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO},
-                                        {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}};
-    uint32_t ncb = 0;
-    if (uploads) cbi[ncb++].commandBuffer = r.upload;
-    cbi[ncb++].commandBuffer = l->cmd;
-    cbi[ncb++].commandBuffer = r.cmd;
-    VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-    si.commandBufferInfoCount = ncb;
-    si.pCommandBufferInfos = cbi;
-    si.signalSemaphoreInfoCount = nsig;
-    si.pSignalSemaphoreInfos = nsig ? signals : nullptr;
-    rec::boundary(rec::B_vkQueueSubmit2);
-    {
-        rec::Settled settled;
-        std::lock_guard plk(dev.present_mu);
-        queue_flush_locked();
-        PROF(PROF_QSUBMIT);
-        si.pNext = reflex_submit_id(nullptr);
-        VkSemaphoreSubmitInfo sparse_wait;
-        if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
-        const VkResult res = submit_or_retry(si, r.fence);
-        r.batch = 0;
-        r.submitted = res == VK_SUCCESS;
-        static int failures;
-        if (res != VK_SUCCESS && failures++ < 8)
-            logf("vk: engine submit %llu failed (%d)", (unsigned long long)value, (int)res);
-        if (res == VK_ERROR_DEVICE_LOST) device_lost();
-        if (res != VK_SUCCESS && r.upload_idx > 0) vkQueueWaitIdle(dev.queue);
-        if (res == VK_SUCCESS && signal) note_timeline_sent(at);
-    }
-    if (seq) {
-        {
-            std::lock_guard mk(rec_map_mu);
-            auto it = value_rec.find(value);
-            if (it == value_rec.end()) value_rec.emplace(value, seq);
-            else if (it->second < seq) it->second = seq;
-            while (value_rec.size() > 8192) value_rec.erase(value_rec.begin());
-            if (r.part) part_rec.emplace_hint(part_rec.end(), r.part, seq);
-            while (part_rec.size() > 8192) part_rec.erase(part_rec.begin());
-            rec_map_cv.notify_all();
-        }
-        note_seq_sent(seq);
-    }
 }
 /// (RX_VK_RECORDER_PARTS) A part's end and submit: on the recorder thread, in the ring's order after the part's packets
 /// (post_part), or on the replay's own thread when the recorder did not take it (its ends then wait for the ring, as before). Its
@@ -1860,6 +1764,104 @@ void gpu_write(VkCommandBuffer cmd, uint64_t gpu, const void* data, uint64_t n) 
         const BufferRef b = gpu_piece_bind(gpu, k);
         if (!b || !gpu_put(cmd, b, d, k)) guest_cpu_write(gpu, d, k);   // (no import, a failed one, or a full stream: on the CPU)
         gpu += k, d += k, n -= k;
+    }
+}
+
+void submit_engine_with_mirrors(engine::EngList* l, uint64_t value, bool signal, uint64_t at) {
+    ReplayStream& rs = rstream();
+    rs.rec_value_now = value;
+    rs.ub_first_of_recording = rs.ub_updates.size();
+    Recording& r = begin_recording(value);
+    memory_begin_submission();
+    memory_gpu_writes_begin();
+    memory_eng_sync_mirrors(l->mirror_binds);
+    for (const engine::EngTexUse& tu : l->tex_uses)
+        texture_eng_prepare_use(tu.tex, tu.gpu, tu.image, tu.for_sampling, tu.depth_sample);
+    for (const engine::EngEvent& ev : l->events) {
+        if (ev.kind != engine::kEngEventSignal || ev.e.mode != NVN_EVENT_SIGNAL_MODE_ADD) continue;
+        const uint64_t gpu = engine::resolve_event_gpu(ev.e.address);
+        if (!gpu) continue;
+        uint32_t old = 0;
+        if (host && host->gpu_read) host->gpu_read(gpu, &old, 4);
+        const uint32_t v = old + ev.e.value;
+        full_barrier(r.cmd, "barrier (engine event add)");
+        gpu_write(r.cmd, gpu, &v, 4);
+    }
+    const bool uploads = texture_uploads_recorded();
+    memory_eng_queue_writebacks(l->mirror_writes, r.cmd);
+    engine::apply_marks(*l);
+    memory_end_submission(r.cmd, r.part);
+    full_barrier(r.cmd, "barrier (engine end)");
+    draw_flush_recording(r.slot);
+    const bool upload_begun = part_adaptive_fast::take_upload_end(r.upload_state);
+    if (Recording*& up_rec = rcx().up_rec; up_rec == &r) up_rec = nullptr;
+    gprof_submitted(r.slot, uploads || r.upload_idx > 0);
+    gpu_time_end(r);
+    host_read_barrier(r.cmd);
+    if (upload_begun) vkEndCommandBuffer(r.upload);
+    vkEndCommandBuffer(r.cmd);
+    rec_end_pos[r.slot] = rec::produced();
+
+    VkSemaphoreSubmitInfo signals[2] = {{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO},
+                                        {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO}};
+    uint32_t nsig = 0;
+    if (signal) {
+        signals[nsig].semaphore = timeline;
+        signals[nsig].value = at;
+        signals[nsig].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        nsig++;
+    }
+    uint64_t seq = 0;
+    if (rec_timeline) {
+        seq = ++rec_seq;
+        signals[nsig].semaphore = rec_timeline;
+        signals[nsig].value = seq;
+        signals[nsig].stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        nsig++;
+    }
+    VkCommandBufferSubmitInfo cbi[3] = {{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO},
+                                        {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO},
+                                        {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO}};
+    uint32_t ncb = 0;
+    if (uploads) cbi[ncb++].commandBuffer = r.upload;
+    cbi[ncb++].commandBuffer = l->cmd;
+    cbi[ncb++].commandBuffer = r.cmd;
+    VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+    si.commandBufferInfoCount = ncb;
+    si.pCommandBufferInfos = cbi;
+    si.signalSemaphoreInfoCount = nsig;
+    si.pSignalSemaphoreInfos = nsig ? signals : nullptr;
+    rec::boundary(rec::B_vkQueueSubmit2);
+    {
+        rec::Settled settled;
+        std::lock_guard plk(dev.present_mu);
+        queue_flush_locked();
+        PROF(PROF_QSUBMIT);
+        si.pNext = reflex_submit_id(nullptr);
+        VkSemaphoreSubmitInfo sparse_wait;
+        if (memory_sparse_wait(&sparse_wait)) si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &sparse_wait;
+        const VkResult res = submit_or_retry(si, r.fence);
+        r.batch = 0;
+        r.submitted = res == VK_SUCCESS;
+        static int failures;
+        if (res != VK_SUCCESS && failures++ < 8)
+            logf("vk: engine submit %llu failed (%d)", (unsigned long long)value, (int)res);
+        if (res == VK_ERROR_DEVICE_LOST) device_lost();
+        if (res != VK_SUCCESS && r.upload_idx > 0) vkQueueWaitIdle(dev.queue);
+        if (res == VK_SUCCESS && signal) note_timeline_sent(at);
+    }
+    if (seq) {
+        {
+            std::lock_guard mk(rec_map_mu);
+            auto it = value_rec.find(value);
+            if (it == value_rec.end()) value_rec.emplace(value, seq);
+            else if (it->second < seq) it->second = seq;
+            while (value_rec.size() > 8192) value_rec.erase(value_rec.begin());
+            if (r.part) part_rec.emplace_hint(part_rec.end(), r.part, seq);
+            while (part_rec.size() > 8192) part_rec.erase(part_rec.begin());
+            rec_map_cv.notify_all();
+        }
+        note_seq_sent(seq);
     }
 }
 
@@ -3356,9 +3358,11 @@ void log_order_stats() {
 // ~8 a frame. The burst's recording is tagged with the newest value among them (what is used in it is kept until
 // that one is done; the timeline is signalled at its end as far as allowed, as for any). ----
 bool burst_open = false;
+bool burst_occ_collected = false;
 uint64_t burst_value = 0;
 void burst_begin(uint64_t value) {
     burst_open = !dump_on();
+    burst_occ_collected = false;
     burst_value = value;
     for (const auto& [queue, q] : qruns) {
         if (q.waiting) burst_value = std::max(burst_value, q.value);
@@ -3368,6 +3372,7 @@ void burst_begin(uint64_t value) {
 void finish_recording(uint64_t value);
 void rb_span_close();   // (RX_VK_LOG_RB_WRITERS: below, with the readback's)
 void burst_end() {
+    burst_occ_collected = false;
     if (!burst_open) return;
     burst_open = false;
     {
@@ -3378,6 +3383,12 @@ void burst_end() {
     // and its recording is submitted. Said at the look's end, a readback that came before this point found the counts
     // equal, took no look, and read the page table before the burst's recording had noted its pages: found by mooki000)
     if (ev_looked_any) ev_cpu_settled.store(ev_looked, std::memory_order_release), ev_looked_any = false;
+}
+bool burst_occ_should_collect() {
+    if (!burst_open) return true;
+    if (burst_occ_collected) return false;
+    burst_occ_collected = true;
+    return true;
 }
 
 void rb_span_begin(uint64_t value, uint64_t part);   // (RX_VK_LOG_RB_WRITERS: below, with the readback's)

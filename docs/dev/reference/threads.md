@@ -106,7 +106,8 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
   on Linux; a condition variable without them) after a 10 µs spin.
 - **Who submits.** At a part's end `submit_recording` decides everything about the submit on the render thread (the
   timeline value it signals, its number on the recordings' timeline, the Reflex frame) and puts the recording where
-  the waiters find it (`value_rec`, `part_rec`); the part's two `vkEndCommandBuffer` and its `vkQueueSubmit2` (or its
+  the waiters find it (`value_rec`, `part_rec`; and `value_whole`, for a submission replayed whole, which a fence poll reads
+  without the order lock); the part's two `vkEndCommandBuffer` and its `vkQueueSubmit2` (or its
   hold with `batch_submits`) go into the ring as one more packet (`post_part`), and the render thread goes on into the
   next part, in another recording slot, at once. The recorder runs that packet in order, after the part's own, under
   `dev.present_mu`; then it counts the part done (`parts_done`, after `R`) and wakes whoever waits for one. A failed
@@ -123,7 +124,9 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
     `batch_submits` the wait would never come back. The driver's wait then gets what is left of the time, not all of it
     again. A wait for the parts that ends unmet (not a poll's: the game polls many times a frame, and each would send
     the batch) sends what is held itself if the queue's lock is free, and owes a flush to the part it waited for, which
-    sends what is held once it is submitted (`flush_owed_upto`, `take_flush_owed`; the parts before it do not);
+    sends what is held once it is submitted (`flush_owed_upto`, `take_flush_owed`; the parts before it do not). A poll's flush
+    takes `dev.present_mu` only if it is free, parts settled or not: a present holding it is no reason for the game's
+    thread to wait, and the next present sends the batch;
   - every other wait for a fence or a timeline value, and a fence's reset, waits for every part handed over so far, at
     most 250 ms (`parts_settle`, `kSettleNs`); the query pools' host reads and resets, and a mapped allocation's
     invalidation, wait for nothing (`parts_unordered`: they name no command buffer, and what they read the caller's own

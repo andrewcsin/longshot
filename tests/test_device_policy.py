@@ -1036,8 +1036,9 @@ def check_source():
     ):
         text = sources.setdefault(path, (VK / path).read_text(encoding="utf-8"))
         body = block(text, marker)
+        code = "".join(re.sub(r"/\*.*?\*/|//[^\n]*", " ", body, flags=re.S).split())   # (comments and spaces out)
         for need in needs:
-            if need not in body and "".join(need.split()) not in "".join(body.split()):   # (as written, or its spaces out)
+            if need not in body and "".join(need.split()) not in code:   # (as written, or as code)
                 raise SystemExit("FAIL: %s: %s no longer has %s" % (path, marker.split("(")[0].split()[-1], need))
     for path, need in (("vk_fsr4.cpp", "static const bool v = dev.policy.fsr4_tune;"),
                        ("vk_fsr4.cpp", "dev.policy.fsr4_arrays_to_buffer"),

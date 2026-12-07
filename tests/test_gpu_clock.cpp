@@ -754,6 +754,17 @@ int main() {
                    io.changed_to.empty(),
                "worker: a change refused ends the adapting");
     }
+    {   // (the standard refused at the peak's end: the adapting ends, the peak the one change made)
+        FakeIo io;
+        Worker<FakeIo> wk(io, STANDARD);
+        bool on = true;
+        while (on && io.asked.empty() && io.t < 10 * s) on = tick(wk, 0.12);   // (the peak at 4.5 s)
+        io.refuse = true;
+        while (on && io.t < 40 * s) on = tick(wk, 0.12);
+        expect(!on && io.t == 34'500'000'000 && io.asked.size() == 2 && io.asked[1].second == STANDARD && io.refused_n == 1 &&
+                   io.changed_to == std::vector<unsigned>{PEAK},
+               "worker: the standard refused at the peak's end ends the adapting, the peak the one change made");
+    }
     {   // (the level not read at the change: nothing asked, said once; read again: the change comes after two more looks)
         FakeIo io;
         Worker<FakeIo> wk(io, STANDARD);
@@ -796,6 +807,20 @@ int main() {
         expect(unread_at == 34'500'000'000 && !on && io.t > unread_at && io.asked.size() == 1 && io.asked[0].second == PEAK &&
                    io.unreads == 1 && io.theirs_n == 1,
                "worker: the peak held, someone's level read after an unread one at the standard's try: theirs, nothing asked");
+    }
+    {   // (the peak held, the level unread at the standard's try, then the peak's own at the retry: still ours, the
+        // standard made)
+        FakeIo io;
+        Worker<FakeIo> wk(io, STANDARD);
+        bool on = true;
+        while (on && io.asked.empty() && io.t < 10 * s) on = tick(wk, 0.12);   // (the peak at 4.5 s)
+        io.lvl = nullptr;
+        while (on && !io.unreads && io.t < 40 * s) on = tick(wk, 0.12);   // (unread at the standard's try)
+        io.lvl = "profile_peak";
+        while (on && io.asked.size() < 2 && io.t < 60 * s) on = tick(wk, 0.12);
+        expect(on && io.asked.size() == 2 && io.asked[1].second == STANDARD && io.unreads == 1 && !io.theirs_n &&
+                   io.changed_to == std::vector<unsigned>{PEAK, STANDARD},
+               "worker: the peak held, its own level read after an unread one: still ours, the standard made");
     }
     // (no thread for the rule: the start's standard is not left without it)
     {

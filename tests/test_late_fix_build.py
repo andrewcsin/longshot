@@ -146,7 +146,9 @@ struct Dev { VkDevice device = 7; } dev;
 // (buffers: handles from 0x100 up, each one's device address the handle << 32)
 VmaAllocationT one_alloc;
 uint64_t made = 0;
+bool refuse_alloc = false;   // (no memory for a new buffer: (ab)'s block let go comes back in its kept one)
 bool create_device_buffer(uint64_t, VkBufferUsageFlags, VkBuffer& buffer, VmaAllocation& allocation, bool = false) {
+    if (refuse_alloc) return false;
     buffer = (VkBuffer)(0x100 + made++);
     allocation = &one_alloc;
     return true;
@@ -268,7 +270,7 @@ void reset() {
     wb_pages = WbPages{}, wb_parts = WbPages{}, wb_direct = WbPages{}, wb_diff_pages = WbPages{}, wb_whole_pages = WbPages{};
     stamp_blocks.clear(), stamp_pools.clear(), stamp_unfilled.clear(), stamp_bytes = 0;
     dead_stamps.clear(), st_lf_reclaimed = 0, stamp_reclaim_next = 0, stamp_dying = 0, stamp_short_value = 0;
-    stamp_let_go.clear(), stamp_let_go_n = 0, st_lf_back = st_lf_back_refused = st_lf_batch_max = 0;
+    stamp_let_go.clear(), stamp_let_go_n = 0, st_lf_back = st_lf_back_refused = st_lf_batch_max = 0, refuse_alloc = false;
     stamp_taken_done = UINT64_MAX;   // (every capture before taken; (ag) sets it)
     late_fixes.clear(), late_pages.clear(), late_built.clear(), late_built_mark = 0;
     snap_pages.clear(), snap_free.clear(), snap_used = 0, late_shadow_pools.clear();
@@ -981,14 +983,19 @@ int main() {
         constexpr uint64_t kFar = 0x6000000000ull;           // (k 3: 64 MB let go before, the room kept for them)
         if (k == 3 && on) {
             const Pool& far = add_pool(kFar, kStampMax, kShadowB);
-            for (uint64_t a = far.lo; a < far.hi; a += kStampBlock) stamp_let_go[far.lo][a >> kStampShift] = {kShadowB, 5};
+            for (uint64_t a = far.lo; a < far.hi; a += kStampBlock) {
+                StampLetGo& lg = stamp_let_go[far.lo][a >> kStampShift] = {kShadowB, 5, VK_NULL_HANDLE, nullptr, 0};
+                create_device_buffer(kStampBlock, 0, lg.buf, lg.alloc);
+            }
             stamp_let_go_n = kStampMax / kStampBlock;
         }
         stamp_block_make(third, third.lo);
         const uint64_t key = (pg << kPageShift) >> kStampShift;
-        const bool gone = on && k != 3;                     // (let go: room kept for it to come back)
+        const bool gone = on && k != 3;                     // (let go: its buffer kept for it to come back)
         CHECK(stamp_blocks.count(key) == (gone ? 0u : 1u) && st_lf_reclaimed == (gone ? 1 : 0));
         if (gone) CHECK(stamp_let_go.at(kLo).at(key).shadow == kShadowA && stamp_let_go.at(kLo).at(key).back == 11);
+        const VkBuffer kept = gone ? stamp_let_go.at(kLo).at(key).buf : VK_NULL_HANDLE;
+        CHECK(!gone || (stamp_blocks.count(third.lo >> kStampShift) && dead_stamps.empty()));   // (third's made at once)
         const uint64_t D0 = 20 + kStampIdle;                // (the capture, made at its submit: the page as guest memory has it)
         Capture c = cap({(uint32_t)pg}, D0);
         std::memcpy(cap_mem, guest_words, 4096);
@@ -1007,11 +1014,14 @@ int main() {
             for (uint64_t a = far.lo; a < far.hi; a += kStampBlock) CHECK(wb_stamp(far, a) != 0);
             CHECK(stamp_bytes == 2 * kStampMax && st_lf_back_refused == 0 && stamp_let_go.empty());
         }
+        refuse_alloc = true;                                // (no memory for a new stamp buffer: it comes back in its kept one)
         const uint64_t st = wb_stamp(imported[kLo], pg << kPageShift);
+        refuse_alloc = false;
         const auto it = stamp_blocks.find(key);
         if (gone && it != stamp_blocks.end())   // (made again: filled in the write-back's command buffer)
             for (uint32_t& w : stamp_words) w = stamp_fill_word;
-        guest_words[kX] = kA, shadow_words[kX] = kA, stamp_words[kX] = (uint32_t)R;   // (the pass: the word the GPU wrote)
+        guest_words[kX] = kA, shadow_words[kX] = kA;          // (the pass: the word the GPU wrote, stamped through st)
+        *device_words(st + kX * 4) = (uint32_t)R;
         note(WB_DIFF, pg, R);
         guest_words[kY] = kCpuNext;                         // (the CPU's word of the next frame)
         c.late_new = {0};                                   // (late only at the replay: the write-back recorded after it)
@@ -1027,7 +1037,8 @@ int main() {
         if (k == 3 && on) CHECK(it->second.back == 0 && st_lf_back == (int64_t)(kStampMax / kStampBlock));   // (its own block)
         if (gone) {   // (made again with its history: every stamp 10, read from 11)
             CHECK(stamp_fill_word == 10 && it->second.back == 11 && it->second.late == std::max(mem_rec_value, mem_rec_high) && st_lf_back == 1);
-            CHECK(stamp_unfilled.empty() && !stamp_let_go.count(kLo));
+            CHECK(it->second.buf == kept && !stamp_let_go.count(kLo));
+            CHECK(stamp_unfilled.size() == 1 && stamp_unfilled[0] == third.lo >> kStampShift);   // (filled at the write-back)
         }
     }
     // (ac) two late pages in one capture, at a full budget, the second's block the only idle one: the first has no block
@@ -1194,7 +1205,9 @@ int main() {
         stamp_unfilled.clear();
         const uint64_t pg2 = pg + 16, key = (pg << kPageShift) >> kStampShift;
         if (owner) {
-            stamp_let_go[owner == 1 ? kLo + 0x8000 : kLo][key] = {owner == 2 ? kShadowB : kShadowA, 5};
+            StampLetGo& lg = stamp_let_go[owner == 1 ? kLo + 0x8000 : kLo][key] = {owner == 2 ? kShadowB : kShadowA, 5,
+                                                                                VK_NULL_HANDLE, nullptr, 0};
+            create_device_buffer(kStampBlock, 0, lg.buf, lg.alloc);
             stamp_let_go_n = 1;
         }
         if (owner == 3) {   // (... whose shadow was freed since: pool A's new one has its handle)
@@ -1205,6 +1218,9 @@ int main() {
         mem_rec_value = 11;
         CHECK(wb_stamp(imported[kLo], pg << kPageShift) == 0 && !stamp_blocks.count(key) && st_lf_back == 0);   // (no stamps)
         CHECK(st_lf_back_refused == (owner == 2 ? 1 : 0) && stamp_let_go_n == (owner == 1 ? 1u : 0u));
+        CHECK(stamp_dying == (owner >= 2 ? kStampBlock : 0) && dead_stamps.size() == (owner >= 2 ? 1u : 0u));   // (its buffer
+        stamps_reap();                                                                                          // destroyed)
+        CHECK(dead_stamps.empty() && stamp_dying == 0);
         note(WB_DIFF, pg, 11), note(WB_DIFF, pg2, 25);      // (pg's write-back done by the take, pg2's not)
         Capture c = cap({(uint32_t)pg, (uint32_t)pg2}, 9);   // (made before pg's write-back (11), taken after it (12))
         c.late_new = {0};

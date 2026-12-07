@@ -3424,7 +3424,11 @@ std::vector<uint64_t> stamp_unfilled;                    // (made: filled first 
 struct DeadStamp { VkBuffer buf; VmaAllocation alloc; uint64_t value; bool counted = false; };   // (counted: in stamp_dying)
 std::deque<DeadStamp> dead_stamps;
 uint64_t stamp_bytes = 0;
-uint64_t stamp_dying = 0;   // (the blocks let go, not destroyed yet: stamp_room counts them until stamps_reap; RX_VK_LATE_STAMPS_RECLAIM)
+uint64_t stamp_dying = 0;   // (the buffers to destroy, not destroyed yet: stamp_room counts them until stamps_reap; RX_VK_LATE_STAMPS_RECLAIM)
+void stamp_dead(VkBuffer buf, VmaAllocation alloc, uint64_t value) {   // (destroyed once the recording value is done)
+    dead_stamps.push_back({buf, alloc, value, true});
+    stamp_dying += kStampBlock;
+}
 bool stamps_in(const Pool& p) {
     const auto it = stamp_pools.find(p.lo);
     return it != stamp_pools.end() && it->second > 0;
@@ -3447,15 +3451,21 @@ uint64_t stamp_address(const Pool& p, uint64_t guest, bool use = false) {   // (
 // read from back (its since, page_since and last use + 1, the most of them) has the history the one let go had, if no
 // diff write-back of its pages went unstamped in between: stamp_come_back makes it again before the first one is recorded,
 // and stamp_block_make before then (a block made ahead, a late page's own) keeps it as well. So that it can come back, its
-// 64 KB are kept from other pools' blocks while it is let go (stamp_block_make), and room is kept for it when it goes
-// (stamp_blocks_reclaim). Dropped with its pool or its shadow, as main drops the block
-struct StampLetGo { VkBuffer shadow; uint64_t back; };
+// buffer is kept, out of the budget (buf, alloc: at most kStampMax of them, stamp_blocks_reclaim), and made its block
+// again with no new one once at, the newest recording begun when it went, is done (the GPU's last use of it is before);
+// its 64 KB are kept from other pools' blocks meanwhile (stamp_block_make). Dropped with its pool or its shadow, as main
+// drops the block, its buffer then destroyed as a dead block's (stamp_dead)
+struct StampLetGo { VkBuffer shadow; uint64_t back; VkBuffer buf; VmaAllocation alloc; uint64_t at; };
 std::unordered_map<uint64_t, std::unordered_map<uint64_t, StampLetGo>> stamp_let_go;   // (pool's lo -> key ->; pools_mu)
 size_t stamp_let_go_n = 0;   // (the keys in it)
 int64_t st_lf_back, st_lf_back_refused, st_lf_batch_max;   // (blocks made again at a write-back; refused; the most let go at a look)
-void stamp_let_go_erase(uint64_t lo, uint64_t key) {
+void stamp_let_go_erase(uint64_t lo, uint64_t key, bool dead = false) {   // (dead: its buffer destroyed, not its block's now)
     const auto pit = stamp_let_go.find(lo);
-    if (pit == stamp_let_go.end() || !pit->second.erase(key)) return;
+    if (pit == stamp_let_go.end()) return;
+    const auto it = pit->second.find(key);
+    if (it == pit->second.end()) return;
+    if (dead) stamp_dead(it->second.buf, it->second.alloc, it->second.at);
+    pit->second.erase(it);
     stamp_let_go_n--;
     if (pit->second.empty()) stamp_let_go.erase(pit);
 }
@@ -3475,9 +3485,10 @@ void stamps_drop_unused() {
     }
     std::erase_if(stamp_let_go, [](const auto& kv) {   // (as main drops such a block: none made again for it)
         const auto pi = imported.find(kv.first);
-        const bool gone = pi == imported.end() || !pi->second.shadow;
-        stamp_let_go_n -= gone ? kv.second.size() : 0;
-        return gone;
+        if (pi != imported.end() && pi->second.shadow) return false;
+        for (const auto& [key, lg] : kv.second) stamp_dead(lg.buf, lg.alloc, lg.at);
+        stamp_let_go_n -= kv.second.size();
+        return true;
     });
 }
 // (longshot, RX_VK_LATE_STAMPS_RECLAIM, on; =0: as before) Only a pool's death let a block go (stamps_drop_unused), so
@@ -3486,11 +3497,13 @@ void stamps_drop_unused() {
 // late pages, 0.23 ms a frame of the replay waiting for the GPU). Now at the budget the oldest blocks no capture has
 // found a late page in and no write-back has stamped for kStampIdle recordings, that no capture not taken yet can merge
 // from and that no fix not done yet reads, are let go (kStampBatch at most at a time) as stamps_drop_unused lets them go
-// (by value), and a new block starts as any (since 0: its first capture waits). The budget counts them, and the blocks a
-// pool's death lets go, until they are destroyed (the buffers never pass it), and none go when too few are idle to make
-// room. Only a late page's own block at the full budget lets idle blocks go: the blocks made ahead fill the budget as
-// before and let none go. A block let go comes back with its history (stamp_let_go) at its pages' next diff write-back,
-// stamp_come_back, past the budget if need be. tests/test_late_stamps_reclaim.py
+// (by value), and a new block starts as any (since 0: its first capture waits). Their buffers are kept for them to come
+// back, out of the budget (stamp_let_go: kStampMax of them at most, so the stamps' buffers stay within twice the budget, a
+// new buffer made only within it); the budget counts the buffers to destroy (a pool's death's blocks, the ones let go
+// with no history) until they are, and none go when too few are idle to make room. Only a late page's own block at the
+// full budget lets idle blocks go: the blocks made ahead fill the budget as before and let none go. A block let go comes
+// back in its kept buffer with its history at its pages' next diff write-back, stamp_come_back, past the budget if need
+// be. tests/test_late_stamps_reclaim.py
 constexpr uint64_t kStampIdle = 1024;   // (recordings, as kSnapIdle)
 constexpr size_t kStampBatch = 16;     // (the most let go at a look: 1 MB, destroyed together by stamps_reap)
 int64_t st_lf_reclaimed;               // (blocks let go idle, for the late pages' summary line)
@@ -3514,37 +3527,51 @@ bool late_stamps_reclaim_on() {
     return on;
 }
 bool stamp_blocks_reclaim();   // (below: it reads late_pages)
-enum class StampMake { own, ahead, back };   // (a late page's own block; one made ahead, stamp_blocks_around's; stamp_come_back's)
-// (pools_mu held) room for one more block in the budget, the blocks let go and not destroyed yet counted. For a late
-// page's own block at the full budget, the idle blocks let go when that makes room (RX_VK_LATE_STAMPS_RECLAIM): the room
-// is there once stamps_reap destroys them. Not for a block made ahead (stamp_blocks_around's): it lets none go, as before.
-// A block let go coming back at a write-back (stamp_come_back) has the room kept for it when it went, past the budget if
-// need be (stamp_blocks_reclaim: the blocks, the ones let go not destroyed yet and the ones to come back within twice the
-// budget), and a late page's own block at the budget lets the excess go as it goes idle
+enum class StampMake { own, ahead };   // (a late page's own block; one made ahead, stamp_blocks_around's)
+// (pools_mu held) room for one more block in the budget, the buffers to destroy counted. For a late page's own block at
+// the full budget, the idle blocks let go when that makes room (RX_VK_LATE_STAMPS_RECLAIM): their buffers are kept out of
+// the budget for them to come back, so the room is there at once (a block let go with no history: once stamps_reap
+// destroys it). Not for a block made ahead (stamp_blocks_around's): it lets none go, as before. A block let go made again
+// (stamp_come_back, or stamp_block_make before) needs no room: its kept buffer, past the budget if need be (before the
+// recordings when it went are done: a new one, with room for it and the kept one, stamp_block_make), and a late
+// page's own block at the budget lets the excess go as it goes idle
 bool stamp_room(StampMake kind) {
-    if (kind == StampMake::back) return true;   // (its room kept: stamp_blocks_reclaim)
     if (stamp_bytes + stamp_dying + kStampBlock <= kStampMax) return true;
-    if (late_stamps_reclaim_on() && kind == StampMake::own && stamp_bytes + kStampBlock > kStampMax)
-        stamp_blocks_reclaim();   // (else: room coming)
-    return false;
+    if (late_stamps_reclaim_on() && kind == StampMake::own && stamp_bytes + kStampBlock > kStampMax && stamp_blocks_reclaim())
+        return stamp_bytes + stamp_dying + kStampBlock <= kStampMax;
+    return false;   // (else: room coming)
 }
 bool stamp_block_make(Pool& p, uint64_t guest, StampMake kind = StampMake::own) {
     const uint64_t key = guest >> kStampShift;
     if (!p.shadow || stamp_blocks.count(key)) return false;
-    for (const auto& [lo, keys] : stamp_let_go)   // (64 KB let go from another pool: kept for its block to come back)
-        if (lo != p.lo && keys.count(key)) return false;
-    if (!stamp_room(kind)) return false;
+    const StampLetGo* lg = nullptr;   // (let go idle: its buffer and history, stamp_let_go)
+    for (const auto& [lo, keys] : stamp_let_go)
+        if (const auto it = keys.find(key); it != keys.end()) {
+            if (lo != p.lo) return false;   // (64 KB let go from another pool: kept for its block to come back)
+            lg = &it->second;
+        }
     StampBlock b;
-    if (!create_device_buffer(kStampBlock, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                               VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, b.buf, b.alloc))
+    const auto make = [&] {
+        return create_device_buffer(kStampBlock, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                                     VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, b.buf, b.alloc);
+    };
+    if (lg) {
+        if (lg->shadow == p.shadow) b.back = lg->back;   // (its history: an earlier shadow's is not this one's)
+        if (lg->at <= mem_completed) {   // (its kept buffer, no new one and no room: the recordings that could use it done)
+            b.buf = lg->buf, b.alloc = lg->alloc;
+        } else {   // (not done yet: a new buffer, with room for it and the kept one, destroyed once they are; none let go.
+                   // Not made: the kept one stays, for a come-back once they are done)
+            if (stamp_bytes + stamp_dying + 2 * kStampBlock > kStampMax || !make()) return false;
+            stamp_let_go_erase(p.lo, key, true);
+        }
+    } else if (!stamp_room(kind) || !make()) {
         return false;
+    }
     VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
     da.buffer = b.buf;
     b.address = vkGetBufferDeviceAddress(dev.device, &da);
     // (its age the newest recording begun: a held present's, or a resumed queue's, is older than the ones made before it)
     b.pool = p.lo, b.shadow = p.shadow, b.late = std::max(mem_rec_value, mem_rec_high);
-    if (const auto pit = stamp_let_go.find(p.lo); pit != stamp_let_go.end())   // (let go idle: its history, stamp_let_go)
-        if (const auto lg = pit->second.find(key); lg != pit->second.end() && lg->second.shadow == p.shadow) b.back = lg->second.back;
     stamp_blocks.emplace(key, b);
     stamp_let_go_erase(p.lo, key);
     stamp_pools[p.lo]++;
@@ -3614,12 +3641,14 @@ uint64_t late_pages_min_fix = UINT64_MAX;
 // once the recordings so far are done (a write-back recorded before may still stamp them); the rest of the idle ones stay
 // for the next looks. None that a late page's fix reads before it is done (not recorded yet, or its recording not done),
 // and none when too few are idle to make room within the budget (past it by blocks come back, stamp_come_back: as many
-// more, a batch a look), nor more than room is kept for to come back: the blocks, the ones let go not destroyed yet and
-// the ones to come back within twice the budget (none when it is taken: they stay, as on main). Only for a late page's own block, at the full budget: the blocks made ahead let none go, so no
+// more, a batch a look), nor more than kStampMax of buffers kept for blocks to come back (none when they are: they stay,
+// as on main), so the blocks, the buffers kept and the ones to destroy stay within twice the budget. Only for a late
+// page's own block, at the full budget: the blocks made ahead let none go, so no
 // block a capture could merge from goes for one made ahead, nor before the budget is full. True when one went. No look
 // before stamp_reclaim_next, the first recording a block can be idle in, nor again in a recording whose look came short.
 // Nor one used after stamp_taken_done: a capture not taken yet may merge from its stamps (looked at again in the next
-// recording). A block let go keeps its history in stamp_let_go, and comes back with it (stamp_come_back, stamp_block_make)
+// recording). A block let go keeps its buffer and history in stamp_let_go, and comes back with them (stamp_come_back,
+// stamp_block_make)
 uint64_t stamp_short_value = 0;
 bool stamp_blocks_reclaim() {
     if (mem_rec_value < stamp_reclaim_next) return false;
@@ -3646,54 +3675,57 @@ bool stamp_blocks_reclaim() {
     const bool kept = idle.size() < found;
     const size_t need = stamp_bytes + kStampBlock > kStampMax ? (size_t)((stamp_bytes + kStampBlock - kStampMax) / kStampBlock)
                                                               : 0;   // (more than one past the budget: blocks come back)
-    // (room for each one let go to come back, stamp_come_back's: within twice the budget with the blocks, the ones let go
-    // not destroyed yet and the ones let go before)
-    const uint64_t held = stamp_bytes + stamp_dying + stamp_let_go_n * kStampBlock;
-    const size_t room = held < 2 * kStampMax ? (size_t)((2 * kStampMax - held) / kStampBlock) : 0;
+    // (their buffers kept for them to come back, stamp_come_back's: kStampMax at most with the ones kept before. A new
+    // buffer is made only within the budget, so the stamps' buffers stay within twice it)
+    constexpr size_t kKept = kStampMax / kStampBlock;
+    const size_t room = stamp_let_go_n < kKept ? kKept - stamp_let_go_n : 0;
     if (idle.size() < need || !room) {   // (too few to make room, or none could come back: none let go for nothing)
         stamp_short_value = mem_rec_value;
         return false;
     }
     const size_t n = std::min({idle.size(), kStampBatch, room});   // (the oldest first; the rest idle still, for the next looks)
     std::nth_element(idle.begin(), idle.begin() + (ptrdiff_t)(n - 1), idle.end());
-    // (destroyed once the newest recording begun is done: after a held present's, which goes back to its older value, the
-    // parts replayed past it may stamp the block)
+    // (destroyed, or its kept buffer used again, once the newest recording begun is done: after a held present's, which
+    // goes back to its older value, the parts replayed past it may stamp the block)
     const uint64_t at = std::max(mem_rec_value, mem_rec_high);
     for (size_t k = 0; k < n; k++) {
         const auto it = stamp_blocks.find(idle[k].second);
         StampBlock& b = it->second;
-        dead_stamps.push_back({b.buf, b.alloc, at, true});
         stamp_bytes -= kStampBlock;
         if (--stamp_pools[b.pool] <= 0) stamp_pools.erase(b.pool);
         // (its history: every stamp in it at or before its last use; and the captures it was read from since, by since and
-        // page_since. A block not filled yet has none: as one never made)
+        // page_since. Kept with its buffer. A block not filled yet has none: destroyed, as one never made)
         uint64_t back = std::max(b.since, b.late + 1);
         for (const uint64_t s : b.page_since) back = std::max(back, s);
-        if (b.since && stamp_let_go[b.pool].insert_or_assign(it->first, StampLetGo{b.shadow, back}).second) stamp_let_go_n++;
+        if (b.since && stamp_let_go[b.pool].try_emplace(it->first, StampLetGo{b.shadow, back, b.buf, b.alloc, at}).second)
+            stamp_let_go_n++;
+        else
+            stamp_dead(b.buf, b.alloc, at);
         stamp_blocks.erase(it);
     }
-    stamp_dying += n * kStampBlock;
     st_lf_reclaimed += (int64_t)n;
     st_lf_batch_max = std::max(st_lf_batch_max, (int64_t)n);
     stamp_reclaim_next = kept || idle.size() > n ? mem_rec_value + 1 : next;
     return true;
 }
 // (pools_mu held, RX_VK_LATE_STAMPS_RECLAIM; memory_end_submission's diff write-back) a page of a block let go idle written
-// back by the diff pass: its block made again before the write-back is recorded, with its history (stamp_let_go), and
-// filled in cmd (its full barrier before the pass: the caller's), so the write-back stamps it and a capture taken before
-// that write-back is done merges from it, its CPU words as they were at its submit (with no stamps it would wait and
-// have the page copied again from guest memory, the CPU's words of a later frame in it). Past the budget if need be
-// (stamp_room's StampMake::back: its room kept). The block's address for guest's stamp, or 0: not one let go, or not made
-// (another shadow since, or no memory for its buffer), its history then dropped, as a block never made
+// back by the diff pass: its block made again before the write-back is recorded, in its kept buffer with its history
+// (stamp_let_go: no new buffer, past the budget if need be), and filled in cmd (its full barrier before the pass: the
+// caller's; every recording that could use the buffer done by then, stamp_block_make), so the write-back stamps it and a
+// capture taken before that write-back is done merges from it, its CPU words as they were at its submit (with no stamps
+// it would wait and have the page copied again from guest memory, the CPU's words of a later frame in it). Before the
+// recordings when it went are done, in a new buffer with its history if the budget has room for it and the kept one
+// (destroyed after them). The block's address for guest's stamp, or 0: not one let go, or not made (another shadow
+// since, or no room yet), its history then dropped, as a block never made, and its buffer destroyed
 uint64_t stamp_come_back(Pool& p, uint64_t guest, VkCommandBuffer cmd) {
     const auto pit = stamp_let_go.find(p.lo);
     if (pit == stamp_let_go.end()) return 0;
     const uint64_t key = guest >> kStampShift;
     const auto lg = pit->second.find(key);
     if (lg == pit->second.end()) return 0;
-    if (lg->second.shadow != p.shadow || !stamp_block_make(p, guest, StampMake::back)) {
+    if (lg->second.shadow != p.shadow || !stamp_block_make(p, guest)) {
         st_lf_back_refused++;
-        stamp_let_go_erase(p.lo, key);
+        stamp_let_go_erase(p.lo, key, true);
         return 0;
     }
     StampBlock& b = stamp_blocks.at(key);
@@ -3703,7 +3735,7 @@ uint64_t stamp_come_back(Pool& p, uint64_t guest, VkCommandBuffer cmd) {
     st_lf_back++;
     return b.address + (guest & kStampMask);
 }
-// (pools_mu held) the stamp buffers no recording not done yet can stamp destroyed; the idle ones' room given back
+// (pools_mu held) the stamp buffers no recording not done yet can stamp destroyed; their room given back
 void stamps_reap() {
     while (!dead_stamps.empty() && dead_stamps.front().value <= mem_completed) {
         if (dead_stamps.front().counted) stamp_dying -= kStampBlock;
@@ -4203,8 +4235,9 @@ void late_fix_emit() {
         logf("vk: late pages' fix (600 recordings with one): of %lld captures with late pages %lld fixed (%.1f pages, %.1f fixes "
              "a capture), waited as before: %lld no pool, %lld no stamps or shadow yet, %lld stamps too new, %lld "
              "whole copies, %lld in place or unknown, %lld a page's earlier fix not recorded yet, %lld other; %lld read on the CPU first, %lld with no table, %lld pages whose shadow changed "
-             "first; stamps %zu blocks (%llu KB; %llu KB let go, not destroyed yet), %lld let go idle (at most %lld at a look), %lld "
-             "made again at a write-back (%lld not: another shadow's, or no memory), %zu remembered (%zu KB); of the reads on the CPU, %lld waited for an earlier part's fix, %lld copied the page "
+             "first; stamps %zu blocks (%llu KB, and %llu KB to destroy, not destroyed yet: of the %llu MB budget), %lld let go idle (at most %lld at a look), %lld "
+             "made again at a write-back (%lld not: another shadow's, or no room before the recordings when it went were done), %zu let go kept to come back "
+             "(%llu KB of buffers past the budget, %zu KB to know them); of the reads on the CPU, %lld waited for an earlier part's fix, %lld copied the page "
              "again instead (that part not waited for); the paths: reads on the CPU with the fix done %lld, of an earlier recording %lld, "
              "not recorded yet %lld, of this part %lld; not waited for, the fix changing none of their bytes %lld (checked %lld, "
              "changed %lld); pages fixed from stamps %lld, from snapshots %lld; the shadows: %lld pages "
@@ -4213,8 +4246,9 @@ void late_fix_emit() {
              st_lf_fixed ? (double)st_lf_fixes / st_lf_fixed : 0.0, (long long)st_lf_fell[1],
              (long long)st_lf_fell[3], (long long)st_lf_fell[4], (long long)st_lf_fell[5], (long long)st_lf_fell[6],
              (long long)st_lf_fell[2], (long long)st_lf_fell[0], (long long)st_lf_cpu_reads, (long long)st_lf_no_table, (long long)st_lf_moved, stamp_blocks.size(),
-             (unsigned long long)(stamp_bytes >> 10), (unsigned long long)(stamp_dying >> 10), (long long)st_lf_reclaimed,
-             (long long)st_lf_batch_max, (long long)st_lf_back, (long long)st_lf_back_refused, stamp_let_go_n,
+             (unsigned long long)(stamp_bytes >> 10), (unsigned long long)(stamp_dying >> 10), (unsigned long long)(kStampMax >> 20),
+             (long long)st_lf_reclaimed, (long long)st_lf_batch_max, (long long)st_lf_back, (long long)st_lf_back_refused, stamp_let_go_n,
+             (unsigned long long)((stamp_let_go_n * kStampBlock) >> 10),
              (stamp_let_go_n * (sizeof(uint64_t) + sizeof(StampLetGo) + 2 * sizeof(void*)) + stamp_let_go.size() * 64) >> 10,
              (long long)st_lf_part_waits, (long long)st_lf_part_fell,
              (long long)st_lfx.rd_fixed, (long long)st_lfx.rd_earlier_rec, (long long)st_lfx.rd_not_recorded, (long long)st_lfx.rd_this_part,
@@ -8464,11 +8498,12 @@ void shadow_synced_freed() {
 void late_fix_shadows_freed() {
     if (dead_shadows.empty()) return;
     // (RX_VK_LATE_STAMPS_RECLAIM: a block let go with a shadow freed since has no history for its pool's next shadow, as
-    // main's own block of it below, which no page's capture can use until it is filled again on the diff path)
+    // main's own block of it below, which no page's capture can use until it is filled again on the diff path: its kept
+    // buffer destroyed)
     for (auto pit = stamp_let_go.begin(); pit != stamp_let_go.end();) {
         std::erase_if(pit->second, [](const auto& kv) {
             for (const DeadShadow& d : dead_shadows)
-                if (d.buffer == kv.second.shadow) return stamp_let_go_n--, true;
+                if (d.buffer == kv.second.shadow) return stamp_dead(kv.second.buf, kv.second.alloc, kv.second.at), stamp_let_go_n--, true;
             return false;
         });
         pit = pit->second.empty() ? stamp_let_go.erase(pit) : std::next(pit);

@@ -57,7 +57,7 @@ def check_source():
           # (the hold's waits by each texture's own time, RX_VK_EVICT_BY_PRESENTS=1 in presents; the eviction's own wait stays
           # in presents: the game samples some textures every so many of its frames)
           "const uint64_t age = ages.age(last, frame_no);", 'static const bool by_presents = env_on("RX_VK_EVICT_BY_PRESENTS");',
-          "if (!by_presents)\n        ages.mark(frame_no,",
+          "if (!by_presents && !load_pass)\n        ages.mark(frame_no,",
           # (and what the other rules ask on their own is kept from before the hold's lines, the 97% rule's with it, for the
           # pass's third tier: a texture unused for the eviction's own time goes for that part)
           "uint64_t rule_budget = budget;", "rule_budget = std::min(rule_budget, total_bytes > over ? total_bytes - over : 0);",

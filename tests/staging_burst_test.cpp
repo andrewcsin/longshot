@@ -328,22 +328,28 @@ int run(int argc, char** argv) {
         require(staging_ask(Ask{mkwvk::mem_account::RAM, 512 * MB, 1, true, true}) == 0 && arenas_flush == 0,
                 "the RAM ledger's ask: the pool answers VRAM's only, as before");
     } else if (test == "system") {
-        // arenas in system RAM (no resizable BAR): VRAM near what the driver allows leaves a burst's arenas kept; the RAM hold
-        // does not. Each by its own memory (the map-change proposal 03's step 6). RX_VK_LOAD_KEEP=0: as before, VRAM's pressure
-        // stops every arena's keep and the RAM hold none
+        // arenas in system RAM (no resizable BAR). In a load's window each goes by its own memory (the map-change proposal 03's
+        // step 6): VRAM near what the driver allows leaves a burst's arenas kept, the RAM hold does not. In play, and with
+        // RX_VK_LOAD_KEEP=0 in a load too, as before: VRAM's pressure stops every arena's burst keep, the RAM hold none
         const char* keep = getenv("RX_VK_LOAD_KEEP");   // (env_on_or's off: the value 0)
         const bool as_before = keep && std::string(keep) == "0";
         arenas_vram = false;
-        pool_pressure = 2;
-        frame(kLoad);
-        frame({});
-        if (as_before) require(held() == 16 * MB, "RX_VK_LOAD_KEEP=0, VRAM short: the arenas in system RAM go too, as before");
-        else require(held() == 256 * MB, "VRAM short, the arenas in system RAM: a burst's 256 MB kept");
-        pool_pressure = 0, ram_pressed = true;
-        frame(kLoad);
-        frame({});
-        if (as_before) require(held() == 256 * MB, "RX_VK_LOAD_KEEP=0, the RAM hold on: a burst's 256 MB kept, as before");
-        else require(held() == 16 * MB, "the RAM hold on, the arenas in system RAM: what is kept between loads");
+        for (const bool in_load : {false, true}) {
+            const bool own = in_load && !as_before;
+            load_seen.on = in_load;
+            pool_pressure = 2, ram_pressed = false;
+            frame(kLoad);
+            frame({});
+            if (own) require(held() == 256 * MB, "in a load, VRAM short, the arenas in system RAM: a burst's 256 MB kept");
+            else require(held() == 16 * MB, "in play or RX_VK_LOAD_KEEP=0, VRAM short: the arenas in system RAM go too, as before");
+            pool_pressure = 0, ram_pressed = true;
+            frame(kLoad);
+            frame({});
+            if (own) require(held() == 16 * MB, "in a load, the RAM hold on, the arenas in system RAM: what is kept between loads");
+            else require(held() == 256 * MB, "in play or RX_VK_LOAD_KEEP=0, the RAM hold on: a burst's 256 MB kept, as before");
+            ram_pressed = false;
+        }
+        load_seen.on = false;
     } else if (test == "load") {
         // through a map load and its arrival (load_seen), 256 MB of the arenas stay however long idle; once it is over they go
         // by the burst's 2 s and what is kept between loads

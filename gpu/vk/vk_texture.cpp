@@ -7260,10 +7260,11 @@ void compact_step(uint64_t completed) {
         // (longshot, the map-change proposal 03's step 6) and none begins through a map load and its arrival's 10 s, unless RAM
         // is short or the count is past the driver's line (pool_pressure 2): the free space the old area's textures leave in the
         // blocks is what the new area's take, rather than blocks given back to the driver and made again a moment later. A run
-        // open already finishes; the next looks a rest after the window (vram_compact::rest). RX_VK_LOAD_KEEP=0: as before
+        // open already finishes; the next looks 120 presents on, as a look does, so within that once the window is over (a rest,
+        // 600, was up to 20 s past it at an arrival's frame rates; the cold review, 2026-12-07). RX_VK_LOAD_KEEP=0: as before
         static const bool load_keep = env_on_or("RX_VK_LOAD_KEEP", 1);
         if (load_keep && load_seen.active() && !ram_pressed && pool_pressure < 2) {
-            compact.next_check = frame_no + vram_compact::rest(compact.pressed);
+            compact.next_check = frame_no + 120;
             return;
         }
         compact.next_check = frame_no + 120;
@@ -8266,12 +8267,15 @@ void texture_frame(uint64_t completed) {
             // made a 64 MB arena again, 9 to 41 ms each on a Steam Deck. RX_VK_STAGING_BURST_S=<n>: that long, 0: as before)
             // (not while its memory is short: an arena in VRAM while VRAM is near what the driver allows, pool_pressure as the frame
             // before left it (on a card of 6.5 GB or less the arenas are VRAM behind the BAR, and the 192 MB more would come off what
-            // the load's textures need), and (the map-change proposal 03's step 6) one in the memory the RAM hold is short of. VRAM's
-            // pressure stopped arenas in system RAM from being kept too, which is exactly an arrival on a full card)
+            // the load's textures need), and in a load's window (the map-change proposal 03's step 6) by each arena's own memory: one in
+            // the memory the RAM hold is short of. VRAM's pressure stopped arenas in system RAM from being kept too, which is exactly
+            // an arrival on a full card)
             static const int64_t burst_s = getenv("RX_VK_STAGING_BURST_S") ? atoll(getenv("RX_VK_STAGING_BURST_S")) : 2;
-            // (RX_VK_LOAD_KEEP=0, below: VRAM's pressure stops every arena's burst keep, as before)
+            // (each by its own memory only in a load's window: in play, and with RX_VK_LOAD_KEEP=0, VRAM's pressure stops every
+            // arena's burst keep and the RAM hold none, as before. In play the burst's keep of system RAM's arenas is what spares a
+            // Steam Deck its 9-41 ms makes; the cold review, 2026-12-07)
             static const bool load_keep = env_on_or("RX_VK_LOAD_KEEP", 1);
-            const bool short_here = load_keep ? (it->vram && pool_pressure) || held_here : pool_pressure != 0;
+            const bool short_here = load_keep && load_seen.active() ? (it->vram && pool_pressure) || held_here : pool_pressure != 0;
             const bool recent = burst_s && !short_here && now_t - it->used_at < std::chrono::seconds(burst_s);
             // (longshot, the map-change proposal 03's step 6) and through a map load and its arrival's 10 s (load_seen), up to
             // 256 MB of them stay however long idle, ones up to 64 MB each among them, unless their memory is short. A load stages
@@ -8414,7 +8418,8 @@ void texture_frame(uint64_t completed) {
     // last 8 presents used, nothing recorded work may still read.
     static uint64_t own = 0;
     // (longshot, the map-change proposal 03's step 4) and while a map loads, at every present, and in its arrival's window at every
-    // third: load_memory.h load_pass_due. What counts its looks keeps to the 10th presents (the arbiter's look, SIEVE's decay).
+    // third: load_memory.h load_pass_due. What counts its looks keeps to the 10th presents (the arbiter's look, SIEVE's decay, the
+    // age clock's marks: a mark at each present would clamp each slow one apart, and the arrival's ages run slower than play's).
     // RX_VK_LOAD_EVICT=0: the 10th presents only, as before
     static const bool load_evict = env_on_or("RX_VK_LOAD_EVICT", 1);
     const bool load_pass = load_evict && !dead_targets::pass_due(frame_no) && load_memory::load_pass_due(load_seen, frame_no);
@@ -8453,7 +8458,7 @@ void texture_frame(uint64_t completed) {
     // RX_VK_EVICT_BY_PRESENTS=1: none, so an age is the presents unused whatever the frame rate, as before
     static vram_compact::AgeClock ages;
     static const bool by_presents = env_on("RX_VK_EVICT_BY_PRESENTS");
-    if (!by_presents)
+    if (!by_presents && !load_pass)
         ages.mark(frame_no, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
     // (longshot) the texture_budget_mb setting (RX_VK_VRAM_MB=<MB>) for a test, else the one rule by what the driver allows at
     // the first look: texture_budget.h. No menu row or Quality preset sets it
@@ -8699,7 +8704,7 @@ void texture_frame(uint64_t completed) {
         hold_to = full_hold_to;
     release.saw(load_seen, budget);
     const uint64_t load_to = load_evict ? release.target(load_seen, budget) : 0;
-    if (load_to) release_to_seen = load_to, release_room_seen = load_memory::arrival_room(budget, release.learned);
+    if (load_to) release_to_seen = load_to, release_room_seen = release.room(budget);
     const uint64_t rule_to = vram_compact::rule_target(total_bytes, size_budget, rule_budget);
     // (longshot, RX_VK_COMPACT: the driver's limit asks for more than the reserve does: a pass over the budget, to 7/8 of it, as
     // before. Rare once the reserve is set: its line is 17 points under the limit's and counts the textures' free space out, so
@@ -8973,7 +8978,7 @@ void texture_frame(uint64_t completed) {
     // hold_met and hold_target. So it does not stop at the first texture past the excess: what the dead targets hold is counted first
     const bool by_hold = evict_to != 0 && !sweep;
     // (what goes for a load's target alone this present, at most half the reaper's cap: 03's step 5, above)
-    const uint64_t load_cap = load_to ? load_memory::per_present(reaper_cap()) : 0;
+    const uint64_t load_cap = load_to ? load_memory::per_present(reaper_cap(), reaper_held()) : 0;
     uint64_t load_chosen = 0, load_n = 0;
     uint64_t live_for_budget = 0;   // (the live textures that went by the pass's own rule: what the arrival evicted for the budget)
     uint64_t hold_dead = 0, hold_live = 0;   // (what the dead targets hold; the live textures chosen so far)
@@ -9081,7 +9086,11 @@ void texture_frame(uint64_t completed) {
         evict.push_back({tex, !overwritten && tex->gpu_written && !tex->released && flushable(*tex), shifted, overwritten || obsolete});
         pending_bytes += tex->bytes + tex->pad;
         if (by_load) load_chosen += tex->bytes + tex->pad, load_n++;   // (what went for the load's target alone)
-        else if (!overwritten && !obsolete) live_for_budget++;
+        // (for the budget: its size or a rule over it (rule_to), as a pass with the compaction off takes. Not the hold's lines or
+        // the reserve's below that, which trim the long unused on a card with room too: counted, they made a 3080's every load
+        // after the Market's arrival let 1 GB go in the loading screen. The cold review, 2026-12-07)
+        else if (!overwritten && !obsolete && (!by_hold || !vram_compact::hold_met(total_bytes, hold_live, hold_dead, rule_to)))
+            live_for_budget++;
         if (by_hold && !overwritten && !obsolete) hold_live += tex->bytes + tex->pad;
     }
     // (03's step 5: what went for the load's target, for its line; and the live textures the arrival evicted for the budget, for the

@@ -101,9 +101,13 @@ inline uint64_t release_to(uint64_t budget_now, uint64_t last_arrival_budget, ui
     const uint64_t b = last_arrival_budget ? std::min(budget_now, last_arrival_budget) : budget_now;
     return std::max(b > room ? b - room : 0, kReleaseFloor);
 }
-/// At most this much chosen for it in one present: half the reaper's cap, so one present's share leaves the queue room (past
-/// the cap an image is destroyed on the replay thread)
-inline uint64_t per_present(uint64_t reap_cap) { return reap_cap / 2; }
+/// At most this much chosen for it in one present: half the reaper's cap, and no more than the room its queue has now (past the
+/// cap an image is destroyed on the replay thread). The passes run at every present, and a reaper slower than half its cap a
+/// present (NVIDIA destroys an image in ~1 ms) would fill the queue with the shares of the presents before (the cold review,
+/// 2026-12-07). The dead list hands the chosen over once the GPU is done with them, so the queue's room trails by a few presents
+inline uint64_t per_present(uint64_t reap_cap, uint64_t reap_held) {
+    return std::min(reap_cap / 2, reap_cap - std::min(reap_cap, reap_held));
+}
 /// The eviction pass has done what the load asks: no target, the textures chosen so far bring them down to it (or are all of
 /// them), or this present's share is chosen
 inline bool release_met(uint64_t to, uint64_t total_bytes, uint64_t pending_bytes, uint64_t chosen, uint64_t cap) {
@@ -117,6 +121,7 @@ struct Release {
     bool wanted = false;           // (release_wanted at that load's start)
     uint64_t start_present = 0;    // (its first present: what is unused since is left behind)
     uint64_t made_at_start = 0;    // (the texture bytes made so far, then)
+    uint64_t made_now = 0;         // (and at the last present)
     uint64_t learned = 0;          // (the most texture bytes an arrival of this run made, its load and its 10 s)
     uint64_t window_low = 0, last_low = 0;   // (the lowest budget the arrival under way saw; the last arrival's. 0: none)
     uint64_t window_evicted = 0;   // (textures evicted for the budget in the arrival under way)
@@ -134,6 +139,7 @@ struct Release {
         window_low = window_evicted = 0;
     }
     void present(const Phase& p, uint64_t present, uint64_t made, bool integrated, bool ram_pressed, int level) {
+        made_now = made;
         if (p.loading && p.n != n) {   // (a start: the last one's arrival, cut short or over, closed first)
             if (was_active) close(made);
             n = p.n, start_present = present, made_at_start = made, chosen = chosen_bytes = 0;
@@ -149,8 +155,14 @@ struct Release {
     void evicted(const Phase& p, uint64_t n_for_budget) {   // (the arrival's, for the budget: not what this let go)
         if (p.window) window_evicted += n_for_budget;
     }
+    /// The room the arrival still wants: arrival_room less what this load has made so far, which the textures hold already (the
+    /// cold review, 2026-12-07: counted in both, the loading screen let go of that much more than the arrival needs)
+    uint64_t room(uint64_t budget) const {
+        const uint64_t r = arrival_room(budget, learned), so_far = made_now - std::min(made_now, made_at_start);
+        return r - std::min(r, so_far);
+    }
     uint64_t target(const Phase& p, uint64_t budget) const {   // (0: none, in play, in the arrival, or not wanted)
-        return p.loading && wanted ? release_to(budget, last_low, arrival_room(budget, learned)) : 0;
+        return p.loading && wanted ? release_to(budget, last_low, room(budget)) : 0;
     }
 };
 

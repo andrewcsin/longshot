@@ -5,8 +5,9 @@ textures came in over the old one's, and under 8 GB allowed the squeeze took a q
 the game loads, the pass runs at every present (the loading screen's frames are light) and in the 10 s after at every
 third (load_memory.h load_pass_due, which tests/load_memory_test.cpp drives), and in that window the 90% rule and the
 compaction hold's lines take the whole excess (vram_compact.h held_budget's `damped`, tests/test_vram_compact.cpp). What
-counts its looks stays on the 10th presents: the arbiter's look (its calm is 60 looks of 10 presents) and SIEVE's
-second-chance decay (run at every present it would clear the visited bits of the whole working set within a load).
+counts its looks stays on the 10th presents: the arbiter's look (its calm is 60 looks of 10 presents), SIEVE's
+second-chance decay (run at every present it would clear the visited bits of the whole working set within a load) and the
+age clock's marks (one a present clamps each slow present apart).
 RX_VK_LOAD_EVICT=0 turns it off.
 
 Where the arrival would press (an integrated GPU, the RAM hold, VRAM near the driver's line, or the run's last arrival
@@ -61,8 +62,9 @@ def main():
         "const uint64_t damped_over = policy_rule::squeeze_damped(allowed) && !load_window ? (left / 4) : left;",
         "vram_compact::held_budget(budget, total_bytes, used, reclaim, allowed, pct, active_floor, !load_window);",
         "active_floor, !load_window);",
-        # (SIEVE's decay at the 10th presents only)
+        # (SIEVE's decay at the 10th presents only, and the age clock's marks)
         "if (!sweep && !evict.empty() && !load_pass) {",
+        "if (!by_presents && !load_pass)\n        ages.mark(frame_no,",
         # (a load's pass between the 10th presents keeps the last full pass's budget and its hold's lines, and leaves a pipeline
         # refused to that pass: cut again from the driver's lagging count at every present, the cache slid; without the hold's
         # lines the pass cut to 7/8 of the hold's line)
@@ -87,12 +89,12 @@ def main():
     compact = (ROOT / "gpu/vk/vram_compact.h").read_text(encoding="utf-8")
     held = block(compact, "inline uint64_t held_budget(")
     need("vram_compact.h: held_budget()", held, ["bool damped = true", "damped && allowed < GLOBAL_MIN_GRAPHICS_REQ ? (over / 4) : over;"])
-    # (step 6: no compaction run begins in a load's window unless memory is short; one open finishes; the next a rest after)
+    # (step 6: no compaction run begins in a load's window unless memory is short; one open finishes; the next looks 120 presents on, as a look does)
     step = block(tex, "void compact_step(uint64_t completed) {")
     need("vk_texture.cpp: compact_step()", step, [
         'static const bool load_keep = env_on_or("RX_VK_LOAD_KEEP", 1);',
         "if (load_keep && load_seen.active() && !ram_pressed && pool_pressure < 2) {\n"
-        "            compact.next_check = frame_no + vram_compact::rest(compact.pressed);\n            return;\n        }"])
+        "            compact.next_check = frame_no + 120;\n            return;\n        }"])
     if step.index("load_seen.active()") < step.index("if (!image_compact_active()) {"):
         raise SystemExit("FAIL: compact_step() holds back a compaction run already open in a load, not only a new one")
     if step.index("load_seen.active()") > step.index("image_compact_begin("):
@@ -118,7 +120,7 @@ def main():
         "release.saw(load_seen, budget);\n    const uint64_t load_to = load_evict ? release.target(load_seen, budget) : 0;",
         # (a sweep present runs on for the load's target rather than return at the dead targets' cadence)
         "if (no_evict || (sweep && !load_to && frame_no % dead_every)) return;",
-        "const uint64_t load_cap = load_to ? load_memory::per_present(reaper_cap()) : 0;",
+        "const uint64_t load_cap = load_to ? load_memory::per_present(reaper_cap(), reaper_held()) : 0;",
         "const bool load_met = load_memory::release_met(load_to, total_bytes, pending_bytes, load_chosen, load_cap);",
         "if (!sweep && !by_hold && normal_met && load_met) break;",
         "const bool for_load = !load_met && load_memory::left_behind(last, tex->first_seen, release.start_present) &&\n"
@@ -130,12 +132,12 @@ def main():
         "                if (!for_load) continue;\n                by_load = true;\n            }",
         "if (sweep && !overwritten && !obsolete) {\n            if (!for_load) continue;\n            by_load = true;\n        }",
         "if (by_load) load_chosen += tex->bytes + tex->pad, load_n++;",
-        "else if (!overwritten && !obsolete) live_for_budget++;",
+        # (what counts as the arrival's eviction for the budget, and what not: tests/test_target_retention.cpp runs it)
         "release.evicted(load_seen, live_for_budget);",
         # (what an arrival made: its textures, not the render targets every resolution change makes again; the line's room is
         # the one the target used)
         "const uint64_t made = st_made_kind_bytes[2] + st_made_kind_bytes[3];",
-        "if (load_to) release_to_seen = load_to, release_room_seen = load_memory::arrival_room(budget, release.learned);",
+        "if (load_to) release_to_seen = load_to, release_room_seen = release.room(budget);",
     ])
     if not frame.index("const bool load_pass =") < frame.index("release.present(") < frame.index(
             "if (!dead_targets::pass_due(frame_no) && !load_pass) {"):
@@ -147,7 +149,8 @@ def main():
         raise SystemExit("FAIL: texture_frame(): the load's own choice is used somewhere new (%d uses, %d places it takes a "
                          "texture); check it skips no rule that keeps a texture the GPU drew"
                          % (frame.count("for_load"), frame.count("by_load = true;")))
-    need("vk_vma.cpp", (ROOT / "gpu/vk/vk_vma.cpp").read_text(encoding="utf-8"), ["uint64_t reaper_cap() { return reap_cap(); }"])
+    need("vk_vma.cpp", (ROOT / "gpu/vk/vk_vma.cpp").read_text(encoding="utf-8"), ["uint64_t reaper_cap() { return reap_cap(); }",
+                                                                                 "uint64_t reaper_held() { std::lock_guard lk(reap_mu); return reap_held(); }"])
     switches = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
     need("switches.def", switches, ["SW(RX_VK_LOAD_EVICT, kill, bool,", "SW(RX_VK_LOAD_KEEP, kill, bool,"])
     print("the eviction's passes in a map load (every present while loading, every third after, undamped), the old area let go "

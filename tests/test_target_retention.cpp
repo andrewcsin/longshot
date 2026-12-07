@@ -62,6 +62,7 @@ void memory_written_runs(uint64_t guest, uint64_t size, uint32_t gen, Ranges& ou
 }
 uint64_t dead_min_unused_presents() { return 1; }
 uint64_t reaper_cap() { return 128ull << 20; }
+uint64_t reaper_held() { return 0; }
 // (no map load: the pass's choice for a load (the map-change proposal 03's step 5) is tests/test_load_evict.py's)
 load_memory::Phase load_seen;
 load_memory::Release release;
@@ -75,10 +76,11 @@ void logf(const char*, ...) {}
 vram_compact::AgeClock ages;   // (no marks: a texture's age is its presents unused)
 
 /// The pass's choice at one present (the text cut from texture_frame, with the locals it reads before it)
-std::vector<Texture*> choose(uint64_t completed, bool sweep, uint64_t budget) {
+/// (evict_to, rule_to, hold_to: the compaction hold's lines and the rules', as texture_frame sets them; 0, none: no hold's pass)
+std::vector<Texture*> choose(uint64_t completed, bool sweep, uint64_t budget, uint64_t evict_to = 0, uint64_t rule_to = 0,
+                             uint64_t hold_to = 0) {
     const bool known = true;
     const uint64_t used = 1ull << 30, allowed = 8ull << 30;   // (far from the driver's limit: keep_rendered's 3600 presents)
-    const uint64_t evict_to = 0, rule_to = 0, hold_to = 0;
     const uint64_t load_to = 0;
 #include CUT
     std::vector<Texture*> out;
@@ -110,6 +112,17 @@ static Texture* make_tile(uint64_t gpu, uint64_t bytes, uint64_t pad) {   // (dr
     by_gpu.emplace(gpu, p);
     gpu_owned[gpu] = {gpu + bytes, 1}, gpu_owned_btree.insert(gpu, gpu + bytes, 1);
     total_bytes += bytes + pad;
+    return p;
+}
+static Texture* make_plain(uint64_t gpu, uint64_t bytes) {   // (an area's texture: uploaded, never drawn, used this present)
+    static uint32_t ids = 1u << 24;
+    auto t = std::make_unique<Texture>();
+    t->id = ++ids, t->gpu = t->guest = gpu, t->guest_size = t->bytes = bytes, t->width = t->height = 2048, t->nvn_format = 0xd;
+    t->last_frame = frame_no;
+    Texture* p = t.get();
+    textures[t->id] = std::move(t);
+    by_gpu.emplace(gpu, p);
+    total_bytes += bytes;
     return p;
 }
 static void apply(const std::vector<Texture*>& gone) {   // (destroy_later, forget_gpu and the erase of the three sites)
@@ -174,7 +187,35 @@ int main() {
     CHECK("three quarters is", run(10, big, 2, 0.75) <= 3 * (size_t)kPerLap);
     CHECK("a texture of 16 KB is never judged by its pages", run(10, big, 2, 1.0, 16 * 1024, 48 * 1024) == 10 * kPerLap);
 
-    if (!fails) std::puts("PASS: a finalized render target goes once the game has written over its storage");
+    // (3) what an arrival evicted for the budget (load_memory::Release::evicted: the next load lets the area it leaves go in the
+    // loading screen) is what went for the budget's size or a rule over it (rule_to), not what the compaction's hold and its reserve
+    // let go below that: those trim the long unused on a card with room too. Ten textures of 100 MB, unused past the reserve's wait,
+    // in an arrival's window, one pass
+    {
+        const uint64_t MB = 1ull << 20;
+        const auto arrival = [&](uint64_t budget, uint64_t evict_to, uint64_t rule_to, size_t* gone) {
+            reset();
+            for (uint64_t i = 0; i < 10; i++) make_plain(0x40000000 + i * 0x10000000, 100 * MB);
+            frame_no += 4000;
+            load_seen = {}, load_seen.window = true, release = {};
+            const std::vector<Texture*> chosen = choose(frame_no, false, budget, evict_to, rule_to, evict_to);
+            *gone = chosen.size();
+            apply(chosen);
+            const uint64_t n = release.window_evicted;
+            load_seen = {}, release = {};
+            return n;
+        };
+        size_t gone = 0;
+        CHECK("the reserve's trim, no rule over the budget: not the budget's", arrival(600 * MB, 600 * MB, UINT64_MAX, &gone) == 0);
+        CHECK("the reserve's pass takes its 400 MB", gone == 4);
+        CHECK("the 90% rule's 200 MB in the hold's pass: the budget's", arrival(600 * MB, 600 * MB, 800 * MB, &gone) == 2);
+        CHECK("and the reserve's line the rest", gone == 4);
+        CHECK("over the budget's size, no hold: every live one that goes", arrival(600 * MB, 0, UINT64_MAX, &gone) == 5);
+        CHECK("to 7/8 of the budget", gone == 5);
+    }
+
+    if (!fails) std::puts("PASS: a finalized render target goes once the game has written over its storage; an arrival's evictions for "
+                          "the budget are the budget's and the rules', not the hold's");
     CHECK("the tree answers as the map", chk_mismatches == 0);
     return fails ? 1 : 0;
 }

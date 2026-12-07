@@ -649,6 +649,7 @@ void memory_account_sample(uint64_t known[2]);
 void memory_capture_arena_pressure();
 bool allocation_in_vram(VmaAllocation allocation);
 uint64_t reaper_cap();   // (the most the reaper's queue holds before an image is destroyed in place: vk_vma.cpp reap_cap)
+uint64_t reaper_held();  // (what its queue and the frees in flight hold now)
 bool system_heap_exists();
 // (longshot, RX_VK_TARGET_REUSE_MEMORY) a render target's image on the memory of a pooled one: vk_texture.cpp's pool_take_memory
 /// What target_pool::fits reads of an allocation: its size, its offset in its memory object, its memory type, and whether it

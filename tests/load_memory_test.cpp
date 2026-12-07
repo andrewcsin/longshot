@@ -280,7 +280,9 @@ int main() {
     CHECK(load_memory::release_to(2560 * MB, 0, 1280 * MB) == 1280 * MB);
     CHECK(load_memory::release_to(2560 * MB, 2000 * MB, 700 * MB) == 1300 * MB);
     CHECK(load_memory::release_to(1000 * MB, 0, 700 * MB) == 512 * MB);
-    CHECK(load_memory::per_present(512 * MB) == 256 * MB);
+    CHECK(load_memory::per_present(512 * MB, 0) == 256 * MB);   // (half the cap, the queue empty)
+    CHECK(load_memory::per_present(512 * MB, 400 * MB) == 112 * MB);   // (no more than the queue's room)
+    CHECK(load_memory::per_present(512 * MB, 600 * MB) == 0);   // (a queue past its cap: nothing this present)
     // (the pass's stop for it: no target; down to it; this present's share chosen; everything chosen, or a total that drifted under)
     CHECK(load_memory::release_met(0, 3000 * MB, 0, 0, 256 * MB));
     CHECK(!load_memory::release_met(1000 * MB, 3000 * MB, 0, 0, 256 * MB));
@@ -310,11 +312,14 @@ int main() {
         step(true, 20000);   // (the next load: its arrival evicted for the budget, so wanted)
         CHECK(r.n == 2 && r.wanted);
         CHECK(r.target(q, 2560 * MB) == 1100 * MB);   // (min(2560, 2000) less 900)
+        made += 300 * MB;
+        step(true, 20100);   // (the load makes 300 MB in its loading screen: the textures hold that much of the room already)
+        CHECK(r.room(2560 * MB) == 600 * MB && r.target(q, 2560 * MB) == 1400 * MB);
         r.evicted(q, 5), r.saw(q, 900 * MB);   // (in the loading screen: neither is the arrival's)
         step(false, 21000);
         CHECK(r.target(q, 2560 * MB) == 0);   // (in the arrival: none)
         step(false, 21000 + load_memory::kSettleMs);
-        CHECK(!r.last_evicted && r.last_low == 0 && r.learned == 900 * MB);   // (an arrival with no eviction, no budget seen, nothing made)
+        CHECK(!r.last_evicted && r.last_low == 0 && r.learned == 900 * MB);   // (no eviction, no budget seen, 300 MB made: under 900)
         step(true, 40000);
         CHECK(r.n == 3 && !r.wanted);   // (a discrete card with room, the last arrival calm: not wanted)
         step(false, 41000);

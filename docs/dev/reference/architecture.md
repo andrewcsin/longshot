@@ -531,8 +531,8 @@ is its 10 s after the flag falls. Through both, the textures' eviction keeps up 
   still only what is unused for 60 presents: the old area's textures;
 - where the arrival would press, the loading screen lets go of the textures the load left behind: unused since it began,
   made before it, and none the GPU drew. They go down to a target that leaves the arrival room, at most half the reaper's
-  cap a present, so the destroys stay off the replay thread. "Would press" is an integrated GPU, the RAM hold, VRAM near
-  what the driver allows (the arbiter's level 1), or this run's last arrival evicting for the budget. The room is the most
+  cap a present. "Would press" is an integrated GPU, the RAM hold, VRAM near what the driver allows (the arbiter's level
+  1), or this run's last arrival evicting for the budget: its size or a rule over it, not the compaction hold's trim. The room is the most
   any arrival of the run made (half the budget before the first, at most three quarters). The target counts down from
   the lowest budget the last arrival saw, because the driver's allowance falls there. A reload of the map it is in lets
   nothing go (`load_memory.h` `Release`). Its line at the load's end: `vk: load N: ... let go in the loading screen`.
@@ -543,11 +543,12 @@ And what the area's change makes again is kept through it, unless its memory is 
 
 - the idle staging arenas stay, 256 MB of them and each up to 64 MB, where the burst's 2 s and the kept size would let
   them go. Short means the RAM hold for an arena in system RAM, VRAM past 90% for one in VRAM, both for an integrated
-  GPU's; that rule now also holds the burst's keep, which VRAM's pressure stopped for every arena;
+  GPU's. In that window the rule also holds the burst's keep, which VRAM's pressure stopped for every arena; in play it
+  is as before;
 - no VRAM compaction run begins, unless RAM is short or the count is past 97%. The free space the old area's textures
   leave in the blocks is what the new area's take. A run open already finishes; the next looks a rest after the window.
 
-`RX_VK_LOAD_KEEP=0` lets both go as in play.
+`RX_VK_LOAD_KEEP=0` keeps neither: a load's arenas and compaction go as in play.
 
 ## The memory check
 

@@ -647,6 +647,8 @@ mod coverage {
 
     #[test]
     fn every_outcome_site_has_its_engine_callback() {
+        // (on the game's build: an area that installs its hooks only on the build its addresses are of installs them)
+        host_sys::fake::set_build("test", crate::layout::anim::BUILD);
         let installed: Vec<&str> = callbacks().iter().map(|c| c.site).collect();
         for site in SiteId::all().filter(|s| s.is_outcome()) {
             if MOD_OUTCOME_SITES.contains(&site.name()) {

@@ -431,6 +431,18 @@ impl GameApi for Services {
     fn pause(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {
         self.game_pause(cx)
     }
+
+    fn set_time_of_day(&self, cx: &mut CallCx<'_>, hours: f64) -> ApiResult<bool> {
+        cx.main()?;
+        if !(0.0..24.0).contains(&hours) {
+            return Err(ApiError::argument(format!("hours {hours}: the time of day is 0 up to 24")));
+        }
+        if self.game_mode() != GameMode::Play {
+            return Ok(false);
+        }
+        let seconds = (hours * 3600.0).round() as u64;
+        Ok(game_core::call::debug::set_time_of_day(&mut game_core::call::OwnThread, seconds).unwrap_or(false))
+    }
 }
 
 impl Services {

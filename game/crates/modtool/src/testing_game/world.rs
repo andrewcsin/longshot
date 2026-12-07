@@ -747,6 +747,13 @@ impl World {
         let record = self.alloc(0x100);
         host_sys::fake::write_u64(clock + ls::CLOCK_RECORD.offset(), record);
         self.clock_record = record;
+        // (the clock ExecuteWmSetTime sets, game_core::call::debug::set_time_of_day: it sets the seconds read above)
+        host_sys::fake::write_u64(world + game_core::layout::debug::WORLD_CLOCK.offset(), clock);
+        host_sys::fake::add_function(game_core::layout::debug::SET_TIME.0, move |a| {
+            host_sys::fake::write(record + ls::RECORD_FLAGS.offset(), &[0]);
+            host_sys::fake::write_u32(record + ls::RECORD_SECONDS.offset(), a[1] as u32);
+            host_sys::call::CallResult::default()
+        });
     }
 
     fn make_events(&mut self) {

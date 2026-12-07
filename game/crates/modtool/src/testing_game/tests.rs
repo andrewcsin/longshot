@@ -542,6 +542,51 @@ update.on(() => log.info(`mask "${flags.text("PlayerStatus.EquipHeadArmor")}" ${
 }
 
 #[test]
+fn the_clock_is_set_in_play_only() {
+    let s = Scratch::new("clock");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "state.write"], "multiplayer": "all" }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { setTimeOfDay, state, update } from "longshot/game";
+import log from "longshot/log";
+let n = 0;
+update.on(() => {
+  if (state().mode !== "play") {
+    if (n > 0) log.info(`title ${setTimeOfDay(6)}`);
+    return;
+  }
+  n += 1;
+  if (n === 1) log.info(`set ${state().timeOfDay} ${setTimeOfDay(18.5)}`);
+  if (n === 2) {
+    log.info(`now ${state().timeOfDay}`);
+    try { setTimeOfDay(24); } catch (e) { log.info(`hours ${e.name}`); }
+  }
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "clock": async (game, assert) => {
+    game.enterMap("test-field", { timeOfDay: 9 });
+    await game.frames(3);
+    game.toTitle();
+    await game.frames(1);
+    const said = game.logs.map((l) => l.text).filter((t) => /^(title|set|now|hours) /.test(t));
+    assert.deepEqual(said.slice(0, 4), ["set 9 true", "now 18.5", "hours ArgumentError", "title false"]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "clock").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn flags_settings_and_the_ui_as_the_mod_wrote_it() {
     let s = a_mod(
         "ui",

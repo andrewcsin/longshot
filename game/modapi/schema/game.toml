@@ -151,6 +151,19 @@ not yet run in it, so `has("game.textShown")` is false and subscribing is NotAva
 game runs it (`allowTextShown()`)."""
 
 [[function]]
+name = "setTimeOfDay"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Sets the game's clock to a time of day, as the game's own `ExecuteWmSetTime` step (and the Debug tab's hour) \
+does: the sky, the light and the day's schedules follow from the game's next frame, and `state().timeOfDay` reads it \
+then. The clock runs on from there at its own speed. Where the game's clock stands still (early in the game: the repository's start save), the set waits in the clock and `timeOfDay` does not change. In play only: false \
+elsewhere (a conversation or a cutscene too), and false when the map has no clock now."""
+params = [{ name = "hours", type = "Hours", doc = "0 up to (not including) 24: 6.5 is half past six in the morning." }]
+returns = { type = "bool", doc = "True when the clock was set." }
+throws = ["ArgumentError"]
+
+[[function]]
 name = "pause"
 since = "0.1"
 permission = "camera.write"

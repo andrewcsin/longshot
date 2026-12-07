@@ -193,6 +193,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "game.state.timeOfDay" => state_has(st::TIME_OF_DAY),
         "game.mapLoading" | "game.mapLoaded" => state_has(st::LOADING | st::MAP),
         "game.flags.set" => game_core::locations::Location::flags_setBool.func().is_some(),
+        "game.setTimeOfDay" => state_has(st::MODE) && game_core::call::debug::can_set_time(),
         "game.pause" => state_has(st::MODE) && game_core::pause::features() & game_core::pause::feature::HOLD != 0,
         "player" | "player.state" => player_has(game_core::player::field::PRESENT),
         "player.state.position" => player_has(game_core::player::field::POS),

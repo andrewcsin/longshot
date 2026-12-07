@@ -1015,8 +1015,7 @@ pub fn free_view(view: u64) {
 /// Sets the world clock to `hour`:00 (`game_set_time`): `ExecuteWmSetTime` passes seconds since midnight to the world
 /// manager.
 pub fn set_time(g: &mut GuestCtx<'_>, hour: u32) {
-    let world = mem::read_ptr(Location::state_world.addr(), 0).and_then(|s| mem::read_ptr(s, 0));
-    let Some(world) = world.filter(|&w| layout::SET_TIME.exists() && layout::WORLD_CLOCK.read_ptr(w).is_some()) else {
+    let Some(world) = calls::clock_world() else {
         log::info("cheats: world clock unavailable");
         return;
     };

@@ -316,33 +316,49 @@ uint64_t hos_zs_content_size(const char *path) {
 /* a zstd frame of raw blocks: its header for n bytes (the 4-byte content size, a window of 128 KB: raw blocks never look back,
    and a single-segment frame's window, the whole content, is more than decoders take: zstd's own refuses 244 MB); 0 when n
    does not fit in 4 bytes. Then each raw block: k bytes (at most 128 KB), last for the frame's last */
+static void zs_raw_head_bytes(uint8_t head[10], uint64_t n) {
+    const uint8_t h[10] = {0x28, 0xB5, 0x2F, 0xFD, 0x80 /* (FCS 4 bytes, not single segment, no checksum, no dictionary) */,
+                           7 << 3 /* (window 2^(10+7)) */, (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)(n >> 16), (uint8_t)(n >> 24)};
+    memcpy(head, h, 10);
+}
+static void zs_raw_block_bytes(uint8_t b3[3], size_t k, int last) {
+    const uint32_t bh = (uint32_t)(k << 3) | (last ? 1u : 0u);
+    b3[0] = (uint8_t)bh, b3[1] = (uint8_t)(bh >> 8), b3[2] = (uint8_t)(bh >> 16);
+}
 static int zs_raw_head(FILE *out, uint64_t n) {
     if (n >= 0xFFFFFFFFull) return 0;
-    const uint8_t head[10] = {0x28, 0xB5, 0x2F, 0xFD, 0x80 /* (FCS 4 bytes, not single segment, no checksum, no dictionary) */,
-                              7 << 3 /* (window 2^(10+7)) */, (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)(n >> 16), (uint8_t)(n >> 24)};
+    uint8_t head[10];
+    zs_raw_head_bytes(head, n);
     return fwrite(head, 1, 10, out) == 10;
 }
 static int zs_raw_block(FILE *out, const uint8_t *data, size_t k, int last) {
-    const uint32_t bh = (uint32_t)(k << 3) | (last ? 1u : 0u);
-    const uint8_t b3[3] = {(uint8_t)bh, (uint8_t)(bh >> 8), (uint8_t)(bh >> 16)};
+    uint8_t b3[3];
+    zs_raw_block_bytes(b3, k, last);
     return fwrite(b3, 1, 3, out) == 3 && fwrite(data, 1, k, out) == k;
 }
 
 /* 1 when path already holds data as hos_zs_write writes it: the same raw blocks, so the same bytes once decoded. The
    prompts' font and size tables are made again at each start and come out the same: read back (1.8 MB, most often from
-   the system's cache), they need no write, no flush to the disk and no rename */
+   the system's cache), they need no write, no flush to the disk and no rename. Compared block by block as the file is
+   read, against the bytes zs_raw_head and zs_raw_block would write: no second copy, nothing decoded */
 static int zs_same(const char *path, const uint8_t *data, size_t n) {
+    if (n >= 0xFFFFFFFFull) return 0;
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
-    /* (the header and each block's 3 bytes, as zs_raw_head and zs_raw_block write them) */
-    const size_t want = 10 + n + 3 * (n ? (n + 131071) / 131072 : 1);
-    uint8_t *z = (uint8_t *)malloc(want + 1);
-    const size_t got = z ? fread(z, 1, want + 1, f) : 0;
+    uint8_t *got = (uint8_t *)malloc(131072), want[10];
+    zs_raw_head_bytes(want, n);
+    int same = got && fread(got, 1, 10, f) == 10 && !memcmp(got, want, 10);
+    size_t at = 0;
+    while (same) {
+        const size_t k = n - at < 131072 ? n - at : 131072;
+        zs_raw_block_bytes(want, k, at + k == n);
+        same = fread(got, 1, 3, f) == 3 && !memcmp(got, want, 3) && fread(got, 1, k, f) == k && (!k || !memcmp(got, data + at, k));
+        at += k;
+        if (at == n) break;
+    }
+    same = same && fgetc(f) == EOF;   /* (nothing after the last block) */
     fclose(f);
-    size_t dn = 0;
-    uint8_t *d = got == want ? hos_zs_decode(z, got, &dn, n) : NULL;
-    const int same = d && dn == n && !memcmp(d, data, n);
-    free(d), free(z);
+    free(got);
     return same;
 }
 

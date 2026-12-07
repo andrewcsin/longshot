@@ -1065,3 +1065,95 @@ fn the_world_boxs_code_takes_in_the_composition_it_absorbs() {
     assert_eq!(run("physics.worldBox", &mut c), 0, "answered over a patched composition");
     assert_eq!(snapshot(&r), before);
 }
+
+/// A game thread's MXCSR under FZ since #2235 (FTZ and DAZ), two sticky flags raised.
+#[cfg(target_arch = "x86_64")]
+const GAME_THREAD: u32 = 0x9FC0 | 0x21;
+
+/// `site`'s callback run on `c` with the thread's MXCSR at `word`: the answer, the bytes of its regions, the word the
+/// thread had after the hook.
+#[cfg(target_arch = "x86_64")]
+fn at_word(site: &str, word: u32, c: &mut Ctx) -> (i32, Vec<Vec<u8>>, u32) {
+    use native_hook::fp::{mxcsr, set_mxcsr};
+    let start = mxcsr();
+    // SAFETY: a valid word; the test thread's own word is put back below.
+    unsafe { set_mxcsr(word) };
+    let answer = run(site, c);
+    let after = mxcsr();
+    // SAFETY: the word the test thread had.
+    unsafe { set_mxcsr(start) };
+    (answer, snapshot(&regions_of(site)), after)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_game_threads_float_control_gives_each_wired_pieces_answer_at_the_default() {
+    use native_hook::fp::DEFAULT;
+    for (site, _, make, _) in CASES.into_iter().filter(|(s, ..)| crate::ENGINE.iter().any(|(e, _)| e == s)) {
+        for fz in [0, 1] {
+            let _g = test_start(Mode::On);
+            let mut c = make();
+            c.fpcr = fz << 24;
+            let default = at_word(site, DEFAULT | 0x21, &mut c);
+            assert_eq!(default.0, 1, "{site} FZ {fz}: the made-up call answers at the default word");
+            let mut g = make();
+            g.fpcr = fz << 24;
+            let game = at_word(site, GAME_THREAD, &mut g);
+            assert_eq!((game.0, &game.1), (default.0, &default.1), "{site} FZ {fz}: answer or bytes");
+            same_but_result(site, &c, &g);
+            assert_eq!((g.x[0], g.fpsr), (c.x[0], c.fpsr), "{site} FZ {fz}: x0 or FPSR");
+            assert_eq!(game.2, GAME_THREAD, "{site} FZ {fz}: the caller's word back");
+        }
+    }
+}
+
+/// The world box's flush boundary class on a game thread: a projection product of exact value 2^-126·(1 − 2^-24), which
+/// x86 rounds up to 2^-126 at the default word (the kernel finds the class and declines, as its spec says) and flushes
+/// to zero under FTZ (the kernel would miss the class and answer). The hook enters the kernel at the default: declined.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn the_world_boxs_flush_boundary_class_declines_on_a_game_thread() {
+    use native_hook::fp::{DEFAULT, mxcsr, set_mxcsr};
+    let _g = test_start(Mode::On);
+    let class = |c: &mut Ctx| {
+        // the transform's first row (1 + 2^-12)·2^-60 in x, the box's x axis (1 − 2^-12)·2^-66 in x
+        fake::write(TRANSFORM, &f32s(&[(1.0 + 2f32.powi(-12)) * 2f32.powi(-60)]));
+        fake::write(SHAPE + 128, &f32s(&[(1.0 - 2f32.powi(-12)) * 2f32.powi(-66)]));
+        c.fpcr = 1 << 24;
+    };
+    let mut c = worldbox_call();
+    class(&mut c);
+    let kernel_at = |word: u32| {
+        let call = ffi::WorldBoxCall {
+            shape: c.x[0],
+            transform: c.x[1],
+            box_: c.x[2],
+            constants: CONSTANTS,
+            stack_top: c.x[31],
+            flush_to_zero: 1,
+            status_already_set: 0x9f,
+            range: resolve,
+            writable: resolve,
+        };
+        let before = fake::read(BOX, 32);
+        let start = mxcsr();
+        let mut raised = 0;
+        // SAFETY: valid words, the caller's put back; the stand-in's resolver.
+        let why = unsafe {
+            set_mxcsr(word);
+            let why = ffi::physics_worldbox(&call, &mut raised);
+            set_mxcsr(start);
+            why
+        };
+        fake::write(BOX, &before);
+        why
+    };
+    assert_eq!(kernel_at(DEFAULT), -3, "the kernel at the default word declines the class (float)");
+    assert_eq!(kernel_at(GAME_THREAD), 1, "the kernel at a game thread's word would answer it");
+    let game = at_word("physics.worldBox", GAME_THREAD, &mut c);
+    assert_eq!(game.0, 0, "the hook on a game thread declines it");
+    assert_eq!(game.1, [vec![0xaa; 32]], "and writes nothing");
+    assert_eq!(game.2, GAME_THREAD, "the caller's word back");
+    stats::commit();
+    assert_eq!(stats::total_why(Piece::WorldBox, Reason::Kernel(3)), 1);
+}

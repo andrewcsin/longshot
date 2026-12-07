@@ -50,6 +50,8 @@ impl Whole for EpaBox {
             range: crate::range::<CHECK, false>,
         };
         let mut raised = 0u32;
+        // (no float guard: the kernel sets the whole MXCSR word itself, 0x1F80 or under FZ 0x1FC0, before its first float
+        // operation, and puts the caller's back)
         // SAFETY: the call's resolver checks every guest range the kernel touches; a done call writes the box alone.
         match unsafe { ffi::physics_epabox(&call, &mut raised) } {
             1 => {

@@ -47,8 +47,10 @@ impl Whole for RelXf {
             range: crate::range::<CHECK, false>,
         };
         let mut raised = 0u32;
+        // The kernel only ORs FTZ and DAZ into the caller's MXCSR under FZ: it runs from the default word its proof had,
+        // the game thread's put back after.
         // SAFETY: the call's resolver checks every guest range the kernel touches; a done call writes the result alone.
-        match unsafe { ffi::physics_relxf(&call, &mut raised) } {
+        match native_hook::fp::at_default(|| unsafe { ffi::physics_relxf(&call, &mut raised) }) {
             1 => {
                 whole::mark::<CHECK>(call.result, RELXF_RESULT_BYTES as u64);
                 Ok(Done::default())

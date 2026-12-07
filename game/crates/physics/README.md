@@ -127,6 +127,16 @@ cumulative IEEE flags raised (`builder/crates/sem/src/fp.rs`), so a kernel is to
 when the routine's saturating narrowing saturates, and the hook ORs it into FPSR. Check mode compares FPSR against the
 lifted code's.
 
+The host's float control (MXCSR): since `main`'s #2235 a game thread's MXCSR has FTZ and DAZ set while the guest runs
+with FZ (`0x9FC0`), where the offline proofs entered the kernels at the default word, `0x1F80`. The vertex box (it keeps
+the caller's rounding), the world box (it leaves MXCSR alone) and the relative placement (it ORs FTZ and DAZ into the
+caller's word) are each called inside `native_hook::fp::at_default`: the kernel runs at `0x1F80`, the word its proof had,
+and the caller's whole word is put back after, on the plain path and in check mode; check mode's lifted run stays
+outside it. Without it the world box answered calls in its flush boundary class that its spec says it declines (a
+product whose exact value lies just below the smallest normal flushes to zero under FTZ instead of rounding up to it,
+and the kernel finds the class by the rounded product). The EPA box sets the whole word itself (`0x1F80`, `0x1FC0`
+under FZ) before its first float operation and puts the caller's back, so it needs no guard.
+
 Where flush to zero makes the Arm and the lift store different values (a product or a narrowing just below the
 smallest normal single: the Arm flushes before rounding, the lift after), every kernel declines the call, and the
 lifted code gives main's result.
@@ -164,10 +174,12 @@ cargo test -p physics
 On the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back against its
 kernel on the same bytes (guest memory at 64 GB and just below 2^39), each hook's decline of an input outside the window
 with nothing written, an output in the game's image declined before any store, the float-mode gate, `HOS_AB`, flush to
-zero, the body box's QC and its frame, the frames' alignment and reach, the body box's unreadable block and its lookup
-over its writes, each wired piece over patched or unknown code (a patch of the last byte of its code, no ranges; a patch
-just past it, none), the support point's patched policy, the marks of exactly what was written, check mode's compare on
-every piece and the planted faults it must catch (a wrong byte, a write dropped, a lifted routine that differs or that
-finds its memory touched, a wrong x0, a missing QC), a call it could not copy left uncompared, one detailed line for two
-mismatches, a nested call's counts published with the outer one, the counts' lines, and the interfaces' layout against
-the C compiler's. Exactness against the game's own routines is held offline in an Arm emulator: it needs the game.
+zero, a game thread's float control (each wired piece's answer and bytes at MXCSR `0x9FC0` as at `0x1F80`, the caller's
+word back, the world box's flush boundary class declined), the body box's QC and its frame, the frames' alignment and
+reach, the body box's unreadable block and its lookup over its writes, each wired piece over patched or unknown code (a
+patch of the last byte of its code, no ranges; a patch just past it, none), the support point's patched policy, the
+marks of exactly what was written, check mode's compare on every piece and the planted faults it must catch (a wrong
+byte, a write dropped, a lifted routine that differs or that finds its memory touched, a wrong x0, a missing QC), a call
+it could not copy left uncompared, one detailed line for two mismatches, a nested call's counts published with the outer
+one, the counts' lines, and the interfaces' layout against the C compiler's. Exactness against the game's own routines
+is held offline in an Arm emulator: it needs the game.

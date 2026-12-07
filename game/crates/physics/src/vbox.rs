@@ -54,8 +54,10 @@ impl Whole for VBox {
             range: crate::range::<CHECK, false>,
         };
         let mut raised = 0u32;
+        // The kernel keeps the caller's MXCSR rounding (it masks the exceptions and clears FTZ and DAZ): it runs at the
+        // default word its proof had, the game thread's put back after.
         // SAFETY: the call's resolver checks every guest range the kernel touches; a done call writes the box alone.
-        match unsafe { ffi::physics_vbox(&call, &mut raised) } {
+        match native_hook::fp::at_default(|| unsafe { ffi::physics_vbox(&call, &mut raised) }) {
             1 => {
                 whole::mark::<CHECK>(call.box_, BOX_BYTES as u64);
                 Ok(Done::default())

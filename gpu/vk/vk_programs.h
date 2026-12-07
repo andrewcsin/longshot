@@ -33,6 +33,9 @@ void programs_start_measure(bool begin);
 /// longshot_load_start_cost.txt, so that the next starts load programs at create
 bool programs_start_over();
 void programs_start_brake();
+/// (the window closed or the game quit: mkwvk_close_asked) A start the marker took, closed in order before the title, is not one
+/// that died (out of memory): the cost found at its start goes back in longshot_load_start_cost.txt, in place of its 0
+void programs_start_closed();
 /// (the replay thread, with each frame line) the safety net's second part: the listed pipelines this session's loads found in
 /// no cache (load_default.h caches_lacked). Draws left out for pipelines no list names are not this mode's and not counted
 void programs_frames_note();

@@ -97,6 +97,7 @@ def check_source():
     play = block(draw, "void pipeline_cache_play()")
     need("vk_draw.cpp: pipeline_cache_play()", play,
          ["#ifdef __linux__",
+          "const uint64_t total_bytes = (uint64_t)ram_total_mb() << 20;",   # (a cgroup's limit, not the host's MemTotal)
           "linux_pressure::should_drop_modules(total_bytes, over, setting_choice(s.keep_shader_modules).c_str(),\n"
           "                                                setting_choice(s.drop_shader_modules).c_str(), !programs_load_at_create())",
           "program_cache_drop_modules()",

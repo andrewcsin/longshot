@@ -70,6 +70,8 @@ std::atomic<int> load_mode{-1};
 std::atomic<bool> struck_last_session{false};
 static uint32_t start_room_mb = 0;   // (vk_programs.cpp: programs_start_over's room, for a start the marker took)
 static bool start_by_marker = false;
+static std::atomic<bool> start_open{false};   // (vk_programs.cpp: programs_start_closed's)
+static uint32_t start_cost_found = load_default::kCostNone;
 bool precompile_wanted() { return true; }
 bool programs_load_at_create() { return true; }
 struct { std::atomic<long long> load_pipes_cold{0}, load_computes_cold{0}; } census;
@@ -118,6 +120,19 @@ int main(int argc, char** argv) {
           "a start the marker took left no mark before it began");
     // ... and its loads are braked at the RAM's room (programs_start_over): 16384 - 15360 MB
     CHECK(start_by_marker && start_room_mb == 1024, "a start the marker took is not braked at the RAM's room");
+    // closed in order before the title (the review of #3370): not a start that died; no cost found at its start, none after
+    programs_start_closed();
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == load_default::kCostNone,
+          "a start closed before the title left the mark of one that died");
+    CHECK(!start_with("waits", 16384, nullptr), "the waits' marker not followed again after a start closed before the title");
+    // ... and with a cost found at its start, that cost again
+    CHECK(!start_with("waits", 16384, nullptr, 900), "a small measured start not followed on 16 GB");
+    programs_start_closed();
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == 900,
+          "a start closed before the title did not put back the cost found at its start");
+    programs_start_closed();   // (once: a second close changes nothing)
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == 900, "a second close changed the cost");
+    CHECK(!start_with("waits", 16384, nullptr), "the waits' marker with no start measured");
     // that start died before the title (a 16 GB laptop ran out of memory): the next is create, and says why
     CHECK(start_with("waits", 16384, nullptr, 0), "the waits' marker followed again after a start that died");
     CHECK(g_log.find("did not reach the title") != std::string::npos, "the start that died not logged");
@@ -176,11 +191,15 @@ def main():
     wait = block(progs, "void load_wait_note(int64_t ns) {")
     # (the lacked marker's log line says what the next start does on this PC's RAM, not start mode on every PC)
     note = block(progs, "void programs_frames_note() {")
+    closed = block(progs, "void programs_start_closed() {")
+    main_src = (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
+    if "programs_start_closed();" not in block(main_src, "void mkwvk_close_asked(void) {"):
+        raise SystemExit("mkwvk_close_asked does not tell a start closed before the title from one that died")
     if "marker_counts(load_default::Marker::kLacked, ram_total_mb())" not in note:
         raise SystemExit("programs_frames_note tells every PC its next start loads every listed program before the title")
     with tempfile.TemporaryDirectory(prefix="load-marker-ram-") as tmp:
         src = Path(tmp) / "decide.cpp"
-        src.write_text(PRELUDE + PORTABLE_ENV + decide + "\n" + state + wait + "\n" + note + "\n" + MAIN, encoding="utf-8")
+        src.write_text(PRELUDE + PORTABLE_ENV + decide + "\n" + closed + "\n" + state + wait + "\n" + note + "\n" + MAIN, encoding="utf-8")
         exe = Path(tmp) / "decide"
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                         "-D_CRT_SECURE_NO_WARNINGS", "-I", str(ROOT / "gpu/vk"), str(src), "-o", str(exe)], check=True)

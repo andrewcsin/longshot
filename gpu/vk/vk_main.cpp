@@ -2354,6 +2354,7 @@ void mkwvk_close_asked(void) {
     // player who quits again then ends the process (Force Quit, End task), and so does the system at a log-out: that end comes
     // after a quit, and must not count as a crash either)
     crash_markers::close();
+    programs_start_closed();   // (before the title: closed, not out of memory)
     const auto close_t0 = std::chrono::steady_clock::now();
     struct CloseTimer {
         std::chrono::steady_clock::time_point t0;

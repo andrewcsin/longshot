@@ -1452,6 +1452,12 @@ static nvidia_cache_limit::Limit nvidia_limit() {
 // their create calls,
 // where NVIDIA's own shader cache is on and not nearly empty: the driver's copy of the file is most of a gigabyte of a 16 GB
 // PC's swap (pcache_load.h). RX_VK_PCACHE_LOAD=1 reads it there too. One log line gives the answer and why, on every PC
+/// The pipeline cache file's size for the RAM rule, in MB rounded up (0: no file there to measure)
+static uint32_t pcache_file_mb() {
+    const uint64_t bytes = PipelineCacheFile::size_of(cache_path("longshot_vk_pipelines.bin"));
+    return (uint32_t)std::min<uint64_t>((bytes + (1u << 20) - 1) >> 20, UINT32_MAX);
+}
+
 bool pcache_load_off() {
     static const bool off = [] {
         const char* e = getenv("RX_VK_PCACHE_LOAD");
@@ -1466,10 +1472,12 @@ bool pcache_load_off() {
         const bool linux_nvidia = dev.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY;   // (not NVK: Mesa's, with Mesa's cache)
 #endif
         const uint32_t ram_mb = ram_total_mb();   // (a cgroup's limit, or RX_VK_TEST_RAM_MB's, where lower)
+        // (the file's own size where there is one, else what a preparation leaves: pcache_load::kFileMb)
+        const uint32_t measured_mb = pcache_file_mb(), file_mb = measured_mb ? measured_mb : pcache_load::kFileMb;
         // (NVIDIA's folder walked only where everything else says not to read the file; its size alone counts, not Mesa's)
         pcache_load::Measured cache{pcache_load::Cache::kUnknown, 0};
         std::string dir;
-        const bool looked = pcache_load::needs_cache(sw, preparing, at_create, linux_nvidia, ram_mb, windows_nvidia);
+        const bool looked = pcache_load::needs_cache(sw, preparing, at_create, linux_nvidia, ram_mb, windows_nvidia, file_mb);
         if (looked && windows_nvidia) {
             cache = pcache_load::nvidia_cache_windows(getenv("LOCALAPPDATA"), &dir);
         } else if (looked) {
@@ -1481,11 +1489,12 @@ bool pcache_load_off() {
         const nvidia_cache_limit::Limit limit = looked ? nvidia_limit() : nvidia_cache_limit::Limit{};
         const uint64_t limit_mb = limit.off ? 0 : limit.mb;
         const pcache_load::Choice choice = pcache_load::choose(sw, preparing, at_create, linux_nvidia, ram_mb, cache.cache,
-                                                               cache.bytes >> 20, windows_nvidia, limit_mb);
+                                                               cache.bytes >> 20, windows_nvidia, limit_mb, file_mb);
         std::string seen;   // (what was looked at: the switch, or the RAM and NVIDIA's cache where they were)
         if (sw >= 0) seen = std::string("RX_VK_PCACHE_LOAD=") + e;
         else if (choice.why == pcache_load::Why::kRam || looked)
-            seen = std::to_string(ram_mb) + " MB of RAM";
+            seen = std::to_string(ram_mb) + " MB of RAM, " +
+                   (measured_mb ? "the file " + std::to_string(measured_mb) + " MB" : std::string("no file"));
         if (looked) {
             seen += ", NVIDIA's own shader cache ";
             seen += cache.cache == pcache_load::Cache::kOff       ? std::string("off (__GL_SHADER_DISK_CACHE, or no folder for it)")
@@ -14286,7 +14295,7 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
             computes.push_back(&p);
             if (plan.keys.count(p.key)) listed_here.insert(p.key);
         } else if (p.fallback) fallbacks.push_back(&p);   // (longshot: the mesh fallback's compute pipelines too, before play)
-    }, plan.all, true);
+    }, plan.all, true, programs_start_over);   // (a start the marker took: no more read once its loads outgrow the RAM's room)
     // (a listed key with no program here: another game version's, or a program this install did not keep. Nothing is made of it)
     logf("vk: precompile: compute programs: %s (%zu keys listed: %zu in the shipped list, %zu dispatched in play here, %zu of the "
          "shipped not among those; %zu of the listed have a program here, %zu variants)",
@@ -15702,10 +15711,12 @@ void pipeline_cache_play() {
     // RX_VK_KEEP_MODULES=1 (or RX_VK_DROP_MODULES=0) keeps all
     if (!env_on("LONGSHOT_PREPARE_ONLY") && !prepare_left_workers()) {
         const LsSettings& s = settings_start();
-        uint64_t avail_bytes = 0, swap_free_bytes = 0, total_bytes = 0;
+        uint64_t avail_bytes = 0, swap_free_bytes = 0;
         bool has_swap = true;
         uint64_t over = 0;
-        if (linux_pressure::read_meminfo(&avail_bytes, &swap_free_bytes, nullptr, &total_bytes, &has_swap)) {
+        // (the RAM the policy plans with: a cgroup's limit, or RX_VK_TEST_RAM_MB's, where lower than the host's MemTotal)
+        const uint64_t total_bytes = (uint64_t)ram_total_mb() << 20;
+        if (linux_pressure::read_meminfo(&avail_bytes, &swap_free_bytes, nullptr, nullptr, &has_swap)) {
             over = linux_pressure::shortfall(avail_bytes, swap_free_bytes,
                                              linux_pressure::avail_reserve(setting_number(s.avail_reserve_mb, 1).c_str()),
                                              linux_pressure::commit_reserve(setting_number(s.commit_reserve_mb, 1).c_str()),

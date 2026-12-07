@@ -413,6 +413,10 @@ std::atomic<uint64_t> start_before_mb{0};   // (programs_start_measure: the priv
 // (a start the marker took, not program_load's: what of the RAM's room its loads may take before programs_start_over says so)
 uint32_t start_room_mb = 0;
 bool start_by_marker = false;
+// (a start the marker took that has not reached the title: its 0 is on file, and the cost it found there, to put back if the
+// game is closed before the title in order: programs_start_closed)
+std::atomic<bool> start_open{false};
+uint32_t start_cost_found = load_default::kCostNone;
 
 }   // namespace
 
@@ -440,6 +444,7 @@ void programs_load_decide(bool native_mesh) {
     // (a start the marker took here says so first: one that dies before the title leaves this, and the next is create)
     if (!c.create && marker && !asked) {
         load_default::start_cost_write(cost_path, 0);
+        start_cost_found = cost_mb, start_open.store(true, std::memory_order_relaxed);
         start_by_marker = ram_mb != 0, start_room_mb = mkwvk::ram_budget::plan(ram_mb, 0, false).room_mb;
     }
     load_mode.store(c.create ? 1 : 0, std::memory_order_release);
@@ -456,6 +461,7 @@ void programs_start_brake() {
     // (what start would have taken is more than this: the next starts judge it by that, and load programs at create)
     const uint32_t mb = (uint32_t)std::clamp<uint64_t>(std::max<uint64_t>(now > before ? now - before : 0, start_room_mb + 1ull), 1,
                                                        UINT32_MAX - 1);
+    start_open.store(false, std::memory_order_relaxed);
     const bool wrote = load_default::start_cost_write(load_default::start_cost_path(load_fallback_path()), mb);
     logf("vk: programs before the title stopped at %u MB of private memory, past the %u MB this PC's RAM has room for "
          "(ram_budget.h): the pipelines not made yet are made when first drawn, and the next starts load programs when the game "
@@ -471,9 +477,19 @@ void programs_start_measure(bool begin) {
     if (!before || !now) return;
     const uint32_t mb = (uint32_t)std::clamp<uint64_t>(now > before ? now - before : 1, 1, UINT32_MAX - 1);
     const std::string path = load_default::start_cost_path(load_fallback_path());
+    start_open.store(false, std::memory_order_relaxed);
     const bool wrote = load_default::start_cost_write(path, mb);
     logf("vk: every listed program before the title took %u MB of private memory (%llu MB to %llu MB)%s", mb,
          (unsigned long long)before, (unsigned long long)now, wrote ? "" : "; longshot_load_start_cost.txt did not write");
+}
+void programs_start_closed() {
+    if (!start_open.exchange(false, std::memory_order_relaxed)) return;
+    const std::string path = load_default::start_cost_path(load_fallback_path());
+    const bool back = start_cost_found == load_default::kCostNone ? std::remove(path.c_str()) == 0
+                                                                   : load_default::start_cost_write(path, start_cost_found);
+    logf("vk: closed during the loads before the title: not a start that died, %s", back
+             ? "longshot_load_start_cost.txt as it was before it"
+             : "longshot_load_start_cost.txt could not be put back (the next starts load programs when the game makes them)");
 }
 bool programs_load_at_create() { return load_mode.load(std::memory_order_acquire) == 1; }
 namespace {

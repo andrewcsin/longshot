@@ -770,7 +770,9 @@ static void dl_set(const DlParam *p, DlState *d) {   /* a new parameter set take
 #define DL_MAX_MS 10000             /* (ours: the longest delay a line is made for, 10 s; the game's is 285 ms) */
 static int dl_initialize(const DlParam *p, DlState *d) {   /* a new delay: 1, or 0 (d empty) */
     dl_free(d);
-    const int n = p->channels > FX_MAX_CH ? FX_MAX_CH : p->channels;
+    /* (a line for each channel up to its most, as the console's work buffer holds: a map of a count it cannot take
+       falls back to its most with the state kept, and runs on lines that are there) */
+    const int n = p->channels_max > FX_MAX_CH ? FX_MAX_CH : p->channels_max;
     /* (ours: the delay at most the longest the game added it with, as the SDK asks of it, and that at most DL_MAX_MS) */
     const int64_t time_max = p->time_max < DL_MAX_MS ? p->time_max : DL_MAX_MS;
     const int64_t time = p->time < time_max ? p->time : time_max;

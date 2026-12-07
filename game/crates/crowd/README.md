@@ -10,9 +10,9 @@ declines. What each piece is, how its kernel was written and what was proven:
 
 - `kernels/`: the kernels, C written from the spec (`crowd_kernels.c`, its interface `crowd_kernels.h`: the calls'
   arguments and results by meaning; `src/whole.rs` and `src/choose.rs` bind them to the routines' registers;
-  `crowd_layout.h` names the guest layouts the kernel reads). `build.rs` compiles them with `cc` (clang only, gnu11, no
-  contraction, no strict aliasing, at the game's x86-64 level) into this crate, so they reach the game inside
-  `liblongshot_rs.a`; `kernels/layout.c` measures the interface for `src/ffi.rs`'s test.
+  `crowd_layout.h` names the guest layouts the kernel reads). `build.rs` compiles them with `cc` (clang always,
+  gnu11, no contraction, no strict aliasing, at the game's x86-64 level: `native-build`) into this crate, so they reach
+  the game inside `liblongshot_rs.a`; `kernels/layout.c` measures the interface for `src/ffi.rs`'s test.
 - `src/lib.rs`: the switch, `HOS_AB`, and `callbacks()`, the engine callbacks `game_core::engine` installs at start
   (none with `HOS_NATIVE_CROWD=0`; the loop's way out only in check mode); `end()` at the close.
 - `src/whole.rs` (the capsule and neighbour routines, entry sites) and `src/choose.rs` (the choice loop, a jump site):
@@ -35,14 +35,14 @@ where the routine would not. Writes match the routine's byte for byte.
 
 ## The compiler
 
-`build.rs` builds the kernels with clang only and stops with an error naming the compiler otherwise. The kernels change
+`build.rs` builds the kernels by `native-build`'s one rule (its crate docs say it in full): always clang, whatever C
+compiler the rest of the build uses (the one cargo is given when it is clang, else the clang the game's build needs),
+at the game's CPU level, or the target's baseline when cargo has none (a crate's own `cargo test`). The kernels change
 the x86 float environment (flush-to-zero, and its read-back of the exception flags) around their float operations, and
 `#pragma STDC FENV_ACCESS ON` is what keeps the compiler from moving an operation across those changes: clang honours
-it, GCC ignores it. Longshot's toolchain is clang on both platforms (tools.lock's llvm-mingw on Windows, clang on
-Linux), so no supported build loses anything. Which clang: the compiler the build names (the builder's `CC_<target>`
-with its sysroot, or `TARGET_CC`, `CC`), kept as given; with none named, cc's default when it is clang, else `clang`
-from PATH, so a plain `cargo test` on Linux, where cc's default is GCC, builds with the clang installed beside it. A
-named compiler that is not clang, or no clang at all, stops the build.
+it, GCC ignores it. The kernel picks its AVX and SSE4.1 forms at compile time where the level has them and its SSE2
+ones otherwise, so nothing above the level it is built for is reached. In the game's build the compiler and the level
+are the ones the kernels were proven with (build-compile gives cargo clang and `-Ctarget-cpu`).
 
 ## The float status
 

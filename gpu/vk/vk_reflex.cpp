@@ -87,9 +87,15 @@ Reflex& rx() {
     return r;
 }
 
+/// The sleep mode: RX_VK_REFLEX, else the menu's row; while the renderer's frame generation runs (its own, AMD FSR 3.1's or
+/// NGX's DLSS-G: framegen_on) at least On, as NVIDIA Streamline keeps it for its DLSS-G (vk_dlssg.cpp apply_reflex): the
+/// frames made between the game's need the game's paced. Without frame generation the row decides (Off: the calls, low
+/// latency off, off_paced)
 int wanted_mode() {
     static const char* e = getenv("RX_VK_REFLEX");
-    return std::clamp(e && *e ? atoi(e) : opts.reflex, 0, 2);
+    if (e && *e) return std::clamp(atoi(e), 0, 2);
+    const int row = std::clamp(opts.reflex, 0, 2);
+    return framegen_on() ? std::max(1, row) : row;
 }
 
 /// Whether Reflex's calls are made with the row Off: NVIDIA's Off (the file's top). RX_VK_REFLEX_OFF_PACED=0: none while Off

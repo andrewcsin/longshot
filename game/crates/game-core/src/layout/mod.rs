@@ -4,6 +4,7 @@
 //! comment, in plain English. A function at a fixed address of this build is a [`guest::GameFn`] here; one the builds
 //! name is a [`crate::locations::Location`] instead.
 
+pub mod action_prompt;
 pub mod actors;
 pub mod anim;
 pub mod attach;
@@ -13,6 +14,7 @@ pub mod debug;
 pub mod engine;
 pub mod fixes;
 pub mod flags;
+pub mod guard;
 pub mod heart_protection;
 pub mod invincible;
 pub mod items;

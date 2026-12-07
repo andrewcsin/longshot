@@ -43,13 +43,13 @@ ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
 
 # The yes/no fields, in DevicePolicy's order
-BOOLS = """fetch_bounds nan_bits mesh_fallback_strict_fmul bc_copy_per_layer a2c_in_pipeline sparse_keep bc_array_no_cube gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer
+BOOLS = """fetch_bounds nan_bits mesh_fallback_strict_fmul bc_copy_per_layer a2c_in_pipeline sparse_keep mirror_small bc_array_no_cube gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer
 amd_retry_no_optimizer amd_cloth_no_optimizer fault_gate_serial task_mesh_fallback intel_compile_gate compute_builds_serial
 pcache_fetch_lock split_before_draw astc_on_cpu inline_deku_web_loads networks_left_out dma_buf_imports nv_checkpoints
 maxwell_bc4_pass_split
 allowance_at_count_rule
 mirrors ub_snapshot split_ub_flush native_float_add warp64 mesh_shared_warp batch_submits mma_unroll_try mma_stage_b_try global_table_loop occ_copy
-intel_side_by_side_auto fsr4_tune fsr4_arrays_to_buffer fsr4_postpass_wave64 fsr4_compact_builds gpu_clock_peak readback_late_newest acquire_ahead pcache_small_pc bc_small_runs small_vram_textures astc_bc_all
+intel_side_by_side_auto fsr4_tune fsr4_arrays_to_buffer fsr4_postpass_wave64 fsr4_compact_builds gpu_clock_peak readback_late_newest acquire_ahead present_gate pcache_small_pc bc_small_runs small_vram_textures astc_bc_all
 room_in_blocks_rule squeeze_damped linux_hold_caps_budget dlss_cnn auto_render_third rtx rdna4 threaded_auto_render
 threaded_auto_recorder drop_modules_small_ram native_zstd_keep_core""".split()
 # The numbers: the field and how the fixture prints it (sizes in whole MB; -1: no limit)
@@ -101,7 +101,7 @@ PCS = [
     dict(name="RTX 3090 (24 GB), NVIDIA's Linux driver, 24 threads",
          facts=(0x10DE, 0x2204, "NVIDIA_PROPRIETARY", 0, "DISCRETE_GPU", "580.105.08", "NVIDIA GeForce RTX 3090", 0, 0,
                 24576, 24000, 32768, 24, 24, 12, 1, 1, 1, 1, 1, 1, 1, 32, 32, 0),
-         on="bc_small_runs acquire_ahead inline_deku_web_loads nv_checkpoints allowance_at_count_rule mirrors split_ub_flush native_float_add "
+         on="bc_small_runs acquire_ahead present_gate inline_deku_web_loads nv_checkpoints allowance_at_count_rule mirrors split_ub_flush native_float_add "
             "room_in_blocks_rule rtx threaded_auto_render threaded_auto_recorder",
          num=(0, 0, 0, 1, 85, 4, 11000, 3072, 768, 128, 3000, -1, 256, 24, 64, 32, 97, 5, 6, 4, 8, 6, 4, 0)),
     # (an 8 GB card: every large ASTC texture as BC3, the squeeze damped, 12 blocks at the start and the 32 MB blocks)
@@ -301,7 +301,7 @@ PCS = [
          facts=(0x1002, 0x6FDF, "AMD_PROPRIETARY", 0x800117, "DISCRETE_GPU", "26.5.2 " + AMD_OLD, "AMD Radeon RX 580 2048SP", 1, 0,
                 8176, 7378, 16300, 12, 12, 6, 0, 1, 0, 0, 0, 1, 1, 64, 64, 0),
          on="bc_small_runs acquire_ahead fetch_bounds networks_left_out nan_bits mesh_fallback_strict_fmul bc_copy_per_layer a2c_in_pipeline "
-            "sparse_keep bc_array_no_cube gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer mesh_shared_warp amd_cloth_no_optimizer "
+            "mirror_small bc_array_no_cube gather_offset frag_shuffle_fallback position_invariant mesh_no_optimizer mesh_shared_warp amd_cloth_no_optimizer "
             "fault_gate_serial allowance_at_count_rule mirrors split_ub_flush warp64 fsr4_tune fsr4_arrays_to_buffer fsr4_compact_builds astc_bc_all "
             "room_in_blocks_rule squeeze_damped threaded_auto_render threaded_auto_recorder",
          num=(0, 0, 0, 2, 0, 4, 4769, 2044, 614, 115, 922, -1, 256, 12, 32, 16, 97, 1, 4, 4, 6, 6, 3, 0)),
@@ -338,13 +338,14 @@ PCS = [
 SW = ["astc_on_cpu", "batch_submits", "compute_builds_serial", "pcache_fetch_lock", "split_before_draw", "ub_snapshot",
       "split_ub_flush", "occ_copy", "mirrors", "fsr4_tune", "position_invariant", "equal_depth_bias", "cap_spare_max",
       "staging_keep", "workers", "acquire_ahead", "mesh_fallback_strict_fmul", "bc_copy_per_layer",
-      "a2c_in_pipeline", "replay_queue_priority", "fetch_bounds", "nan_bits", "gather_offset", "sparse_keep"]
+      "a2c_in_pipeline", "replay_queue_priority", "fetch_bounds", "nan_bits", "gather_offset", "sparse_keep", "mirror_small",
+      "present_gate"]
 # (the settings device_policy_settings reads, by key: its choices (0 Auto, 1 Off, 2 On; the two that only turn their rule
 # off: 0 Auto, 1 Off) and its numbers (0 Auto). A case's lower-case keys are these, its upper-case ones switches)
 SETTINGS = ["buffer_mirrors", "split_ub_flush", "ub_snapshot", "batch_submits", "compute_builds_serial", "pcache_fetch_lock",
             "split_before_draw", "occlusion_copy", "acquire_ahead", "mesh_strict_fmul", "bc_copy_per_layer", "a2c_in_pipeline",
             "fsr4_tune", "position_invariant", "capture_spare_mb", "staging_keep_mb", "background_workers", "fetch_bounds",
-            "nan_bits", "gather_offset", "equal_depth_bias", "sparse_keep"]
+            "nan_bits", "gather_offset", "equal_depth_bias", "sparse_keep", "mirror_small"]
 NUMBER_SETTINGS = {"capture_spare_mb", "staging_keep_mb", "background_workers", "equal_depth_bias"}
 ENV_FIELDS = SW + ["import_chunk_mb", "texture_budget"]
 
@@ -393,6 +394,9 @@ ENV = [
     (GCN_WIN, {"sparse_keep": 1}, {"sparse_keep": 0}, ["sparse_keep"], []),
     (GCN_WIN, {"sparse_keep": 0}, {}, [], []),
     (AMD_WIN, {"sparse_keep": 2}, {"sparse_keep": 1}, ["sparse_keep"], []),
+    (GCN_WIN, {"mirror_small": 1}, {"mirror_small": 0}, ["mirror_small"], []),
+    (GCN_WIN, {"mirror_small": 0}, {}, [], []),
+    (AMD_WIN, {"mirror_small": 2}, {"mirror_small": 1}, ["mirror_small"], []),
     (NVIDIA, {"pcache_fetch_lock": 2, "split_before_draw": 2, "ub_snapshot": 2},
      {"pcache_fetch_lock": 1, "split_before_draw": 1, "ub_snapshot": 1}, ["pcache_fetch_lock", "split_before_draw", "ub_snapshot"], []),
     (B580, {"pcache_fetch_lock": 1, "split_before_draw": 1, "ub_snapshot": 1, "occlusion_copy": 1},
@@ -435,6 +439,12 @@ ENV = [
     (SMALL, {"acquire_ahead": 2}, {}, ["acquire_ahead"], []),
     (RADV, {"acquire_ahead": 1}, {"acquire_ahead": 0}, ["acquire_ahead"], []),
     (UHD, {"acquire_ahead": 1}, {"acquire_ahead": 0}, ["acquire_ahead"], []),
+    # the present gate (RX_VK_PRESENT_GATE, a kill switch): on by default with NVIDIA's driver on Linux alone; 0 turns it off
+    # there, 1 on anywhere, empty is the default
+    (NVIDIA, {"RX_VK_PRESENT_GATE": "0"}, {"present_gate": 0}, ["present_gate"], []),
+    (NVIDIA, {"RX_VK_PRESENT_GATE": ""}, {}, [], []),
+    (RADV, {"RX_VK_PRESENT_GATE": "1"}, {"present_gate": 1}, ["present_gate"], []),
+    (AMD_WIN, {"RX_VK_PRESENT_GATE": "on"}, {"present_gate": 1}, ["present_gate"], []),
     # the translation's three fixes, either way on any GPU
     (NVIDIA, {"fetch_bounds": 2, "nan_bits": 2, "gather_offset": 2}, {"fetch_bounds": 1, "nan_bits": 1, "gather_offset": 1},
      ["fetch_bounds", "nan_bits", "gather_offset"], []),
@@ -587,12 +597,14 @@ RULES = [
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x73DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; const DevicePolicy p = device_policy(f); return p.a2c_in_pipeline || p.bc_array_no_cube; }()", 0),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = false; const DevicePolicy p = device_policy(f); return p.a2c_in_pipeline || p.bc_array_no_cube; }()", 0),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.windows = false; const DevicePolicy p = device_policy(f); return p.a2c_in_pipeline || p.bc_array_no_cube; }()", 0),
-    # (sparse_keep: the same devices, Vega (GFX9) not among them; the driver that crashed in the page-table updates its give-backs made)
-    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).sparse_keep; }()", 1),
-    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x687F; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).sparse_keep; }()", 0),
-    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x73DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).sparse_keep; }()", 0),
-    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = false; return (int)device_policy(f).sparse_keep; }()", 0),
-    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.windows = false; return (int)device_policy(f).sparse_keep; }()", 0),
+    # (mirror_small: the same devices, Vega (GFX9) not among them; the driver that crashed in the page-table updates; sparse_keep
+    # off by its rule everywhere, on by its setting alone)
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).mirror_small; }()", 1),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x687F; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).mirror_small; }()", 0),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x73DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).mirror_small; }()", 0),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = false; return (int)device_policy(f).mirror_small; }()", 0),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.windows = false; return (int)device_policy(f).mirror_small; }()", 0),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x67DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return (int)device_policy(f).sparse_keep; }()", 0),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x73DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return f.amd_win() && f.rdna2() && !f.rdna3() && !f.rdna4(); }()", 1),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x73DF; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = false; return f.amd_win(); }()", 0),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x731F; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return f.rdna1(); }()", 1),
@@ -800,13 +812,13 @@ static void env_case(int i, const D& d) {
     std::printf("ENV %d astc_on_cpu=%d batch_submits=%d compute_builds_serial=%d pcache_fetch_lock=%d split_before_draw=%d "
                 "ub_snapshot=%d split_ub_flush=%d occ_copy=%d mirrors=%d fsr4_tune=%d position_invariant=%d equal_depth_bias=%g "
                 "cap_spare_max=%lld staging_keep=%lld workers=%u acquire_ahead=%d mesh_fallback_strict_fmul=%d bc_copy_per_layer=%d a2c_in_pipeline=%d "
-                "replay_queue_priority=%lld fetch_bounds=%d nan_bits=%d gather_offset=%d sparse_keep=%d import_chunk_mb=%u texture_budget=%lld set=%u "
+                "replay_queue_priority=%lld fetch_bounds=%d nan_bits=%d gather_offset=%d sparse_keep=%d mirror_small=%d present_gate=%d import_chunk_mb=%u texture_budget=%lld set=%u "
                 "notes=%s\n",
                 i, (int)p.astc_on_cpu, (int)p.batch_submits, (int)p.compute_builds_serial, (int)p.pcache_fetch_lock,
                 (int)p.split_before_draw, (int)p.ub_snapshot, (int)p.split_ub_flush, (int)p.occ_copy, (int)p.mirrors, (int)p.fsr4_tune,
                 (int)p.position_invariant, (double)p.equal_depth_bias, mbs(p.cap_spare_max), mbs(p.staging_keep), p.workers, (int)p.acquire_ahead,
                 (int)p.mesh_fallback_strict_fmul, (int)p.bc_copy_per_layer, (int)p.a2c_in_pipeline, queue_priority_of(p),
-                (int)p.fetch_bounds, (int)p.nan_bits, (int)p.gather_offset, (int)p.sparse_keep, (unsigned)p.import_chunk_mb, mbs(p.texture_budget), (unsigned)p.set_by_switch, p.switch_notes);
+                (int)p.fetch_bounds, (int)p.nan_bits, (int)p.gather_offset, (int)p.sparse_keep, (int)p.mirror_small, (int)p.present_gate, (unsigned)p.import_chunk_mb, mbs(p.texture_budget), (unsigned)p.set_by_switch, p.switch_notes);
     if (i == 0 || p.set_by_switch) log_block(1000 + i, p, f);   // (the block with switches set: still six lines under their length)
 }
 template <class P>

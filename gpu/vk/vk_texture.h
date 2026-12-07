@@ -48,6 +48,7 @@ struct Texture {
     VkSparseImageMemoryRequirements sparse_req{};
     uint32_t sparse_type = 0;
     VkDeviceSize sparse_align = 0;
+    uint64_t sparse_tl = 0;   // (the binds' timeline value its latest bind signals: its memory is not freed before it)
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     bool cube = false;        // CUBE_COMPATIBLE
     bool astc = false;        // ASTC blocks decoded into RGBA8 (block_w x block_h)
@@ -286,6 +287,11 @@ extern thread_local bool upload_defer_ok;
 /// The barrier a draw pass starts with: vk_texture.cpp, the rule above its definition (full where anything but draw passes came
 /// since the last full barrier on cmd; else every earlier write made visible to the pass's fragment-side stages)
 void pass_start_barrier(VkCommandBuffer cmd);
+/// The game's barrier with fragment ordering only, made on the same rule (RX_VK_GAME_BARRIER_FRAG): true when made so,
+/// false when it must be a full one
+bool game_fragment_barrier(VkCommandBuffer cmd, int32_t bits);
+/// The game's barriers made so, since the start
+int64_t game_barriers_relaxed();
 /// Pass starts with the fragment-stage barrier, since the start
 int64_t pass_barriers_relaxed();
 void texture_stats(int64_t* uploads, int64_t* astc_gpu, int64_t* bytes_uploaded);

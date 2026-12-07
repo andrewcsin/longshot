@@ -180,6 +180,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "motion_deadzone": "&opts.gyro_deadzone",
     "motion_sensitivity_x": "&opts.gyro_sens_x",
     "motion_sensitivity_y": "&opts.gyro_sens_y",
+    "pad_speaker_enabled": "game:CONTROLLER_SPEAKER",
     "pad_speaker_volume": "&opts.pad_speaker_volume",
     "pad_speaker_sync": "&opts.pad_speaker_sync",
     "pad_speaker_headphones": "&opts.pad_speaker_headphones",
@@ -196,7 +197,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "pad_speaker_low_health": "&opts.pad_speaker[9]",
     "pad_speaker_fishing": "&opts.pad_speaker[10]",
     "pad_speaker_bottle": "&opts.pad_speaker[11]",
-    "mouse_aim_sensitivity": "game:CONTROLS",   # (new with the native mouse's aims, 2026-12-04)
+    "mouse_aim_sensitivity": "&opts.mouse_aim_sensitivity",   # (new with the native mouse's aims, 2026-12-04)
     "mouse_camera": "&opts.mouse_native",
     "mouse_sensitivity": "&opts.mouse_sens",
     "mute_in_background": "&opts.mute_background",
@@ -382,6 +383,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "readback_early_gap": "&env:RX_VK_READBACK_EARLY_GAP",   # (a switch that became a hidden setting, 2026-11-30)
     "retire_min_seconds": "&env:RX_VK_RETIRE_MIN_SECS",   # (a switch that became a hidden setting, 2026-11-30)
     "retire_seconds": "&env:RX_VK_RETIRE_SECS",   # (a switch that became a hidden setting, 2026-11-30)
+    "mirror_small": "&env:RX_VK_MIRROR_SMALL",
     "sparse_keep": "&env:RX_VK_SPARSE_KEEP",   # (a switch for a week, a hidden setting with its policy)
     "sparse_spare_mb": "&env:RX_VK_SPARSE_SPARE_MB",   # (a switch that became a hidden setting, 2026-11-30)
     "target_pool_idle_presents": "&env:RX_VK_POOL_IDLE",   # (a switch that became a hidden setting, 2026-11-30)
@@ -474,7 +476,8 @@ MOVED = {
 RETIRED = {
     "discord_status": "game:DISCORD",
     # The old Rayleigh keys did not drive the combined scattering control.
-    **{f"fog_{layer}_rayleigh": FROZEN[f"fog_{layer}_rayleigh"] for layer in ("ground", "sky")},
+    "fog_ground_rayleigh": FROZEN["fog_ground_rayleigh"],   # (a key a line: longshot-game's settings_now test reads them)
+    "fog_sky_rayleigh": FROZEN["fog_sky_rayleigh"],
 }
 # (the system mods' rows that save no line: the cheats mod's rows, which hold for the run only (game/mods/cheats
 # settings.rs PER_RUN), and the HUD's Reset button)

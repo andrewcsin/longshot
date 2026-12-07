@@ -15886,11 +15886,12 @@ bool pipeline_keep_ready(uint64_t key, VkPipeline pl) {
     vkDestroyPipeline(dev.device, pl, nullptr);
     return false;
 }
-/// (longshot) The pipelines made ahead of their first draw that no draw takes, let go: kept_ready holds the precompile's at a
-/// start (RX_VK_LOAD=start) and a load's at a create call, and about three in four of them are never drawn in a session
-/// (RTX 5080: ~10000 after a tour of eight areas, ~60 KB of the driver's memory each). Every RX_VK_UNDRAWN_RELEASE_S seconds
-/// (60; 0 keeps them for the session, as before) a pass destroys each that has waited since the pass before with the same
-/// handle, and leaves its key deferred, as pipeline_defer does: a draw that comes for it later makes it from the caches, as
+/// (longshot) The pipelines made ahead of their first draw that no draw takes, let go, in a start that loaded every listed
+/// program before the title (RX_VK_LOAD=start, or the start marker): kept_ready holds the precompile's, ~38000, and nearly all
+/// are never drawn (RTX 5080: 4.0-4.4 GB of private memory). A session that loads at create calls lets none go: there they are
+/// a load's, ~10800 after a tour of eight areas for 0.55 GB, and the ~500 a tour draws later would be built again from the
+/// cache at area arrivals (11 frames of 5-28 ms). Every RX_VK_UNDRAWN_RELEASE_S seconds (60; 0 keeps them for the session, as
+/// before) a pass destroys each that has waited since the pass before with the same handle, and leaves its key deferred, as pipeline_defer does: a draw that comes for it later makes it from the caches, as
 /// at a create call (graphics_pipeline, kept_released). None of them was ever given to a draw (a draw takes its entry out
 /// under kept_ready_mu before it records with it), so no recording holds one and the GPU never read one: destroyed with no
 /// wait. On the recording thread (draw_begin_recording), the clock starting at the first recording: a --prepare-shaders run
@@ -15906,7 +15907,7 @@ struct Undrawn {
 }   // namespace
 void pipelines_undrawn_tick_at(std::chrono::steady_clock::time_point now) {
     static const int period_s = env_on("LONGSHOT_PREPARE_ONLY") ? 0 : std::max(0, env_int("RX_VK_UNDRAWN_RELEASE_S", 60));
-    if (period_s <= 0) return;
+    if (period_s <= 0 || programs_load_at_create()) return;
     if (!undrawn.going.empty()) {
         const auto t0 = std::chrono::steady_clock::now();
         int64_t us = 0;

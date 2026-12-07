@@ -41,6 +41,7 @@ python -I -B tests/test_gpu_pools_overlap.py [--cc gcc] [--cxx clang++]
 """
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -481,7 +482,7 @@ def source_problems(memory, nvdrv):
     problems += ["vk_memory.cpp: " + marker.split("(")[0].split()[-1] + " doesn't ask again for a longer list (" + grow + ")"
                  for marker in ASKERS for grow in GROWS if grow not in block(memory, marker)]
     pools = block(nvdrv, "int hos_gpu_pools(")
-    if "LOCK();" not in pools or "UNLOCK();" not in pools:
+    if not re.search(r"(?<!UN)LOCK\(\);", pools) or "UNLOCK();" not in pools:
         problems.append("nvdrv.c: hos_gpu_pools doesn't read the list under the lock")
     return problems
 

@@ -1380,6 +1380,15 @@ void bh_put(std::vector<uint64_t>&& v) {   // (at most four kept; none in the lo
     std::lock_guard lk(bh_mu);
     if (!low_spec && bh_free.size() < 4) bh_free.push_back(std::move(v));
 }
+// (a capture's hashes, for slots slots, into its kept buffer's: to. A recycled vector keeps the size of the biggest capture it
+// served (8 MB for a load's 256 MB), and kept whole with each small capture after it, 24 of them, the hashes were hundreds of
+// MB that kCapBytesMax did not bound: one far longer than needed stays free for the next captures, and to gets a copy of the
+// part used)
+void bh_keep(std::vector<uint64_t>& to, std::vector<uint64_t>& bh, size_t slots) {
+    const size_t need = slots * msync_diff::kBlocks;
+    if (bh.size() > 2 * need) to.assign(bh.begin(), bh.begin() + (ptrdiff_t)need), bh_put(std::exchange(bh, {}));
+    else to = std::exchange(bh, {});
+}
 uint64_t cap_bytes = 0;
 constexpr size_t kKeep = 24;
 constexpr uint64_t kCapBytesMax = 768ull << 20;   // (and no more than this in them: loads capture hundreds of MB)
@@ -2811,7 +2820,7 @@ std::unique_ptr<Capture> capture_make() {
     c->late_done = 0, c->late_reached = 0;
     c->late_new.clear();
     c->bh_ok.clear();
-    if (c->bh.empty()) bh_get(c->bh);   // (its size kept: copy_pages grows it, and sets bh_ok where a hash is made)
+    bh_put(std::exchange(c->bh, {}));   // (a spare's left over: a vector is taken only by a capture that hashes, below)
     if (c->map) cap_buf_free(c->buffer, c->alloc, c->map, c->bsize), c->buffer = VK_NULL_HANDLE, c->map = nullptr;
     stage_put(*c);
     // (only the pools mirrored in VRAM, the ones the mirrors are filled from, and only their part of the write marks:
@@ -2910,8 +2919,10 @@ std::unique_ptr<Capture> capture_make() {
                 }
                 if (!tn || !stage_get(*c, (size_t)tn * 4096)) c->sidx.clear();
             }
+            Capture* const hashed = msd_hash_wanted(c->buf_cached || !c->sidx.empty()) ? c.get() : nullptr;
+            if (hashed) bh_get(c->bh);   // (a kept vector, its size kept: copy_pages grows it, and sets bh_ok where a hash is made)
             copy_pages(pages, n, (uint8_t*)c->map, ok.data(), c->sidx.empty() ? nullptr : c->stage.get(),
-                       c->sidx.empty() ? nullptr : c->sidx.data(), msd_hash_wanted(c->buf_cached || !c->sidx.empty()) ? c.get() : nullptr);
+                       c->sidx.empty() ? nullptr : c->sidx.data(), hashed);
             for (int64_t i = 0; i < n; i++)
                 if (ok[i]) c->copied.push_back(pages[i]), c->slots.push_back((uint32_t)i);
             c->nbytes = (size_t)n * 4096;
@@ -4212,12 +4223,12 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
         c->buffer = VK_NULL_HANDLE, c->alloc = nullptr, c->map = nullptr, c->bsize = 0;
         if (!c->bh_ok.empty()) {   // (a slow link: its blocks' hashes, but the late pages': their slots are copied again above, fixed
                                    // on the GPU or left to their reads, so their bytes are not the ones hashed)
-            b.bh = std::move(c->bh), b.bh_ok = std::move(c->bh_ok);
+            bh_keep(b.bh, c->bh, c->bh_ok.size()), b.bh_ok = std::move(c->bh_ok);
             msync_diff::drop_late(b.bh_ok, c->late);
-            c->bh.clear(), c->bh_ok.clear();
+            c->bh_ok.clear();
         }
-        cap_bufs.emplace(g, std::move(b));
         cap_bytes += b.size;
+        cap_bufs.emplace(g, std::move(b));
         cur_cap_gen = g;
         if (!late_defer.empty())   // (a page this capture took again is no longer late in an older one)
             for (uint32_t p : c->copied) late_defer.erase(p);

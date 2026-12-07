@@ -153,6 +153,11 @@ void memory_cpu_owned(uint64_t guest, uint64_t size) {
 }
 
 // ---- Stubs for replay()'s cut cases from vk_replay.cpp ----
+namespace engine {
+uint64_t list_submit(MkwVkEngList*, uint64_t) { return 0; }
+int wait(uint64_t, uint64_t) { return 1; }
+} // namespace engine
+
 namespace {
 struct ReplayStream {
     ReplayStream() { state_gens_fresh(own_state, state_ubo_gen_arr.data()); }

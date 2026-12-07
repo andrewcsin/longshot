@@ -203,7 +203,6 @@ void bind_handles(MkwVkEngList* h, uint32_t kind, uint32_t stage, uint32_t first
     apply_bind_handles(l.state, kind, (int32_t)stage, (int32_t)first, (int32_t)n, hv);
 }
 
-constexpr uint8_t kEventSignal = 1, kEventWait = 2;
 STREAM_OBJECT(list_op_pos, uint32_t)
 uint32_t next_op_pos() { return list_op_pos()++; }
 
@@ -277,14 +276,14 @@ void event_signal(MkwVkEngList* h, const MkwVkEngEvent* e) {
     if (!h || !e) return;
     EngList& l = *eng_list(h);
     EngBind bind(l);
-    l.events.push_back({kEventSignal, *e, next_op_pos()});
+    l.events.push_back({kEngEventSignal, *e, next_op_pos()});
 }
 
 void event_wait(MkwVkEngList* h, const MkwVkEngEvent* e) {
     if (!h || !e) return;
     EngList& l = *eng_list(h);
     EngBind bind(l);
-    l.events.push_back({kEventWait, *e, next_op_pos()});
+    l.events.push_back({kEngEventWait, *e, next_op_pos()});
 }
 
 void report_counter(MkwVkEngList* h, uint32_t type, uint64_t address) {
@@ -367,7 +366,7 @@ const MkwVkEngine& engine_table_raw() {
     static const MkwVkEngine table = [] {
         static MkwVkEngine t{MKWVK_ENGINE_VERSION, sizeof(MkwVkEngine), list_begin, list_end, list_discard, bind_buffers,
                              bind_handles, bind_program, eng_dispatch, dispatch_indirect, barrier, event_signal, event_wait,
-                             report_counter, copy_texture, nullptr, nullptr};
+                             report_counter, copy_texture, list_submit, wait};
         // (each entry's exceptions said and stopped on, not left to the game's Rust: renderer_guard.h's rule for the table)
 #define MKWVK_ENGINE_GUARD(m) cxx_escape::Entry<&MkwVkEngine::m>::wrap(t, "engine." #m)
         MKWVK_ENGINE_GUARD(list_begin);

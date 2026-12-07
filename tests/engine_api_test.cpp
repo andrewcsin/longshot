@@ -76,6 +76,11 @@ void state_gens_fresh(NvnState& s, uint64_t* ubo_gen) {
 }
 } // namespace mkwvk
 
+namespace mkwvk::engine {
+uint64_t list_submit(MkwVkEngList*, uint64_t) { return 0; }
+int wait(uint64_t, uint64_t) { return 1; }
+} // namespace mkwvk::engine
+
 namespace {
 using namespace mkwvk;
 using namespace mkwvk::engine;
@@ -212,8 +217,9 @@ int allocated() {
 }
 
 const MkwVkEngine& table() {
-    check(engine_table() == nullptr, "engine_table() refuses (null) while v2 entries are null");
-    return engine_table_raw();
+    const MkwVkEngine* live = engine_table();
+    check(live != nullptr, "engine_table() returns the live v2 table once every v2 entry is populated");
+    return *live;
 }
 
 MkwVkEngList* begin(uint64_t site, bool secondary = false) {

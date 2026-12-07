@@ -39,7 +39,12 @@ struct Stats {
     longest_us: u64,
 }
 
-static STATS: Mutex<Stats> = Mutex::new(Stats { adds: 0, waits: 0, longest_us: 0 });
+impl Stats {
+    const ZERO: Stats = Stats { adds: 0, waits: 0, longest_us: 0 };
+}
+
+/// The game's counts (a test counts into its own [`Stats`], so tests running at once can't move each other's).
+static STATS: Mutex<Stats> = Mutex::new(Stats::ZERO);
 /// `HOS_SOUND_QUEUE_LOCK` as read: -1 not yet, 0 off, 1 on.
 static MODE: AtomicI32 = AtomicI32::new(-1);
 
@@ -69,11 +74,18 @@ pub fn on() -> bool {
 /// caller supplies both (the host's, `hos_sound_stop_queue_add` in longshot-game: a guest thread and a mutex the game
 /// initialised are its to vouch for). A null module, or the switch off ([`on`]), runs `body` alone, as the game would.
 pub fn add_locked(module: u64, lock: impl FnOnce(u64) -> bool, unlock: impl FnOnce(u64), body: impl FnOnce()) {
-    add_with(module, on(), lock, unlock, body);
+    add_with(module, on(), &STATS, lock, unlock, body);
 }
 
-/// [`add_locked`] with the switch given: `on` false runs `body` alone.
-fn add_with(module: u64, on: bool, lock: impl FnOnce(u64) -> bool, unlock: impl FnOnce(u64), body: impl FnOnce()) {
+/// [`add_locked`] with the switch and the counts given: `on` false runs `body` alone.
+fn add_with(
+    module: u64,
+    on: bool,
+    stats: &Mutex<Stats>,
+    lock: impl FnOnce(u64) -> bool,
+    unlock: impl FnOnce(u64),
+    body: impl FnOnce(),
+) {
     if module == 0 || !on {
         body();
         return;
@@ -87,7 +99,7 @@ fn add_with(module: u64, on: bool, lock: impl FnOnce(u64) -> bool, unlock: impl 
     // (counted and logged after the unlock: nothing of it inside the queue's critical section; the line is formatted
     // and written from a snapshot, after the counters' own lock is given back)
     let waited = waited.then(|| u64::try_from(wait.as_micros()).unwrap_or(u64::MAX));
-    if let Some(Stats { adds, waits, longest_us }) = count(waited) {
+    if let Some(Stats { adds, waits, longest_us }) = count(stats, waited) {
         host_sys::log::info(&format!(
             "sound queue: the stop queue's adder found its lock owned by another thread {waits} times in {adds} adds, \
              the longest wait {longest_us} us (the queue's update or another user running then): it waited, where the \
@@ -96,10 +108,10 @@ fn add_with(module: u64, on: bool, lock: impl FnOnce(u64) -> bool, unlock: impl 
     }
 }
 
-/// Counts a locked add (`waited`: its wait in microseconds when another thread owned the mutex), all three counters
-/// under one lock; the snapshot to log when this add's wait is the 1st, 10th, 100th ... counted.
-fn count(waited: Option<u64>) -> Option<Stats> {
-    let mut s = STATS.lock().unwrap_or_else(PoisonError::into_inner);
+/// Counts a locked add into `stats` (`waited`: its wait in microseconds when another thread owned the mutex), all three
+/// counters under one lock; the snapshot to log when this add's wait is the 1st, 10th, 100th ... counted.
+fn count(stats: &Mutex<Stats>, waited: Option<u64>) -> Option<Stats> {
+    let mut s = stats.lock().unwrap_or_else(PoisonError::into_inner);
     s.adds += 1;
     let us = waited?;
     s.waits += 1;
@@ -130,6 +142,7 @@ mod tests {
         add_with(
             module,
             on,
+            &Mutex::new(Stats::ZERO),
             |m| {
                 calls.borrow_mut().push(format!("lock {m:#x}"));
                 waited
@@ -146,39 +159,42 @@ mod tests {
         assert_eq!(run(MODULE, true, false), [format!("lock {mutex}"), "body".to_owned(), format!("unlock {mutex}")]);
     }
 
-    fn stats() -> Stats {
-        *STATS.lock().unwrap_or_else(PoisonError::into_inner)
+    /// What `stats` holds now.
+    fn read(stats: &Mutex<Stats>) -> Stats {
+        *stats.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     #[test]
     fn an_adder_that_waited_for_the_lock_is_counted_after_the_unlock() {
-        let before = stats().waits;
+        // (its own counts: no other test can move them between the reads)
+        let stats = Mutex::new(Stats::ZERO);
         let counted_inside = RefCell::new(None);
         add_with(
             MODULE,
             true,
+            &stats,
             |_| true,
             |_| {
-                counted_inside.replace(Some(stats().waits - before));
+                counted_inside.replace(Some(read(&stats)));
             },
             || {},
         );
-        assert_eq!(counted_inside.into_inner(), Some(0), "nothing is counted or logged before the unlock");
-        assert!(stats().waits > before, "a wait for the lock is counted");
+        assert_eq!(counted_inside.into_inner(), Some(Stats::ZERO), "nothing is counted or logged before the unlock");
+        let after = read(&stats);
+        assert_eq!((after.adds, after.waits), (1, 1), "a wait for the lock is counted, after the unlock");
     }
 
     #[test]
     fn a_logged_snapshot_is_taken_under_one_lock() {
-        // (the counters are shared with the other tests, which may count meanwhile: each snapshot is checked alone)
-        let before = stats();
-        assert_eq!(count(None), None, "an add that did not wait logs nothing");
-        let logged: Vec<Stats> = [5, 700, 30].into_iter().filter_map(|us| count(Some(us))).collect();
-        let after = stats();
-        assert!(after.adds >= before.adds + 4 && after.waits >= before.waits + 3, "{before:?} then {after:?}");
-        assert!(after.longest_us >= 700, "the longest wait is kept: {after:?}");
-        for s in logged {
-            assert!(is_power_of_ten(s.waits) && s.waits <= s.adds, "a snapshot whose counts belong together: {s:?}");
-        }
+        let stats = Mutex::new(Stats::ZERO);
+        assert_eq!(count(&stats, None), None, "an add that did not wait logs nothing");
+        let logged: Vec<Stats> = [5, 700, 30].into_iter().filter_map(|us| count(&stats, Some(us))).collect();
+        assert_eq!(
+            logged,
+            [Stats { adds: 2, waits: 1, longest_us: 5 }],
+            "the 1st wait is logged, with the counts as they were at it"
+        );
+        assert_eq!(read(&stats), Stats { adds: 4, waits: 3, longest_us: 700 }, "the longest wait is kept");
     }
 
     #[test]

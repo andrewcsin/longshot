@@ -875,6 +875,10 @@ void ui_tick() {
     }
     // (the cursor's shape for what is under the pointer (version 88), when it changed: the window's thread sets it)
     if (out.cursor != cursor_told && host->version >= 88 && host->cursor) host->cursor(cursor_told = out.cursor);
+    // (the pointer over a UI window, or off it: the host's to know, so a click there is the UI's, not the game's)
+    static int over_told = -1;
+    const int over = (out.flags & MKW_UI_OUT_POINTER_OVER) ? 1 : 0;
+    if (over != over_told && host->version >= 99 && host->ui_pointer_over) host->ui_pointer_over(over_told = over);
     // (the windows popped out, as UI asks them: handed to the host at the next tick; a shown one's pixels, its size times
     //  its scale, for its picture)
     pop_asks = pop_host ? out.popouts : nullptr, pop_nasks = pop_host && out.popouts ? out.npopouts : 0;

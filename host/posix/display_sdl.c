@@ -105,6 +105,12 @@ static int hos_env_set(const char *name) {
     return v && *v;
 }
 
+/* (longshot, MkwVkHost.ui_pointer_over, version 99) the pointer is over a UI window (a mod's, or the hosted page), as the
+   renderer last said: a click or the wheel there is the UI's, not the camera's. Not while the camera has the mouse */
+static volatile int ui_over;
+void hos_display_ui_pointer_over(int over) { __atomic_store_n(&ui_over, over ? 1 : 0, __ATOMIC_RELEASE); }
+static int ui_has_pointer(void) { return !mouse_captured && __atomic_load_n(&ui_over, __ATOMIC_ACQUIRE); }
+
 /* SDL's window/mouse queries belong on the main thread, never on the renderer's pointer callback. */
 static void pointer_publish_at(float x, float y, uint32_t pressed, int wheel) {
     int ww = 0, wh = 0, pw = 0, ph = 0;
@@ -1169,14 +1175,14 @@ void hos_display_loop(void) {
                     ptr_in = 1;
                     ptr_held |= sdl_button_bit(e.button);
                     gm_mouse_used();
-                    if (menu_open) pointer_publish_at(e.x, e.y, sdl_button_bit(e.button), 0);   /* (the menu's click) */
+                    if (menu_open || ui_has_pointer()) pointer_publish_at(e.x, e.y, sdl_button_bit(e.button), 0);   /* (the menu's click, or a UI window's) */
                     else if (renderer && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) mouse_capture(1);
                     break;
                 case HOS_SDL_EV_MOUSE_UP:
                     ptr_held &= ~sdl_button_bit(e.button);
                     break;
                 case HOS_SDL_EV_MOUSE_WHEEL:
-                    if (menu_open) pointer_update(0, (int)(e.wheel * 120));
+                    if (menu_open || ui_has_pointer()) pointer_update(0, (int)(e.wheel * 120));
                     break;
                 case HOS_SDL_EV_MOUSE_MOTION:
                     if (!__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) ptr_in = 1, gm_mouse_moved(e.x, e.y);

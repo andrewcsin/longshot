@@ -135,7 +135,15 @@ static int gm_move_counts(int shown, LONG x, LONG y, LONG ax, LONG ay, LONG slac
 
 int hos_mouse_pointer(MkwVkPointer *out) { return hos_pointer_take(&pointer, out); }
 
-/* Publish client coordinates on the DPI-aware window thread, including the exact button event point. */
+/* (longshot, MkwVkHost.ui_pointer_over, version 99) the pointer is over a UI window (a mod's, or the hosted page), as the
+   renderer last said: a click or the wheel there is the UI's alone. Not while the camera has the mouse: its cursor is
+   hidden, and every click is the camera's. The presenting thread tells; the window's thread reads */
+static volatile LONG ui_over;
+void hos_display_ui_pointer_over(int over) { InterlockedExchange(&ui_over, over ? 1 : 0); }
+static int ui_has_pointer(void) { return !mouse_captured && ui_over != 0; }
+
+/* Publish client coordinates on the DPI-aware window thread, including the exact button event point. A press and the
+   wheel are the UI's while the Insert menu is open or the pointer is over a UI window, else the game menu's: never both */
 static void pointer_publish_at(HWND w, POINT at, uint32_t pressed, int wheel) {
     if (__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) return;
     RECT rc = {0};
@@ -152,9 +160,10 @@ static void pointer_publish_at(HWND w, POINT at, uint32_t pressed, int wheel) {
     const int inside = at.x >= 0 && at.y >= 0 && at.x < rc.right && at.y < rc.bottom;
     const int active = valid && !IsIconic(w) && GetForegroundWindow() == w &&
                        ((inside && over) || GetCapture() == w);
-    sample.pressed = menu_open ? pressed : 0, sample.wheel = menu_open ? wheel : 0;
+    const int ui = menu_open || ui_has_pointer();
+    sample.pressed = ui ? pressed : 0, sample.wheel = ui ? wheel : 0;
     hos_pointer_publish(&pointer, sample, active);
-    sample.pressed = pressed, sample.wheel = wheel;
+    sample.pressed = ui ? 0 : pressed, sample.wheel = ui ? 0 : wheel;
     hos_pointer_publish(&game_pointer, sample, active && game_menu_open && !menu_open);
 }
 
@@ -525,7 +534,7 @@ static void game_menu_press(LPARAM lp, LONG bit) {
     gm_mouse_used();
     pointer_publish_at(hwnd, at, (uint32_t)bit, 0);
 }
-static void menu_press(HWND w, LPARAM lp, LONG bit) {   /* (a click while the menu is open: the menu's) */
+static void menu_press(HWND w, LPARAM lp, LONG bit) {   /* (a click while the menu is open, or over a UI window: the UI's) */
     const POINT at = {(short)LOWORD(lp), (short)HIWORD(lp)};
     gm_mouse_used();   /* (the mouse used, as on Linux: a click that closes the menu leaves the cursor shown, its idle delay anew) */
     SetCapture(w);   /* a drag past the window edge still reaches it */
@@ -748,16 +757,16 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         pointer_update(w, 0, 0);
         return 0;
     case WM_MOUSEWHEEL:
-        if (menu_open || game_menu_open) pointer_update(w, 0, GET_WHEEL_DELTA_WPARAM(wp));   /* (hidden or not) */
+        if (menu_open || game_menu_open || ui_has_pointer()) pointer_update(w, 0, GET_WHEEL_DELTA_WPARAM(wp));   /* (hidden or not) */
         else if ((LONG64)hos_now_ns() - InterlockedCompareExchange64(&play_wheel_ns, 0, 0) < 200000000LL)
             InterlockedExchangeAdd(&play_wheel, GET_WHEEL_DELTA_WPARAM(wp));   /* (a screen that takes the wheel only) */
         return 0;
     case WM_RBUTTONDOWN:
-        if (menu_open) menu_press(w, lp, HOS_MOUSE_RIGHT);
+        if (menu_open || ui_has_pointer()) menu_press(w, lp, HOS_MOUSE_RIGHT);
         else if (game_menu_open) game_menu_press(lp, HOS_MOUSE_RIGHT);
         return 0;
     case WM_MBUTTONDOWN:
-        if (menu_open) menu_press(w, lp, HOS_MOUSE_MIDDLE);
+        if (menu_open || ui_has_pointer()) menu_press(w, lp, HOS_MOUSE_MIDDLE);
         else if (game_menu_open) game_menu_press(lp, HOS_MOUSE_MIDDLE);
         return 0;
     case WM_XBUTTONDOWN:   /* (the side buttons, Mouse 4 and 5: the Insert menu's, so a Keybind can take one, #3226; in a
@@ -839,8 +848,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return DefWindowProcA(w, msg, wp, lp);
     }
-    case WM_LBUTTONDOWN:
-        if (menu_open) menu_press(w, lp, HOS_MOUSE_LEFT);
+    case WM_LBUTTONDOWN:   /* (the Insert menu's, a UI window's under the free pointer, a game menu's, else the camera's) */
+        if (menu_open || ui_has_pointer()) menu_press(w, lp, HOS_MOUSE_LEFT);
         else if (game_menu_open) game_menu_press(lp, HOS_MOUSE_LEFT);
         else if (renderer && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) mouse_capture(w, 1);
         return 0;

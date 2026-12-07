@@ -886,6 +886,12 @@ mount(
 );
 ```
 
+A click or the mouse wheel over a window is the window's alone, never the game's as well: on the game's own screens (the
+title, the pause and item screens), in the Insert menu, and in play while the mouse is free. In play the game takes
+the mouse for its camera at a click anywhere else (a window with the focus first gives the input back to the game, at
+the first click outside it); while the camera has the mouse, the cursor is hidden and every click is the camera's, until
+the game lets it go: Esc (when Esc does not open the Insert menu) or the game's window losing the focus.
+
 ## World: labels over the world
 
 ```tsx

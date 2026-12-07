@@ -279,7 +279,10 @@ texture changes the renderer took), `now_ns` and the pop-out windows.
   menu's). While `MKW_UI_OUT_TEXT`, they come from the window's text input (characters into `text`, editing keys into
   `keys`, Ctrl+A, Ctrl+C and Ctrl+X among them; Ctrl+V pastes) and its text input is on; the input method's windows
   are placed by `ime_rect` (`MkwVkHost.text_area`), and the field draws the composition itself.
-- The pointer is given whenever it is over the window; `MKW_UI_OUT_POINTER_OVER` says a click there is the UI's.
+- The pointer is given whenever it is over the window; `MKW_UI_OUT_POINTER_OVER` says a click there is the UI's. The
+  renderer tells the host when it changes (`MkwVkHost.ui_pointer_over`, version 99), and the host then gives a press
+  and the wheel to the UI's pointer alone, not the game menu's (`game_pointer`) nor the camera's capture, while the
+  mouse is free (`host/display.c` `ui_has_pointer`, `host/posix/display_sdl.c` the same).
 
 `MkwUiOutput { flags, ncopy, ime_rect, copy, label, help, nlabel, nhelp, focus, nfocus, cursor }` (72 bytes): `MKW_UI_OUT_FOCUS` (the game
 gets no input: `ui_captures_input` says so), `TEXT` (a field is typed into; `ime_rect` its caret), `PASS_INPUT`

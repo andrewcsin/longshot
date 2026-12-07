@@ -188,6 +188,8 @@ static int cursor_shown = 1, cursor_offs;
 static int gm_cursor_shown(void) { return cursor_shown; }
 static void __attribute__((unused)) gm_idle_tick(HWND w) { (void)w; }   /* (the idle delay's rule: tests/test_cursor_hidden_in_play.py) */
 static void game_menu_press(LPARAM lp, LONG bit) { (void)lp; (void)bit; unexpected(); }
+/* (the pointer over a UI window, whose click and wheel are the UI's: host/display.c; never asked here either) */
+static int ui_has_pointer(void) { unexpected(); return 0; }
 static void menus_mouse(HWND w, int insert_open, int game_open) { (void)w; (void)insert_open; (void)game_open; unexpected(); }
 static void gm_cursor_off(HWND w) { CHECK("the cursor is turned off over the game's window", w == game); cursor_offs++; }
 /* (UI's text fields: their caret's place for the input method, their copy, the composition; none of it runs here) */

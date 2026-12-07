@@ -128,9 +128,10 @@ for (const a of list({ typePrefix: "Enemy_", near: { position: link.position!, w
   nothing, as from any hit; leave time between hits to see each one.
 - **Each call is its own hit**: two calls in a frame are two hits, never merged with each other or with a setter. Each
   counts among the 64 actor writes a mod makes in a frame (LimitError past them), and a hit its actor does not take
-  within three frames (frozen out of range, gone) is dropped. When the game's table of writes waiting for their actors
-  is full (many hits on actors that do not update), the call is a LimitError too, so a hit that answered true is never
-  lost for want of room.
+  within three frames (frozen out of range, gone) is dropped. A hit asked for in the frame of a `setLife` of the same
+  actor is never made before that life: they are made at the same update, or the hit after. When the game's table of
+  writes waiting for their actors is full (many hits on actors that do not update), the call is a LimitError too, so a
+  hit that answered true is never lost for want of room.
 - **The source** is any listed actor (Link, an enemy, a trap). It must still be there when the hit is made. Today the
   game is told every scripted hit is the player's: `sourceKind` is `player` and actors react to it as to Link's.
 - Not a weapon: no collision, no shield, no place on the body. Leave a defeated actor to the game (do not `remove`

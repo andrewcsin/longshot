@@ -14,7 +14,7 @@
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::OnceLock;
 
-use host_sys::gfx_engine::{MkwVkEngList, MkwVkEngListDesc, MkwVkEngRange, MkwVkEngine};
+use host_sys::gfx_engine::{MkwVkEngEvent, MkwVkEngList, MkwVkEngListDesc, MkwVkEngRange, MkwVkEngine};
 
 /// A command list of the backend's: the renderer's `MkwVkEngList` pointer, or the trace's number; 0 is none.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,6 +33,26 @@ pub trait Backend: Sync {
     /// Handles of `kind` (`MKWVK_ENG_TEXTURE`, `MKWVK_ENG_IMAGE`, `MKWVK_ENG_SAMPLER`) bound to a stage's slots from
     /// `first`.
     fn bind_handles(&self, l: ListId, kind: u32, stage: u32, first: u32, h: &[u64]);
+    /// Binds `program_object` to `stages`.
+    fn bind_program(&self, l: ListId, program_object: u64, stages: u32);
+    /// Dispatches `x` by `y` by `z` compute workgroups.
+    fn dispatch(&self, l: ListId, x: u32, y: u32, z: u32);
+    /// Dispatches compute workgroups from indirect arguments at `address`.
+    fn dispatch_indirect(&self, l: ListId, address: u64);
+    /// Inserts a barrier with the game's `flags`, mapped by the backend.
+    fn barrier(&self, l: ListId, flags: u32);
+    /// Signals event `e` on `l`.
+    fn event_signal(&self, l: ListId, e: &MkwVkEngEvent);
+    /// Waits for event `e` on `l`.
+    fn event_wait(&self, l: ListId, e: &MkwVkEngEvent);
+    /// Reports a counter of `kind` to guest `address`.
+    fn report_counter(&self, l: ListId, kind: u32, address: u64);
+    /// Copies texture regions from `src_object` to `dst_object`.
+    fn copy_texture(&self, l: ListId, src_object: u64, dst_object: u64, regions: &[u8]);
+    /// Submits `l` on `queue_object` (ending ownership) and returns the value `wait` waits for.
+    fn list_submit(&self, l: ListId, queue_object: u64) -> u64;
+    /// Waits for `value` up to `timeout_ns`; returns `true` if reached, `false` on timeout.
+    fn wait(&self, value: u64, timeout_ns: u64) -> bool;
 }
 
 /// The renderer's table: each entry called as it is (the table lives for the run).
@@ -80,6 +100,74 @@ impl Backend for Table {
             // SAFETY: a list the renderer gave; count(h) handles at h's start, alive for the call.
             unsafe { f(list_ptr(l), kind, stage, first, count(h), h.as_ptr()) }
         }
+    }
+
+    fn bind_program(&self, l: ListId, program_object: u64, stages: u32) {
+        if let Some(f) = self.0.bind_program {
+            // SAFETY: a list the renderer gave.
+            unsafe { f(list_ptr(l), program_object, stages) }
+        }
+    }
+
+    fn dispatch(&self, l: ListId, x: u32, y: u32, z: u32) {
+        if let Some(f) = self.0.dispatch {
+            // SAFETY: a list the renderer gave.
+            unsafe { f(list_ptr(l), x, y, z) }
+        }
+    }
+
+    fn dispatch_indirect(&self, l: ListId, address: u64) {
+        if let Some(f) = self.0.dispatch_indirect {
+            // SAFETY: a list the renderer gave.
+            unsafe { f(list_ptr(l), address) }
+        }
+    }
+
+    fn barrier(&self, l: ListId, flags: u32) {
+        if let Some(f) = self.0.barrier {
+            // SAFETY: a list the renderer gave.
+            unsafe { f(list_ptr(l), flags) }
+        }
+    }
+
+    fn event_signal(&self, l: ListId, e: &MkwVkEngEvent) {
+        if let Some(f) = self.0.event_signal {
+            // SAFETY: a list the renderer gave; e outlives the call.
+            unsafe { f(list_ptr(l), e) }
+        }
+    }
+
+    fn event_wait(&self, l: ListId, e: &MkwVkEngEvent) {
+        if let Some(f) = self.0.event_wait {
+            // SAFETY: a list the renderer gave; e outlives the call.
+            unsafe { f(list_ptr(l), e) }
+        }
+    }
+
+    fn report_counter(&self, l: ListId, kind: u32, address: u64) {
+        if let Some(f) = self.0.report_counter {
+            // SAFETY: a list the renderer gave.
+            unsafe { f(list_ptr(l), kind, address) }
+        }
+    }
+
+    fn copy_texture(&self, l: ListId, src_object: u64, dst_object: u64, regions: &[u8]) {
+        if let Some(f) = self.0.copy_texture {
+            // SAFETY: a list the renderer gave; count(regions) bytes at regions' start, alive for the call.
+            unsafe { f(list_ptr(l), src_object, dst_object, regions.as_ptr().cast(), count(regions)) }
+        }
+    }
+
+    fn list_submit(&self, l: ListId, queue_object: u64) -> u64 {
+        let Some(f) = self.0.list_submit else { return 0 };
+        // SAFETY: a list the renderer gave.
+        unsafe { f(list_ptr(l), queue_object) }
+    }
+
+    fn wait(&self, value: u64, timeout_ns: u64) -> bool {
+        let Some(f) = self.0.wait else { return false };
+        // SAFETY: no pointers.
+        unsafe { f(value, timeout_ns) != 0 }
     }
 }
 

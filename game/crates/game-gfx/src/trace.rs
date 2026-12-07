@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use content::textures::xxh64;
 use host_sys::gfx_engine::{
     MKWVK_ENG_IMAGE, MKWVK_ENG_SAMPLER, MKWVK_ENG_STAGES, MKWVK_ENG_STORAGE, MKWVK_ENG_TEXTURE, MKWVK_ENG_UNIFORM,
-    MkwVkEngListDesc, MkwVkEngRange,
+    MkwVkEngEvent, MkwVkEngListDesc, MkwVkEngRange,
 };
 
 use crate::engine::{Backend, ListId};
@@ -188,7 +188,11 @@ struct State {
     render_enabled: bool,
     cs_push: [u8; 0x400],
     cs_push_n: u32,
-    /// The D lines of the draws and dispatches made on the list, in order.
+    /// The bound program object address (`bind_program`).
+    prog: u64,
+    /// True once `list_submit` has ended ownership of this list.
+    submitted: bool,
+    /// The D and Q lines made on the list, in call order.
     ops: String,
 }
 
@@ -227,6 +231,8 @@ impl Default for State {
             render_enabled: true,
             cs_push: [0; 0x400],
             cs_push_n: 0,
+            prog: 0,
+            submitted: false,
             ops: String::new(),
         }
     }
@@ -492,6 +498,10 @@ fn op_line(s: &State, a: &Args, prog: u64) -> String {
     out
 }
 
+fn dispatch_line(s: &State, x: u32, y: u32, z: u32, indirect: u64, prog: u64) -> String {
+    op_line(s, &Args { op: 0, x, y, z, indirect, ..Args::default() }, prog)
+}
+
 /// The W lines and X: `changed` each guest byte outside the stack whose value after the case differs from before (its
 /// address and final byte, in any order), written sorted by address; then x0.
 #[must_use]
@@ -517,6 +527,16 @@ pub enum Call {
     ListDiscard(ListId),
     BindBuffers { list: ListId, kind: u32, stage: u32, first: u32, ranges: Vec<MkwVkEngRange> },
     BindHandles { list: ListId, kind: u32, stage: u32, first: u32, handles: Vec<u64> },
+    BindProgram { list: ListId, program_object: u64, stages: u32 },
+    Dispatch { list: ListId, x: u32, y: u32, z: u32 },
+    DispatchIndirect { list: ListId, address: u64 },
+    Barrier { list: ListId, flags: u32 },
+    EventSignal { list: ListId, event: MkwVkEngEvent },
+    EventWait { list: ListId, event: MkwVkEngEvent },
+    ReportCounter { list: ListId, kind: u32, address: u64 },
+    CopyTexture { list: ListId, src_object: u64, dst_object: u64, regions: Vec<u8> },
+    ListSubmit { list: ListId, queue_object: u64 },
+    Wait { value: u64, timeout_ns: u64 },
 }
 
 /// The most handles one bind takes: past it the NVN side stops the game (`host/nvn_native.c`'s `bind_handles`), and
@@ -559,6 +579,8 @@ impl End {
 struct Inner {
     /// The last list's number (lists are numbered from 1).
     last: u64,
+    /// The last submitted fence value (fences are numbered from 1).
+    fence: u64,
     /// Each list begun and not dropped.
     lists: BTreeMap<u64, Box<State>>,
     calls: Vec<Call>,
@@ -572,12 +594,12 @@ impl Inner {
         self.end.get_or_insert(e);
     }
 
-    /// The list's state, to change: none for a list not begun or dropped, or once the case has ended.
+    /// The list's state, to change: none for a list not begun, dropped, or submitted, or once the case has ended.
     fn state(&mut self, l: ListId) -> Option<&mut State> {
         if self.end.is_some() {
             return None;
         }
-        self.lists.get_mut(&l.0).map(|s| &mut **s)
+        self.lists.get_mut(&l.0).filter(|s| !s.submitted).map(|s| &mut **s)
     }
 }
 
@@ -642,6 +664,12 @@ impl Trace {
             bind_lines(s, 0xff, &mut out);
         }
         out
+    }
+
+    /// The list's recorded D and Q lines in call order; a list not begun or dropped has none.
+    #[must_use]
+    pub fn ops_lines(&self, l: ListId) -> String {
+        self.inner().lists.get(&l.0).map_or_else(String::new, |s| s.ops.clone())
     }
 
     /// An op's D line on the list's state (`draw_tuple::op_line`); `prog` the op's program identity.
@@ -709,7 +737,11 @@ impl Backend for Trace {
     }
 
     fn list_end(&self, l: ListId) {
-        self.inner().calls.push(Call::ListEnd(l));
+        let mut inner = self.inner();
+        if let Some(s) = inner.state(l) {
+            s.ops += "Q end\n";
+        }
+        inner.calls.push(Call::ListEnd(l));
     }
 
     fn list_discard(&self, l: ListId) {
@@ -739,5 +771,93 @@ impl Backend for Trace {
             }
         }
         inner.calls.push(Call::BindHandles { list: l, kind, stage, first, handles: h.to_vec() });
+    }
+
+    fn bind_program(&self, l: ListId, program_object: u64, stages: u32) {
+        let mut inner = self.inner();
+        if let Some(s) = inner.state(l) {
+            s.prog = program_object;
+        }
+        inner.calls.push(Call::BindProgram { list: l, program_object, stages });
+    }
+
+    fn dispatch(&self, l: ListId, x: u32, y: u32, z: u32) {
+        let mut inner = self.inner();
+        if let Some(s) = inner.state(l) {
+            let line = dispatch_line(s, x, y, z, 0, s.prog);
+            s.ops += &line;
+        }
+        inner.calls.push(Call::Dispatch { list: l, x, y, z });
+    }
+
+    fn dispatch_indirect(&self, l: ListId, address: u64) {
+        let mut inner = self.inner();
+        if let Some(s) = inner.state(l) {
+            let line = dispatch_line(s, 0, 0, 0, address, s.prog);
+            s.ops += &line;
+        }
+        inner.calls.push(Call::DispatchIndirect { list: l, address });
+    }
+
+    fn barrier(&self, l: ListId, flags: u32) {
+        let mut inner = self.inner();
+        if let Some(s) = inner.state(l) {
+            let _ = writeln!(s.ops, "Q barrier {flags:x}");
+        }
+        inner.calls.push(Call::Barrier { list: l, flags });
+    }
+
+    fn event_signal(&self, l: ListId, e: &MkwVkEngEvent) {
+        let mut inner = self.inner();
+        if let Some(s) = inner.state(l) {
+            let _ = writeln!(s.ops, "Q signal {:x} {:x} {:x}", e.address, e.value, e.mode);
+        }
+        inner.calls.push(Call::EventSignal { list: l, event: *e });
+    }
+
+    fn event_wait(&self, l: ListId, e: &MkwVkEngEvent) {
+        let mut inner = self.inner();
+        if let Some(s) = inner.state(l) {
+            let _ = writeln!(s.ops, "Q wait {:x} {:x} {:x}", e.address, e.value, e.mode);
+        }
+        inner.calls.push(Call::EventWait { list: l, event: *e });
+    }
+
+    fn report_counter(&self, l: ListId, kind: u32, address: u64) {
+        let mut inner = self.inner();
+        if let Some(s) = inner.state(l) {
+            let _ = writeln!(s.ops, "Q counter {kind:x} {address:x}");
+        }
+        inner.calls.push(Call::ReportCounter { list: l, kind, address });
+    }
+
+    fn copy_texture(&self, l: ListId, src_object: u64, dst_object: u64, regions: &[u8]) {
+        let mut inner = self.inner();
+        if let Some(s) = inner.state(l) {
+            let h = xxh64(regions, 0);
+            let _ = writeln!(s.ops, "Q copy {src_object:x} {dst_object:x} {h:016x}");
+        }
+        inner.calls.push(Call::CopyTexture { list: l, src_object, dst_object, regions: regions.to_vec() });
+    }
+
+    fn list_submit(&self, l: ListId, queue_object: u64) -> u64 {
+        let mut inner = self.inner();
+        let fence = if inner.end.is_none()
+            && let Some(s) = inner.lists.get_mut(&l.0).filter(|s| !s.submitted)
+        {
+            let _ = writeln!(s.ops, "Q submit {queue_object:x}");
+            s.submitted = true;
+            inner.fence += 1;
+            inner.fence
+        } else {
+            0
+        };
+        inner.calls.push(Call::ListSubmit { list: l, queue_object });
+        fence
+    }
+
+    fn wait(&self, value: u64, timeout_ns: u64) -> bool {
+        self.inner().calls.push(Call::Wait { value, timeout_ns });
+        true
     }
 }

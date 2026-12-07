@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use game_sites::{Handler, SiteCx, SiteFn, SiteId};
 use host_sys::gfx_engine::{
     MKWVK_ENG_IMAGE, MKWVK_ENG_SAMPLER, MKWVK_ENG_STORAGE, MKWVK_ENG_TEXTURE, MKWVK_ENG_UNIFORM, MKWVK_ENGINE_VERSION,
-    MkwVkEngList, MkwVkEngListDesc, MkwVkEngRange, MkwVkEngine, layout,
+    MkwVkEngEvent, MkwVkEngList, MkwVkEngListDesc, MkwVkEngRange, MkwVkEngine, layout,
 };
 use host_sys::{Ctx, fake};
 
@@ -100,6 +100,50 @@ unsafe extern "C" fn t_handles(l: *mut MkwVkEngList, kind: u32, stage: u32, firs
     let h = unsafe { core::slice::from_raw_parts(h, n as usize) };
     called(format!("handles {:x} {kind} {stage} {first} {h:x?}", l.addr()));
 }
+unsafe extern "C" fn t_bind_program(l: *mut MkwVkEngList, program_object: u64, stages: u32) {
+    called(format!("bind_program {:x} {program_object:x} {stages:x}", l.addr()));
+}
+unsafe extern "C" fn t_dispatch(l: *mut MkwVkEngList, x: u32, y: u32, z: u32) {
+    called(format!("dispatch {:x} {x} {y} {z}", l.addr()));
+}
+unsafe extern "C" fn t_dispatch_indirect(l: *mut MkwVkEngList, address: u64) {
+    called(format!("dispatch_indirect {:x} {address:x}", l.addr()));
+}
+unsafe extern "C" fn t_barrier(l: *mut MkwVkEngList, flags: u32) {
+    called(format!("barrier {:x} {flags:x}", l.addr()));
+}
+unsafe extern "C" fn t_event_signal(l: *mut MkwVkEngList, e: *const MkwVkEngEvent) {
+    // SAFETY: the backend hands its caller's event.
+    let e = unsafe { &*e };
+    called(format!("event_signal {:x} {:x} {:x} {:x}", l.addr(), e.address, e.value, e.mode));
+}
+unsafe extern "C" fn t_event_wait(l: *mut MkwVkEngList, e: *const MkwVkEngEvent) {
+    // SAFETY: the backend hands its caller's event.
+    let e = unsafe { &*e };
+    called(format!("event_wait {:x} {:x} {:x} {:x}", l.addr(), e.address, e.value, e.mode));
+}
+unsafe extern "C" fn t_report_counter(l: *mut MkwVkEngList, kind: u32, address: u64) {
+    called(format!("report_counter {:x} {kind:x} {address:x}", l.addr()));
+}
+unsafe extern "C" fn t_copy_texture(
+    l: *mut MkwVkEngList,
+    src_object: u64,
+    dst_object: u64,
+    regions: *const core::ffi::c_void,
+    region_bytes: u32,
+) {
+    // SAFETY: region_bytes bytes at regions, the caller's slice.
+    let bytes = unsafe { core::slice::from_raw_parts(regions.cast::<u8>(), region_bytes as usize) };
+    called(format!("copy_texture {:x} {src_object:x} {dst_object:x} {bytes:x?}", l.addr()));
+}
+unsafe extern "C" fn t_list_submit(l: *mut MkwVkEngList, queue_object: u64) -> u64 {
+    called(format!("list_submit {:x} {queue_object:x}", l.addr()));
+    42
+}
+unsafe extern "C" fn t_wait(value: u64, timeout_ns: u64) -> core::ffi::c_int {
+    called(format!("wait {value} {timeout_ns}"));
+    1
+}
 
 static TABLE: MkwVkEngine = MkwVkEngine {
     version: MKWVK_ENGINE_VERSION,
@@ -109,6 +153,16 @@ static TABLE: MkwVkEngine = MkwVkEngine {
     list_discard: Some(t_discard),
     bind_buffers: Some(t_buffers),
     bind_handles: Some(t_handles),
+    bind_program: Some(t_bind_program),
+    dispatch: Some(t_dispatch),
+    dispatch_indirect: Some(t_dispatch_indirect),
+    barrier: Some(t_barrier),
+    event_signal: Some(t_event_signal),
+    event_wait: Some(t_event_wait),
+    report_counter: Some(t_report_counter),
+    copy_texture: Some(t_copy_texture),
+    list_submit: Some(t_list_submit),
+    wait: Some(t_wait),
 };
 
 static PORT: Port = Port::new("test.port");
@@ -122,7 +176,18 @@ fn test_port(_cx: &mut SiteCx<'_, '_>) -> i32 {
         size: 0x1_0000_0000,
     }]);
     b.bind_handles(l, MKWVK_ENG_SAMPLER, 1, 3, &[7, 8, 9]);
+    b.bind_program(l, 0x8400_0000, 1 << 5);
+    b.dispatch(l, 2, 3, 4);
+    b.dispatch_indirect(l, 0x9000_0000);
+    b.barrier(l, 0xf);
+    b.event_signal(l, &MkwVkEngEvent { address: 0x7000, value: 1, mode: 2 });
+    b.event_wait(l, &MkwVkEngEvent { address: 0x7000, value: 1, mode: 0 });
+    b.report_counter(l, 3, 0x7100);
+    b.copy_texture(l, 0x8000, 0x8100, &[1, 2, 3]);
     b.list_end(l);
+    let fence = b.list_submit(l, 0x9000);
+    assert_eq!(fence, 42);
+    assert!(b.wait(fence, 1000));
     b.list_discard(ListId(0x6000));
     1
 }
@@ -147,7 +212,17 @@ fn callbacks_answer_zero_without_table() {
         "begin 80001234 1",
         "buffers 5000 1 5 2 [(1000, 40), (2000, 100000000)]",
         "handles 5000 2 1 3 [7, 8, 9]",
+        "bind_program 5000 84000000 20",
+        "dispatch 5000 2 3 4",
+        "dispatch_indirect 5000 90000000",
+        "barrier 5000 f",
+        "event_signal 5000 7000 1 2",
+        "event_wait 5000 7000 1 0",
+        "report_counter 5000 3 7100",
+        "copy_texture 5000 8000 8100 [1, 2, 3]",
         "end 5000",
+        "list_submit 5000 9000",
+        "wait 42 1000",
         "discard 6000",
     ]);
     assert_eq!(fake::log_lines().iter().filter(|(_, t)| t.contains("no table")).count(), 1);
@@ -196,6 +271,29 @@ fn trace_keeps_a_state_per_list() {
     assert_eq!(t.effect_lines(b), "");
     assert_eq!(t.calls().len(), 10, "{:?}", t.calls());
     assert_eq!(t.calls()[0], trace::Call::ListBegin { desc: MkwVkEngListDesc::default(), list: a });
+}
+
+#[test]
+fn trace_submit_ends_ownership_and_wait_returns_true() {
+    let t = Trace::new();
+    let l = t.list_begin(&MkwVkEngListDesc::default());
+    t.bind_program(l, 0x8400_0000, 1 << 5);
+    t.dispatch(l, 1, 1, 1);
+    t.list_end(l);
+    let f1 = t.list_submit(l, 0x9000_0000);
+    assert_eq!(f1, 1);
+    // (mutations after list_submit do not touch the submitted list)
+    t.barrier(l, 0xf);
+    t.dispatch(l, 2, 2, 2);
+    assert_eq!(t.list_submit(l, 0x9000_0000), 0, "resubmitting ended list returns 0");
+    assert!(t.wait(f1, 1234));
+    assert_eq!(
+        t.ops_lines(l),
+        "D 0 p=84000000 a=1,1,1,0 b=ef46db3751d8e999 pc=ef46db3751d8e999 ff=0 rt=0 vb=0 c=1\n\
+         Q end\n\
+         Q submit 90000000\n"
+    );
+    assert_eq!(t.calls().last(), Some(&trace::Call::Wait { value: 1, timeout_ns: 1234 }));
 }
 
 /// The harness's case blocks as the NVN side writes them (tests/engine_diff/FORMAT.txt; these cases and their output
@@ -375,7 +473,7 @@ fn state_object(w: &[&str]) -> StateObject {
 fn effect(c: &Case) -> (&'static str, String) {
     let t = Trace::new();
     let l = t.list_begin(&MkwVkEngListDesc::default());
-    let (mut prog, mut x0, mut op) = (0, 0, None);
+    let (mut prog, mut x0, mut op, mut has_q, mut has_dispatch) = (0, 0, None, false, false);
     let (mut initial, mut stores) = (Vec::new(), Vec::new());
     let mut rt = Targets::default();
     for line in &c.inputs {
@@ -414,28 +512,77 @@ fn effect(c: &Case) -> (&'static str, String) {
                 let bytes: Vec<u8> = (0..w[2].len()).step_by(2).map(|i| hex(&w[2][i..i + 2]) as u8).collect();
                 t.push_constants(l, hex(w[1]) as u32, &bytes);
             }
-            ("prog", 2) => prog = hex(w[1]),
+            ("prog", 2) => {
+                prog = hex(w[1]);
+                t.bind_program(l, prog, 1 << 5);
+            }
             ("op", 3) => {
                 let f: Vec<u64> = w[2].split(',').map(hex).collect();
-                op = Some(match (w[1], f.len()) {
+                match (w[1], f.len()) {
                     ("dispatch", 4) => {
-                        Args { op: 0, x: f[0] as u32, y: f[1] as u32, z: f[2] as u32, indirect: f[3], ..Args::default() }
+                        has_dispatch = true;
+                        let indirect = f[3];
+                        if indirect == 0 {
+                            t.dispatch(l, f[0] as u32, f[1] as u32, f[2] as u32);
+                        } else {
+                            assert_eq!((f[0], f[1], f[2]), (0, 0, 0));
+                            t.dispatch_indirect(l, indirect);
+                        }
+                        op = Some(Args {
+                            op: 0,
+                            x: f[0] as u32,
+                            y: f[1] as u32,
+                            z: f[2] as u32,
+                            indirect,
+                            ..Args::default()
+                        });
                     }
-                    ("draw", 9) => Args {
-                        op: 1,
-                        count: f[0] as u32,
-                        instances: f[1] as u32,
-                        first: f[2] as u32,
-                        base_vertex: f[3] as u32,
-                        base_instance: f[4] as u32,
-                        primitive: f[5] as u32,
-                        index_type: f[6] as u32,
-                        index_address: f[7],
-                        indirect: f[8],
-                        ..Args::default()
-                    },
+                    ("draw", 9) => {
+                        op = Some(Args {
+                            op: 1,
+                            count: f[0] as u32,
+                            instances: f[1] as u32,
+                            first: f[2] as u32,
+                            base_vertex: f[3] as u32,
+                            base_instance: f[4] as u32,
+                            primitive: f[5] as u32,
+                            index_type: f[6] as u32,
+                            index_address: f[7],
+                            indirect: f[8],
+                            ..Args::default()
+                        });
+                    }
                     _ => bad_line(&c.name, line),
-                });
+                }
+            }
+            ("q", _) => {
+                has_q = true;
+                match w[1..] {
+                    ["barrier", flags] => t.barrier(l, hex(flags) as u32),
+                    ["signal", addr, value, mode] => t.event_signal(l, &MkwVkEngEvent {
+                        address: hex(addr),
+                        value: hex(value) as u32,
+                        mode: hex(mode) as u32,
+                    }),
+                    ["wait", addr, value, mode] => t.event_wait(l, &MkwVkEngEvent {
+                        address: hex(addr),
+                        value: hex(value) as u32,
+                        mode: hex(mode) as u32,
+                    }),
+                    ["counter", kind, addr] => t.report_counter(l, hex(kind) as u32, hex(addr)),
+                    ["copy", src, dst] => t.copy_texture(l, hex(src), hex(dst), &[]),
+                    ["copy", src, dst, bytes] => {
+                        assert!(bytes.len().is_multiple_of(2));
+                        let regions: Vec<u8> =
+                            (0..bytes.len()).step_by(2).map(|i| hex(&bytes[i..i + 2]) as u8).collect();
+                        t.copy_texture(l, hex(src), hex(dst), &regions);
+                    }
+                    ["submit", queue] => {
+                        t.list_submit(l, hex(queue));
+                    }
+                    ["end"] => t.list_end(l),
+                    _ => bad_line(&c.name, line),
+                }
             }
             ("mem", 3) => initial.extend(
                 (0..w[2].len()).step_by(2).map(|i| (hex(w[1]) + i as u64 / 2, hex(&w[2][i..i + 2]) as u8)),
@@ -444,6 +591,12 @@ fn effect(c: &Case) -> (&'static str, String) {
             ("x0", 2) => x0 = hex(w[1]),
             _ => bad_line(&c.name, line),
         }
+    }
+    if has_q {
+        return ("q_lines", t.ops_lines(l));
+    }
+    if has_dispatch {
+        return ("dispatch", t.ops_lines(l));
     }
     if let Some(a) = op {
         return (if a.op == 0 { "dispatch" } else { "draw" }, t.op_line(l, &a, prog));
@@ -472,8 +625,8 @@ fn trace_matches_golden() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join(""));
-    // (the golden's corners all reached: state cases, a dispatch, draws, stores)
-    for (kind, least) in [("state", 4), ("dispatch", 1), ("draw", 2), ("stores", 1)] {
+    // (the golden's corners all reached: state cases, dispatches, draws, q_lines, stores)
+    for (kind, least) in [("state", 4), ("dispatch", 3), ("draw", 2), ("q_lines", 2), ("stores", 1)] {
         assert!(kinds.get(kind).copied().unwrap_or(0) >= least, "{kinds:?}");
     }
 }

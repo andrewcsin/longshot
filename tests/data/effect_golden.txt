@@ -21,11 +21,18 @@
 #   prog <hex>                                  the op's program identity
 #   op dispatch <x>,<y>,<z>,<indirect>          (hex)
 #   op draw <count>,<instances>,<first>,<base_vertex>,<base_instance>,<primitive>,<index_type>,<index_address>,<indirect>
+#   q barrier <flags>                           queue-order / compute-recording Q lines (hex)
+#   q signal <addr> <value> <mode>
+#   q wait <addr> <value> <mode>
+#   q counter <type> <addr>
+#   q copy <src> <dst> [<bytes>]
+#   q submit <queue>
+#   q end
 #   mem <addr> <bytes>                          the case's initial guest memory (a case's M line), bytes as hex pairs
 #   store <addr> <byte>                         one guest byte stored outside the stack, in order
 #   x0 <hex>                                    x0 after the case
-# What a case wants: with no op and no store, state_lines; with an op, op_line; with stores, the W lines and X.
-# A guest byte no mem line covers starts as 0.
+# What a case wants: with no op, q, or store, state_lines; with q lines, its D/Q lines in call order; with an op, op_line;
+# with stores, the W lines and X. A guest byte no mem line covers starts as 0.
 
 case empty_state
 want
@@ -146,4 +153,68 @@ W 20000000 bb
 W 20000002 77
 W 30000000 5
 X 1
+end
+
+# a program, three binds (uniform, storage, texture on stage 5), then a dispatch
+case dispatch_after_binds
+prog 84001000
+bind u 5 0 20001000 80
+bind s 5 2 30002000 1000
+bind t 5 1 abcdef01
+op dispatch 4,2,1,0
+want
+D 0 p=84001000 a=4,2,1,0 b=87cd587f71d2e484 pc=ef46db3751d8e999 ff=0 rt=0 vb=0 c=1
+end
+
+# an indirect dispatch: x,y,z are 0, indirect is the arguments' address
+case dispatch_indirect
+prog 84002000
+bind s 5 0 40000000 200
+op dispatch 0,0,0,50000000
+want
+D 0 p=84002000 a=0,0,0,50000000 b=af1c6ef28dc84e77 pc=ef46db3751d8e999 ff=0 rt=0 vb=0 c=1
+end
+
+# queue-order Q lines in call order between D lines: barrier, signal, wait, counter, copy, submit, end
+case q_lines
+prog 84003000
+bind s 5 0 60000000 100
+op dispatch 2,1,1,0
+q barrier f
+q signal 70000000 1 2
+q wait 70000000 1 0
+q counter 3 71000000
+q copy 80000000 81000000 0102030405060708
+op dispatch 0,0,0,72000000
+q end
+q submit 90000000
+want
+D 0 p=84003000 a=2,1,1,0 b=b30a6c699150a6e5 pc=ef46db3751d8e999 ff=0 rt=0 vb=0 c=1
+Q barrier f
+Q signal 70000000 1 2
+Q wait 70000000 1 0
+Q counter 3 71000000
+Q copy 80000000 81000000 814c43eb29646e14
+D 0 p=84003000 a=0,0,0,72000000 b=b30a6c699150a6e5 pc=ef46db3751d8e999 ff=0 rt=0 vb=0 c=1
+Q end
+Q submit 90000000
+end
+
+# zero values format as "0" (not empty or "0x0"), and empty copy regions hash to XXH64("")
+case q_zeros
+q barrier 0
+q signal 0 0 0
+q wait 0 0 0
+q counter 0 0
+q copy 0 0
+q end
+q submit 0
+want
+Q barrier 0
+Q signal 0 0 0
+Q wait 0 0 0
+Q counter 0 0
+Q copy 0 0 ef46db3751d8e999
+Q end
+Q submit 0
 end

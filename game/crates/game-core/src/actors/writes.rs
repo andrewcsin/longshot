@@ -24,8 +24,9 @@
 //! Each is taken at most once, by one thread: a ticket per pending write, compare-and-swapped. A ticket is
 //! `(epoch << 2) | state`: a site takes a waiting ticket of its own table's epoch, so a site still holding an older
 //! table (whose epoch the ticket no longer has) never takes a write the main thread handed on or dropped, and two sites
-//! never take one. A write joins a pending one of its actor only while that one is not published yet (the same
-//! frame's): a later frame's gets an entry of its own, made after the earlier ones at the same update.
+//! never take one. A later write joins its actor's pending one (one entry an actor, as one write): a published one is
+//! first taken back from its table, its waiting ticket compare-and-swapped as a site takes one, so that no site makes
+//! that table's entry without the new field; one a site took first is its update's, and the later write gets its own.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -309,9 +310,12 @@ struct Pending {
     age: i32,
     /// A hit's [`ActorWrite::tag`] (the main thread's only: the sites never see it).
     tag: u32,
+    /// Taken back from the table that held it, for a later write to join (its ticket left dropped, so no site takes
+    /// it): armed again in the next table, as a new one is.
+    withdrawn: bool,
 }
 
-const FREE: Pending = Pending { e: WriteEntry::ZERO, used: false, age: 0, tag: 0 };
+const FREE: Pending = Pending { e: WriteEntry::ZERO, used: false, age: 0, tag: 0, withdrawn: false };
 
 /// Writes made and dropped since the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -382,8 +386,8 @@ impl WriteQueue {
                 if !p.used {
                     return true;
                 }
-                if p.age < 0 {
-                    return false; // (new last time, not armed yet: it waits)
+                if p.age < 0 || p.withdrawn {
+                    return false; // (new last time, or taken back, not armed yet: it waits)
                 }
                 let s = self.tickets.at(i).load(Ordering::Acquire) & 3;
                 s == T_MADE || s == T_DROPPED
@@ -453,8 +457,8 @@ impl WriteQueue {
     fn reap(&mut self) {
         for i in 0..WRITES_MAX {
             let p = &mut self.pending[i];
-            if !p.used || p.age < 0 {
-                continue; // (not armed yet: its table could not be made last time)
+            if !p.used || p.age < 0 || p.withdrawn {
+                continue; // (not armed yet: its table could not be made last time, or it was taken back for a write)
             }
             let ticket = self.tickets.at(i);
             let s = ticket.load(Ordering::Acquire);
@@ -521,9 +525,11 @@ impl WriteQueue {
             if self.pending[i].age >= 0 && ticket.load(Ordering::Acquire) & 3 == T_TAKEN {
                 continue;
             }
-            if self.pending[i].age < 0 {
-                // (new: no site holds a table with this ticket in this epoch)
-                self.pending[i].age = 0;
+            if self.pending[i].age < 0 || self.pending[i].withdrawn {
+                // (new, or taken back from its table: no site holds a table with this ticket in this epoch)
+                let p = &mut self.pending[i];
+                p.age = p.age.max(0);
+                p.withdrawn = false;
                 ticket.store((self.epoch << 2) | T_WAITING, Ordering::Release);
             } else if let Err(now) = ticket.compare_exchange(
                 (was << 2) | T_WAITING,
@@ -542,10 +548,7 @@ impl WriteQueue {
             t.e[n] = self.pending[i].e;
             n += 1;
         }
-        // (an actor's entries in the order they were queued, the oldest first, so that a later write's field is made
-        // last: each table holds every waiting one, so the older one has been in more of them. Stable: one frame's of
-        // an actor, a write and its hits, keep their slots' order)
-        t.e[..n].sort_by_key(|e| (e.actor, core::cmp::Reverse(self.pending[e.ticket as usize].age)));
+        t.e[..n].sort_by_key(|e| e.actor);
         t.n = u32::try_from(n).expect("at most WRITES_MAX");
         if n == 0 {
             // (every one taken since the look above)
@@ -566,8 +569,9 @@ impl WriteQueue {
     }
 
     /// One write resolved to its actor now (by its handle in the list, or the address host code holds: a GameActor
-    /// there now) and merged into a pending write of the same actor not published yet (the later field wins), else
-    /// given its own: whether it was queued.
+    /// there now) and merged into a pending write of the same actor (the later field wins), taken back first from a
+    /// published table that holds it; one a site took is its update's, and the write gets its own: whether it was
+    /// queued.
     fn queue(&mut self, list: &ActorList, features: Features, w: &ActorWrite) -> bool {
         let what = w.kinds();
         if what.is_empty() {
@@ -611,18 +615,34 @@ impl WriteQueue {
         }
         let life = ptr(components, layout::LIFE_COMPONENT).unwrap_or(0);
         // (a hit and an air peak reset each in a slot of its own, with its own ticket: never merged into another write,
-        //  so neither waits on another field's success. And never into one a published table holds, waiting or not:
-        //  its actor's update can take that table's entry, without this field, until the next table is up, and the
-        //  field would never be made)
-        let mergeable = |p: &Pending| {
+        //  so neither waits on another field's success. One a published table holds is taken back from it first: its
+        //  waiting ticket compare-and-swapped to dropped, as a site takes one, so the actor's update never makes that
+        //  table's entry without this field, until the next table is up, and the field is lost. A site that took it
+        //  first wins: that one is its update's)
+        let (tickets, epoch) = (self.tickets, self.epoch);
+        let mergeable = |i: usize, p: &Pending| {
             p.used
                 && !(WriteKinds(p.e.what) | what).intersects(WriteKinds::DAMAGE | WriteKinds::AIR_PEAK)
-                && p.age < 0
                 && p.e.actor == address
                 && p.e.components == components
+                && (p.age < 0
+                    || p.withdrawn
+                    || tickets
+                        .at(i)
+                        .compare_exchange(
+                            (epoch << 2) | T_WAITING,
+                            (epoch << 2) | T_DROPPED,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_ok())
         };
-        let slot = match self.pending.iter().position(mergeable) {
-            Some(i) => i,
+        let slot = match (0..WRITES_MAX).find(|&i| mergeable(i, &self.pending[i])) {
+            Some(i) => {
+                let p = &mut self.pending[i];
+                p.withdrawn = p.age >= 0;
+                i
+            }
             None => {
                 // (WRITES_MAX pending: the API limits a frame's writes below it)
                 let Some(i) = self.pending.iter().position(|p| !p.used) else { return false };
@@ -638,6 +658,7 @@ impl WriteQueue {
                     age: -1,
                     // (a hit is never merged: its slot is its own, and so is its tag)
                     tag: w.tag,
+                    withdrawn: false,
                 };
                 self.npending += 1;
                 i
@@ -1277,8 +1298,13 @@ mod tests {
         let mut q = queue();
         q.epoch = 3;
         let put = |q: &mut WriteQueue, i: usize, what: WriteKinds, tag: u32, age: i32, state: u32| {
-            q.pending[i] =
-                Pending { e: WriteEntry { actor: ACTOR, what: what.bits(), ..WriteEntry::ZERO }, used: true, age, tag };
+            q.pending[i] = Pending {
+                e: WriteEntry { actor: ACTOR, what: what.bits(), ..WriteEntry::ZERO },
+                used: true,
+                age,
+                tag,
+                withdrawn: false,
+            };
             q.npending += 1;
             q.tickets.at(i).store((q.epoch << 2) | state, Ordering::Release);
         };
@@ -1328,7 +1354,7 @@ mod tests {
             ..WriteEntry::ZERO
         };
         let made = |q: &mut WriteQueue, i: usize, tag: u32| {
-            q.pending[i] = Pending { e, used: true, age: 0, tag };
+            q.pending[i] = Pending { e, used: true, age: 0, tag, withdrawn: false };
             q.npending += 1;
             q.tickets.at(i).store((q.epoch << 2) | T_MADE, Ordering::Release);
         };
@@ -1407,15 +1433,25 @@ mod tests {
         assert_eq!(q.counts().made, 1);
     }
 
-    #[test]
-    fn a_write_accepted_while_its_actors_entry_is_published_is_made_on_its_own_ticket() {
+    /// Actor 0, an Enemy_Keese with life 2 of 8 and a model shown, listed.
+    fn keese_with_a_model() -> (ActorList, u64) {
         world();
         put_actor(0, 1);
         put_life(0, "Enemy_Keese", 2, 8);
         let model = MISC + 0x600;
         fake::write_u64(components(0) + layout::MODEL.offset(), model);
         fake::write(model + layout::MODEL_SHOWN.offset(), &[1]);
-        let list = listed(&[0]);
+        (listed(&[0]), model)
+    }
+
+    /// The table published last, when one is up.
+    fn up(published: &Published) -> Option<&WriteTable> {
+        published.0.last().and_then(|t| t.as_deref())
+    }
+
+    #[test]
+    fn a_write_accepted_while_its_actors_entry_is_published_is_made() {
+        let (list, model) = keese_with_a_model();
         let h = Handle { id: 1, generation: 1 };
         let mut q = queue();
         let mut published = Published::default();
@@ -1424,24 +1460,86 @@ mod tests {
             published.0.push(t);
             true
         });
-        let first = published.last().entries()[0].ticket;
         // frame N+1: a hide of the same actor accepted (the API answered true) ...
         let hide = ActorWrite { shown: Some(false), ..ActorWrite::new(WriteTarget::Listed(h)) };
         assert!(q.queue(&list, features(), &hide));
-        // ... and, before the frame's table is up, the actor's update takes frame N's entry: the life alone
+        // ... and, before the frame's table is up, the actor's update reaches frame N's table
         site(published.0[0].as_deref().unwrap(), actor(0));
-        assert_eq!(life_now(actor(0)), Some(4));
         q.writes(&list, features(), &[], &mut |t| {
             published.0.push(t);
             true
         });
-        let t = published.0.last().unwrap().as_deref().expect("the hide still to make: a table up");
-        assert_eq!(t.n, 1, "frame N's write is made and reaped, the hide waits");
-        let e = t.entries()[0];
-        assert_eq!(WriteKinds(e.what), WriteKinds::SHOWN, "the hide alone");
-        assert_ne!(e.ticket, first, "on its own ticket");
-        site(t, actor(0));
+        if let Some(t) = up(&published) {
+            site(t, actor(0));
+        }
         assert_eq!(layout::MODEL_SHOWN.read(model), Some(0), "hidden");
+        assert_eq!(life_now(actor(0)), Some(4), "and its life written");
+        assert_eq!(q.counts().dropped, 0);
+    }
+
+    #[test]
+    fn a_later_frames_write_takes_the_waiting_one_back_from_its_table_and_joins_it() {
+        let (list, model) = keese_with_a_model();
+        let h = Handle { id: 1, generation: 1 };
+        let mut q = queue();
+        let mut published = Published::default();
+        // frame N: life 4, published and waiting
+        q.writes(&list, features(), &[life_write(1, 4)], &mut |t| {
+            published.0.push(t);
+            true
+        });
+        let first = published.last().entries()[0].ticket;
+        // frame N+1: life 6 and a hide, each joining it; the actor's update reaching frame N's table at any point
+        // after (before the frame's table is up, or between its tickets' hand-ons) makes nothing of it
+        let hide = ActorWrite { shown: Some(false), ..ActorWrite::new(WriteTarget::Listed(h)) };
+        assert!(q.queue(&list, features(), &life_write(1, 6)));
+        assert!(q.queue(&list, features(), &hide));
+        assert_eq!(q.room(), WRITES_MAX - 1, "one write: taken back, not a free slot");
+        site(published.0[0].as_deref().unwrap(), actor(0));
+        assert_eq!(life_now(actor(0)), Some(2), "frame N's entry is not made without the later fields");
+        q.writes(&list, features(), &[], &mut |t| {
+            published.0.push(t);
+            true
+        });
+        site(published.0[0].as_deref().unwrap(), actor(0));
+        let t = published.last();
+        assert_eq!(t.n, 1, "one entry for the actor");
+        let e = t.entries()[0];
+        assert_eq!((WriteKinds(e.what), e.value, e.ticket), (WriteKinds::LIFE | WriteKinds::SHOWN, 6, first));
+        site(t, actor(0));
+        assert_eq!(life_now(actor(0)), Some(6), "the later life");
+        assert_eq!(layout::MODEL_SHOWN.read(model), Some(0));
+        q.writes(&list, features(), &[], &mut |t| {
+            published.0.push(t);
+            true
+        });
+        assert_eq!(q.counts(), WriteCounts { made: 1, dropped: 0 });
+    }
+
+    #[test]
+    fn a_write_after_its_actors_update_took_the_published_one_gets_its_own() {
+        let (list, _) = keese_with_a_model();
+        let mut q = queue();
+        let mut published = Published::default();
+        q.writes(&list, features(), &[life_write(1, 4)], &mut |t| {
+            published.0.push(t);
+            true
+        });
+        let first = published.last().entries()[0].ticket;
+        // the actor's update took it first (made, and not reaped yet when the later write comes): it is its update's,
+        // and the later write is a write of its own
+        site(published.last(), actor(0));
+        assert_eq!(life_now(actor(0)), Some(4));
+        assert!(q.queue(&list, features(), &life_write(1, 6)));
+        q.writes(&list, features(), &[], &mut |t| {
+            published.0.push(t);
+            true
+        });
+        let t = published.last();
+        assert_eq!(t.n, 1);
+        assert_ne!(t.entries()[0].ticket, first, "on its own ticket");
+        site(t, actor(0));
+        assert_eq!(life_now(actor(0)), Some(6));
         q.writes(&list, features(), &[], &mut |t| {
             published.0.push(t);
             true
@@ -1450,40 +1548,83 @@ mod tests {
     }
 
     #[test]
-    fn a_later_frames_write_of_the_same_field_is_made_after_the_earlier_one_still_waiting() {
+    fn a_position_and_a_rotation_of_consecutive_frames_set_a_bodys_transform_whole() {
+        const P0: [f32; 3] = [1.0, 2.0, 3.0];
+        const R0: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        const P1: [f32; 3] = [4.0, 5.0, 6.0];
+        const R1: [f32; 9] = [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0];
+        for rotation_first in [false, true] {
+            // an actor with a main rigid body and no character controller; its frame copy P0/R0, which the setter
+            // leaves as it is
+            world();
+            put_actor(0, 1);
+            put_pos(0, P0);
+            let mut r = [0u8; 36];
+            put_floats(&mut r, &R0);
+            fake::write(actor(0) + layout::ROT.offset(), &r);
+            let (phys, bodies, body) = (MISC + 0x100, MISC + 0x200, MISC + 0x300);
+            fake::write_u64(components(0) + layout::PHYSICS.offset(), phys);
+            fake::write_u64(phys + layout::PHYSICS_BODIES.offset(), bodies);
+            fake::write_u64(bodies + layout::BODIES_MAIN.offset(), body);
+            let setter = 0x8e30_0000;
+            crate::locations::fake::set(Location::actors_bodySetTransform, setter);
+            let got = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let g2 = got.clone();
+            fake::add_function(setter, move |args| {
+                g2.borrow_mut().push((args[0], fake::read(args[1], 48)));
+                host_sys::call::CallResult::default()
+            });
+            let list = listed(&[0]);
+            let h = Handle { id: 1, generation: 1 };
+            let pos = ActorWrite { pos: Some(P1), ..ActorWrite::new(WriteTarget::Listed(h)) };
+            let rot = ActorWrite { rot: Some(R1), ..ActorWrite::new(WriteTarget::Listed(h)) };
+            let (n, n1) = if rotation_first { (rot, pos) } else { (pos, rot) };
+            let mut q = queue();
+            let mut published = Published::default();
+            // frame N's write and frame N+1's, neither taken before the actor's next update
+            for w in [n, n1] {
+                q.writes(&list, features(), &[w], &mut |t| {
+                    published.0.push(t);
+                    true
+                });
+            }
+            site(published.last(), actor(0));
+            let mut want = [0u8; 48];
+            put_floats(
+                &mut want,
+                &[R1[0], R1[1], R1[2], P1[0], R1[3], R1[4], R1[5], P1[1], R1[6], R1[7], R1[8], P1[2]],
+            );
+            let calls = got.borrow();
+            assert_eq!(calls.last(), Some(&(body, want.to_vec())), "rotation first: {rotation_first}");
+            q.writes(&list, features(), &[], &mut |t| {
+                published.0.push(t);
+                true
+            });
+            assert_eq!(q.counts(), WriteCounts { made: 1, dropped: 0 });
+        }
+    }
+
+    #[test]
+    fn actors_written_every_frame_and_not_updated_keep_one_slot_each() {
+        // two mods' 64 actors each, written every frame, frozen: their writes wait in 128 slots, and the rest stays
+        // room for other actors' writes and hits (what the API's admission reads)
+        const N: u64 = 128;
         world();
-        put_actor(0, 1);
-        put_life(0, "Enemy_Keese", 2, 8);
-        put_actor(1, 2);
-        put_life(1, "Enemy_Keese", 2, 8);
-        let list = listed(&[0, 1]);
-        let life_of = |k, life| {
-            let h = list.by_address(actor(k), 0).expect("listed").handle;
-            ActorWrite { life: Some(life), ..ActorWrite::new(WriteTarget::Listed(h)) }
-        };
+        for k in 0..N {
+            put_actor(k, u32::try_from(k).unwrap() + 1);
+        }
+        let list = listed(&(0..N).collect::<Vec<_>>());
+        let frame: Vec<ActorWrite> = (0..N)
+            .map(|k| {
+                let h = list.by_address(actor(k), 0).expect("listed").handle;
+                ActorWrite { pos: Some([1.0, 0.0, 0.0]), ..ActorWrite::new(WriteTarget::Listed(h)) }
+            })
+            .collect();
         let mut q = queue();
-        let mut published = Published::default();
-        // frame N: another actor's write in slot 0, this one's life 4 in slot 1; the other actor's update takes its own
-        q.writes(&list, features(), &[life_of(1, 3), life_of(0, 4)], &mut |t| {
-            published.0.push(t);
-            true
-        });
-        site(published.last(), actor(1));
-        // frame N+1: slot 0 is free again, and this actor's life 6 takes it, its frame N write still waiting
-        q.writes(&list, features(), &[life_of(0, 6)], &mut |t| {
-            published.0.push(t);
-            true
-        });
-        let t = published.last();
-        let values: Vec<_> = t.entries().iter().map(|e| (e.actor, e.value)).collect();
-        assert_eq!(values, [(actor(0), 4), (actor(0), 6)], "the frame N write first, in a higher slot");
-        site(t, actor(0));
-        assert_eq!(life_now(actor(0)), Some(6), "the later write wins");
-        q.writes(&list, features(), &[], &mut |t| {
-            published.0.push(t);
-            true
-        });
-        assert_eq!(q.counts(), WriteCounts { made: 3, dropped: 0 });
+        for _ in 0..2 * WRITE_FRAMES {
+            assert_eq!(q.writes(&list, features(), &frame, &mut |_| true), frame.len());
+            assert_eq!(q.room(), WRITES_MAX - frame.len());
+        }
     }
 
     #[test]

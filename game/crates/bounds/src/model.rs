@@ -285,6 +285,7 @@ pub fn compute(model: u64, out: u64, flags: u32, stack: u64, fz: i32) -> Result<
                 3 => Error::ClassFunction,
                 4 => Error::PerVertex,
                 5 => Error::Float,
+                7 => Error::Nan,
                 _ => Error::Other,
             });
         }

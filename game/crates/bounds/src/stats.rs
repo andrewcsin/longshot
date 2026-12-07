@@ -121,6 +121,7 @@ pub fn log(final_counts: bool) {
                 Error::ClassFunction => "class function",
                 Error::PerVertex => "per-vertex",
                 Error::Float => "float class",
+                Error::Nan => "nan",
                 Error::Path => "math path",
                 Error::Other => "other",
                 Error::Patch => "patched or unknown code",

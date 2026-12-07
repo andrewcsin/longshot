@@ -22,7 +22,9 @@ enum {
     BOUNDS_BOX_VALUE = 5,        /* a value for which the kernel cannot give the routine's exact bits and status bits;
                                     required under flush-to-zero for SPEC.md's flush boundary class (section 0) */
     BOUNDS_BOX_OTHER = 6,
-    BOUNDS_BOX_NREASONS = 7
+    BOUNDS_BOX_NAN = 7,          /* a word the call leaves (the box, the mesh box or the corners below the stack top) is
+                                    a NaN an operation made: main's lift gives x86's NaN bits there, not the Arm's */
+    BOUNDS_BOX_NREASONS = 8
 };
 
 typedef struct BoundsBoxCall {

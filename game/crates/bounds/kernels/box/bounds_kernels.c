@@ -377,6 +377,14 @@ INLINE Words translate(Words v, Words offset, int exact, Arithmetic *s)
     return v;
 }
 
+/* A NaN in lanes 0 to lanes - 1. */
+INLINE int has_nan(Words w, int lanes)
+{
+    int found = 0;
+    for (int k = 0; k < lanes; ++k) found |= is_nan_word(w[k]);
+    return found;
+}
+
 INLINE void pack_corners(uint32_t dest[6], Corners value)
 {
     memcpy(dest, &value.low, 12);
@@ -624,6 +632,12 @@ static int model_box(const BoundsBoxCall *call, BoundsBoxResult *res)
         total.high = take(total.high, mesh.high, 1, 0, &state);
     }
     if (state.boundary) return BOUNDS_BOX_VALUE;
+    /* No word the call leaves is a copied input: the corners and the offset's sums are results, the box and the mesh
+       box hold results and the start values. So a NaN among them is one an operation made (the box never takes one),
+       and the call is declined before anything is handed back. */
+    if (has_nan(total.low, 3) || has_nan(total.high, 3) || has_nan(mesh.low, 3) || has_nan(mesh.high, 3) ||
+        (boxes && (has_nan(last.low, 4) || has_nan(last.high, 4))))
+        return BOUNDS_BOX_NAN;
     pack_corners(res->box, total);
     res->fpsr = state.flags;
     res->meshes = n;

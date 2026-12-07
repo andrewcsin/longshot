@@ -25,12 +25,14 @@ enum Error {
     ClassFunction,
     PerVertex,
     Float,
+    /// A word the call leaves is a NaN an operation made (main's lift gives x86's NaN bits there).
+    Nan,
     Path,
     Other,
     NoLift,
     Patch,
 }
-const ERRORS: [Error; 11] = [
+const ERRORS: [Error; 12] = [
     Error::Gate,
     Error::Range,
     Error::Image,
@@ -38,6 +40,7 @@ const ERRORS: [Error; 11] = [
     Error::ClassFunction,
     Error::PerVertex,
     Error::Float,
+    Error::Nan,
     Error::Path,
     Error::Other,
     Error::NoLift,

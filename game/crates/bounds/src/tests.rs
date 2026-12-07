@@ -306,6 +306,48 @@ fn both_fresh_kernels_decline_a_product_that_rounds_up_under_fz() {
 }
 
 #[test]
+fn a_model_box_that_leaves_a_computed_nan_is_declined_and_one_it_drops_answered() {
+    let _lock = TEST.lock().unwrap();
+    let base = 1 << 36;
+    let corners = [1f32, 2., 3., 4., 1., 2., 3., 4.].map(f32::to_le_bytes);
+    let finished = [1f32, 2., 3., 1., 2., 3.].map(f32::to_le_bytes);
+    // the one bone's matrix has an infinite lane met by the local box's zero: inf x 0, a NaN the routine makes, in the
+    // corners and the mesh box it leaves (main's lift gives x86's NaN bits there): declined `nan`, nothing written
+    setup("1", base);
+    let mut c = populated_box(base);
+    let sp = c.x[31];
+    fake::write(base + 2300, &f32::INFINITY.to_le_bytes());
+    let out = fake::read(c.x[1], 24);
+    assert_eq!(fire(0, &mut c), 0);
+    assert!(fake::marks().is_empty());
+    assert_eq!(fake::read(c.x[1], 24), out);
+    end();
+    assert!(fake::log_lines().iter().any(|(_, s)| s.contains("bounds declines modelBox") && s.contains("nan")));
+
+    // two bones, the infinite lane in the first one's matrix: its NaN corner is never taken into the mesh box and the
+    // corners left are the last bone's, so no word the call leaves is a NaN: answered
+    setup("1", base);
+    let mut c = populated_box(base);
+    fake::write(base + 1900 + layout::MESH_MULTI as u64, &[1]);
+    fake::write(base + 1900 + layout::MESH_BONE_COUNT as u64, &2u16.to_le_bytes());
+    fake::write(base + 1900 + layout::MESH_BONES as u64, &(base + 2600).to_le_bytes());
+    fake::write(base + 2600, &[1, 0, 0, 0]);
+    fake::write(base + 2300 + 64, &f32::INFINITY.to_le_bytes());
+    fake::write(base + 2300 + 64 + 48, [1f32, 2., 3., 4.].map(f32::to_le_bytes).as_flattened());
+    assert_eq!(fire(0, &mut c), 1);
+    assert_eq!(fake::read(sp - layout::BOX_CORNERS, 32), corners.as_flattened());
+    assert_eq!(fake::read(sp - layout::BOX_FINISHED, 24), finished.as_flattened());
+    assert_eq!(fake::read(c.x[1], 24), finished.as_flattened());
+
+    // an ordinary call: answered as before
+    setup("1", base);
+    let mut c = populated_box(base);
+    assert_eq!(fire(0, &mut c), 1);
+    assert_eq!(fake::read(sp - layout::BOX_CORNERS, 32), corners.as_flattened());
+    assert_eq!(fake::read(c.x[1], 24), finished.as_flattened());
+}
+
+#[test]
 fn an_inaccessible_selected_matrix_declines_before_any_frame_or_record_store() {
     let _lock = TEST.lock().unwrap();
     let base = 1 << 36;

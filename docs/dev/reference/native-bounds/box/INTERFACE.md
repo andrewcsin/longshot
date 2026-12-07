@@ -66,6 +66,7 @@ Return **0** when the call is declined: nothing written anywhere, `res->why` = o
 | `BOUNDS_BOX_CLASS_FN` | a class table entry the routine asks is not the known function (SPEC.md 1.2) |
 | `BOUNDS_BOX_PER_VERTEX` | a mesh takes the per-vertex form (SPEC.md 3.3) |
 | `BOUNDS_BOX_VALUE` | a value for which the kernel cannot give the routine's exact bits or status bits; and, required, under `fz` = 1 a product or fused multiply-add of SPEC.md 2.1 whose exact value lies in the flush boundary class (SPEC.md section 0), in lanes 0 to 2 of any box under a matrix or in lane 3 of the last one (left below the stack top, SPEC.md 4.1) |
+| `BOUNDS_BOX_NAN` | (required, added 2026-12-07) a word the call leaves (the output box, the last mesh's box or the last corners below the stack top, SPEC.md 3 and 4.1) is a NaN an operation made: main's lift (since #2235, `LONGSHOT_FP_NATIVE`) gives x86's NaN bits there, not the Arm's of SPEC.md 0. None of those words is ever a copied input, so any NaN among them is one |
 | `BOUNDS_BOX_OTHER` | anything else |
 
 `VALUE` is optional except for the flush boundary class: there the Arm and Longshot's lift give different values (a zero

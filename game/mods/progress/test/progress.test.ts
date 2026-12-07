@@ -29,6 +29,20 @@ async function drawn(game: FakeGame): Promise<void> {
   }
 }
 
+/** Frames until the text on screen has `part`, which the window or the corner panel shows once the catalogue is read: the
+ *  read is paced by the real clock (READ_MS a frame), so no fixed count of frames is enough on every PC. Fails after 3000 */
+async function untilText(game: FakeGame, part: string): Promise<void> {
+  for (let i = 0; i < 3000; i++) {
+    if (game.ui.text().includes(part))
+      return;
+    await game.frames(1);
+  }
+  throw new Error(`"${part}" not on screen in 3000 frames: ` + game.ui.text().slice(0, 300));
+}
+
+/** Frames until the catalogue is read, which the corner panel shows by naming the area's lines */
+const catalogueRead = (game: FakeGame): Promise<void> => untilText(game, "feasible");
+
 /** A chest of Gerudo Valley's in the shipped catalogue, with nothing needed: Piece of Heart, Cliff Chest */
 const CLIFF_CHEST = "IsTreasureBoxOpen.15856256242099990922";
 const none = (): Values => ({ flags: new Map(), ids: new Map() });
@@ -200,6 +214,7 @@ export default {
   "F2 opens the window, which asks for a save on the title screen": async (game, assert) => {
     game.toTitle();
     await pressKey(game);
+    await untilText(game, "Load a save");
     assert.ok(game.ui.window(TITLE)?.open, "the window is open");
     assert.ok(game.ui.text().includes("Load a save"), game.ui.text());
     await pressKey(game);
@@ -209,7 +224,7 @@ export default {
   "in play, the window lists the story and the areas, and a chest opened shows done": async (game, assert) => {
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
-    await game.frames(300);
+    await catalogueRead(game);
     await drawn(game);
     assert.ok(/Gerudo Valley[\s\S]*feasible/.test(game.ui.text()), "the corner panel on entering the area: " + game.ui.text().slice(0, 300));
     // (the corner panel off: it names the same lines, so the window alone answers what follows)
@@ -233,8 +248,9 @@ export default {
     game.contentData({ texts: { USen: { "LocationMsg/Location.msbt": { GerudoValley: "Valley of the Gerudo" } } } });
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    await catalogueRead(game);
     game.setSetting("progress_corner", 0);
-    await game.frames(120);
+    await game.frames(1);
     await pressKey(game);
     const before = game.ui.text();
     assert.ok(before.includes("Valley of the Gerudo"), "the game's name: " + before.slice(0, 600));
@@ -259,8 +275,9 @@ export default {
   "a flag of the catalogue's that changes shows on the next frames, the game read whole only at a check or a load": async (game, assert) => {
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    await catalogueRead(game);
     game.setSetting("progress_corner", 0);
-    await game.frames(120);
+    await game.frames(1);
     await pressKey(game);
     assert.ok(game.ui.text().includes("Cliff Chest"), game.ui.text().slice(0, 600));
     // (no check told: flagsChanged alone, well before the window's next read)
@@ -275,9 +292,10 @@ export default {
   "a flag that changes on the frame after the first read shows without a check or a load": async (game, assert) => {
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
+    await catalogueRead(game);
     game.setSetting("progress_corner", 0);
     game.setSetting("progress_marks", false);
-    await game.frames(120);
+    await game.frames(1);
     // (the window's first read comes as it opens; the game's watch of the flags is set a frame after it)
     await game.frames(1);
     game.input.holdKey("F2");
@@ -295,7 +313,8 @@ export default {
     game.enterMap("GerudoValley");
     game.setFlag(CLIFF_CHEST, 0, { kind: "bool" });
     game.setSetting("progress_corner", 2);
-    await game.frames(300);
+    await catalogueRead(game);
+    await game.frames(1);
     const corner = (): boolean => game.ui.tree().some((r) => r.surface === "hud");
     assert.ok(corner(), "the corner panel shown in play");
     await pressKey(game);

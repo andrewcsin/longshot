@@ -16,7 +16,9 @@ from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (tests/srccut.py: python -I leaves this folder off the path)
 from srccut import block   # noqa: E402
+from compiler_command import compiler_command, parse_compiler   # noqa: E402
 
+RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -103,7 +105,7 @@ typedef int BOOL;
 #define SC_CLOSE 0xF060
 #define SC_SCREENSAVE 0xF140
 #define SCF_ISSECURE 0x00000001
-#define SPI_GETSCREENSAVESECURE 0x0071
+#define SPI_GETSCREENSAVESECURE 0x0076
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
 static int forwarded;
 static UINT forwarded_msg;
@@ -150,7 +152,6 @@ int main(void) {
     (void)DefWindowProcW;
     (void)fullscreen; (void)framed_fullscreen; (void)renderer;
     (void)hos_fullscreen_refuses_command; (void)IsIconic; (void)GetForegroundWindow; (void)SystemParametersInfoA;
-    (void)forwarded_lp;   /* (the WM_SYSCHAR checks do not read it; clang's -Wunused-but-set-global would mind) */
 @@CHECKS@@
     return 0;
 }
@@ -160,28 +161,31 @@ int main(void) {
 def run_syschar(cc, case_text, def_proc, label, tmp):
     """Compile one window procedure's WM_SYSCHAR case alone and check what reaches DefWindowProc"""
     checks = r'''
+    const LPARAM alt_press = (1 << 29) | 1;   /* Alt context and a repeat count of one */
+    const LPARAM space_lp = alt_press | (0x39 << 16);
     forwarded = 0;
-    CHECK(call(NULL, WM_SYSCHAR, 'w', 0) == 0);   /* Alt+letter plays no sound */
+    CHECK(call(NULL, WM_SYSCHAR, 'w', alt_press | (0x11 << 16)) == 0);   /* Alt+letter plays no sound */
     CHECK(forwarded == 0);
     forwarded = 0;
-    CHECK(call(NULL, WM_SYSCHAR, '1', 0) == 0);   /* Alt+digit plays no sound either */
+    CHECK(call(NULL, WM_SYSCHAR, '1', alt_press | (0x02 << 16)) == 0);   /* Alt+digit plays no sound either */
     CHECK(forwarded == 0);
     forwarded = 0;
-    CHECK(call(NULL, WM_SYSCHAR, '.', 0) == 0);   /* nor Alt+punctuation */
+    CHECK(call(NULL, WM_SYSCHAR, '.', alt_press | (0x34 << 16)) == 0);   /* nor Alt+punctuation */
     CHECK(forwarded == 0);
     forwarded = 0;
-    CHECK(call(NULL, WM_SYSCHAR, ' ', 0) == default_result);   /* Alt+Space still opens the window's menu */
-    CHECK(forwarded == 1 && forwarded_msg == WM_SYSCHAR && forwarded_wp == ' ');
+    CHECK(call(NULL, WM_SYSCHAR, ' ', space_lp) == default_result);
+    CHECK(forwarded == 1 && forwarded_msg == WM_SYSCHAR && forwarded_wp == ' ' && forwarded_lp == space_lp);
     forwarded = 0;
-    CHECK(call(NULL, WM_SYSCHAR, '\r', 0) == 0);   /* Alt+Enter's character, as before */
+    CHECK(call(NULL, WM_SYSCHAR, '\r', alt_press | (0x1C << 16)) == 0);
     CHECK(forwarded == 0);
-    printf("PASS: %s: Alt+letter is silent, Alt+Space and Alt+Enter still work\n", "@@LABEL@@");
+    printf("PASS: %s: Alt+Space's character is forwarded and other Alt characters, including Enter, are consumed\n",
+           "@@LABEL@@");
 '''.replace("@@LABEL@@", label)
     source = SYS_FIXTURE.replace("@@CASE@@", case_text).replace("@@DEF@@", def_proc).replace("@@CHECKS@@", checks)
     c = Path(tmp) / ("syschar-%s.c" % def_proc)
-    exe = Path(tmp) / ("syschar-%s" % def_proc)
+    exe = Path(tmp) / ("syschar-%s.exe" % def_proc)
     c.write_text(source, encoding="utf-8")
-    subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+    subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
 
@@ -201,17 +205,20 @@ def run_syscommand(cc, case_text, def_proc, label, tmp):
 '''.replace("@@LABEL@@", label)
     source = SYS_FIXTURE.replace("@@CASE@@", case_text).replace("@@DEF@@", def_proc).replace("@@CHECKS@@", checks)
     c = Path(tmp) / ("syscommand-%s.c" % def_proc)
-    exe = Path(tmp) / ("syscommand-%s" % def_proc)
+    exe = Path(tmp) / ("syscommand-%s.exe" % def_proc)
     c.write_text(source, encoding="utf-8")
-    subprocess.run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+    subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--cc", default="gcc")
+    p.add_argument("--cc")
     a = p.parse_args()
-    check_windows(a.cc)
+    cc = parse_compiler(a.cc) if a.cc is not None else compiler_command("CC", "gcc", "clang")
+    if not cc or not cc[0]:
+        raise SystemExit("missing C compiler (set CC or install gcc or clang)")
+    check_windows(cc)
     check_linux()
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
     fn = block(hid, "static int kmap_down(")
@@ -220,9 +227,9 @@ def main():
         raise SystemExit("nn_hid.c: the bound keys no longer go through kmap_down")
     with tempfile.TemporaryDirectory(prefix="alt-enter-") as tmp:
         c = Path(tmp) / "fixture.c"
-        exe = Path(tmp) / "fixture"
+        exe = Path(tmp) / "fixture.exe"
         c.write_text(FIXTURE.replace("@KMAP_DOWN@", fn), encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+        subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
 
 

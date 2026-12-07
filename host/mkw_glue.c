@@ -397,6 +397,7 @@ static int unwind_step(CONTEXT *ctx, StackRange s) {
 
 static LONG WINAPI report_crash(EXCEPTION_POINTERS *info) {
     record_exception(info);
+    hos_log_crash_begin();   /* (on Linux this is the signal handler: no line copied or locked from here) */
     EXCEPTION_RECORD *rec = info->ExceptionRecord;
     const uint64_t rip = info->ContextRecord->Rip;
     HMODULE mod = NULL;

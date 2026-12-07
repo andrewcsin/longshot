@@ -6,7 +6,10 @@ slow game disk busy. The writer now waits a little after a line and writes the l
 250 ms; 0 keeps the old timing; a queue half full goes out without the wait; a way out (log_flush) writes what waits, once; a
 flush that holds the write lock as the writer goes for it with a batch (forced by gates in the fixture's lock calls) hangs
 on neither lock; a way out flushing over and over while the writer takes its batches loses no line and writes none twice;
-HOS_LOG_SYNC=1 leaves each line to its caller and starts no writer. On Linux the same block over host/posix's SRW locks,
+HOS_LOG_SYNC=1 leaves each line to its caller and starts no writer; a crash report (log_crash_begin, report_crash's first
+step) writes the queue and then each line straight to the handle at once, with no copy, no allocation and no wait on a
+writer stuck in its write past 2 s (on Linux report_crash is the signal handler: a malloc there can wait forever on a
+heap's lock), and a flush never asks the thread's id (on Linux that registers the thread). On Linux the same block over host/posix's SRW locks,
 condition variables and threads (win32_posix.c).
 
 The cut does not depend on the block's platform guard, so --source can name an older hos_thread.c (main's, for one) to see
@@ -31,7 +34,7 @@ RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 # (each case's HOS_LOG_BATCH_MS; the batch case on a 1 s wait: its 120 ms of lines and checks stay well inside it on a busy runner)
 CASES = {"batch": "1000", "default": None, "off": "0", "burst": "2000", "flush": "2000", "order": "0", "race": "0",
-         "sync": "2000"}
+         "sync": "2000", "crash": "2000"}
 ENV = {"sync": {"HOS_LOG_SYNC": "1"}}
 
 
@@ -47,12 +50,16 @@ def main():
     a = p.parse_args()
     cc = parse_compiler(a.cc) or [a.cc]
     template = (ROOT / "tests/log_batch_test.c").read_text(encoding="utf-8")
-    fixture = template.replace("/* ACTUAL_LOG */", log_block(a.source.read_text(encoding="utf-8")))
+    block = log_block(a.source.read_text(encoding="utf-8"))
+    fixture = template.replace("/* ACTUAL_LOG */", block)
+    # (what an older hos_thread.c lacks: its case fails as such rather than the fixture not building)
+    features = ["-DLOG_CRASH=%d" % ("static void log_crash_begin(" in block)]
     failed = []
     with tempfile.TemporaryDirectory(prefix="longshot-log-batch-") as temp:
         c_file, exe = Path(temp) / "fixture.c", Path(temp) / "fixture.exe"
         c_file.write_text(fixture, encoding="utf-8")
-        cmd = cc + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-include", str(ROOT / "gpu/vk/compat/longshot_env.h")]
+        cmd = cc + features + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-include",
+                               str(ROOT / "gpu/vk/compat/longshot_env.h")]
         if os.name != "nt":   # (the game's POSIX layer, its own warnings not the fixture's)
             shim = Path(temp) / "posix.o"
             built = subprocess.run(cc + ["-std=gnu11", "-I", str(ROOT / "host/posix"), "-c", str(ROOT / "host/posix/win32_posix.c"),

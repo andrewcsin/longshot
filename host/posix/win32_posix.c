@@ -1332,7 +1332,9 @@ static void on_signal(int sig, siginfo_t *si, void *uctx) {
        (the legacy CRASH log's read/write interpretation stays unchanged). */
     rec.ExceptionInformation[13] = (ULONG_PTR)sig;
     rec.ExceptionInformation[14] = (ULONG_PTR)(intptr_t)si->si_code;
-    if (unhandled && unhandled(&ep) == EXCEPTION_CONTINUE_EXECUTION) {
+    /* (once: SetUnhandledExceptionFilter publishes it under handlers_mu, which a signal handler cannot take) */
+    const LPTOP_LEVEL_EXCEPTION_FILTER filter = __atomic_load_n(&unhandled, __ATOMIC_ACQUIRE);
+    if (filter && filter(&ep) == EXCEPTION_CONTINUE_EXECUTION) {
         context_to(uc, &ctx);
         return;
     }
@@ -1393,8 +1395,7 @@ ULONG RemoveVectoredExceptionHandler(void *h) {
 LPTOP_LEVEL_EXCEPTION_FILTER SetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER f) {
     pthread_mutex_lock(&handlers_mu);
     install_signals();
-    LPTOP_LEVEL_EXCEPTION_FILTER old = unhandled;
-    unhandled = f;
+    LPTOP_LEVEL_EXCEPTION_FILTER old = __atomic_exchange_n(&unhandled, f, __ATOMIC_ACQ_REL);
     pthread_mutex_unlock(&handlers_mu);
     return old;
 }

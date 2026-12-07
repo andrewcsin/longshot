@@ -257,11 +257,14 @@ static SRWLOCK log_lock = SRWLOCK_INIT, log_write_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE log_cv = CONDITION_VARIABLE_INIT;
 static char *log_q[2048];
 static int log_head, log_count;
-/* (both read outside the locks, by any thread: atomic, set once with release, read with acquire) */
-static LONG log_async = -1;
-static DWORD log_writer;   /* log_main's thread */
+/* (both read outside the locks, by any thread: atomic, set once with release, read with acquire. log_crash: a crash report
+   is being written, log_crash_begin) */
+static LONG log_async = -1, log_crash;
 static LONG log_async_now(void) { return __atomic_load_n(&log_async, __ATOMIC_ACQUIRE); }
-static int log_on_writer(void) { return GetCurrentThreadId() == __atomic_load_n(&log_writer, __ATOMIC_ACQUIRE); }
+static LONG log_crash_now(void) { return __atomic_load_n(&log_crash, __ATOMIC_ACQUIRE); }
+/* (log_main's thread. Not GetCurrentThreadId: on Linux that registers a thread it meets first, an allocation, in a crash
+   report from a signal handler too) */
+static _Thread_local int log_on_writer;
 
 static int log_take_locked(char **out) {
     int n = 0;
@@ -319,7 +322,7 @@ static DWORD log_batch_ms(void) {
 static DWORD WINAPI log_main(void *p) {
     (void)p;
     static char *batch[2048];
-    __atomic_store_n(&log_writer, GetCurrentThreadId(), __ATOMIC_RELEASE);
+    log_on_writer = 1;
     for (;;) {
         AcquireSRWLockExclusive(&log_lock);
         while (!log_count) SleepConditionVariableSRW(&log_cv, &log_lock, INFINITE, 0);
@@ -356,8 +359,8 @@ static void log_drain_raw(void) {
 
 static void log_flush(void) {
     if (log_async_now() <= 0) return;
-    /* (a crash report on the writer itself, in its own write: it holds log_write_lock) */
-    if (log_on_writer()) { log_drain_raw(); return; }
+    /* (a crash report: no lock a stuck writer could hold; or the writer's own, in its write: it holds log_write_lock) */
+    if (log_crash_now() || log_on_writer) { log_drain_raw(); return; }
     static char *batch[2048];
     AcquireSRWLockExclusive(&log_write_lock);
     AcquireSRWLockExclusive(&log_lock);
@@ -367,36 +370,55 @@ static void log_flush(void) {
     ReleaseSRWLockExclusive(&log_write_lock);
 }
 
+/* (longshot) A crash report from here on: the queue, then every line, straight to the handle, with no allocation and no
+   lock that is waited for. On Linux report_crash runs in the signal handler, SIGABRT included: glibc aborts on a heap it
+   finds corrupt holding its arena's lock, and a line's copy (malloc) would wait on that lock forever, the report never
+   written and the game never ending; a writer stuck in a write holds log_write_lock as long. The writer may be in the
+   middle of a batch: it finishes first, at most 2 s (a write stuck on the disk), so the queue's lines come after it */
+static void log_crash_begin(void) {
+    __atomic_store_n(&log_crash, 1, __ATOMIC_SEQ_CST);
+    int got = 0;
+    if (!log_on_writer)   /* (by the clock: Windows' Sleep(1) can last a 15.6 ms tick, 2000 of them half a minute) */
+        for (const ULONGLONG until = GetTickCount64() + 2000; !(got = TryAcquireSRWLockExclusive(&log_write_lock)) &&
+                                                              GetTickCount64() < until;)
+            Sleep(1);
+    log_drain_raw();
+    if (got) ReleaseSRWLockExclusive(&log_write_lock);
+}
+
+#ifdef _WIN32   /* (the queue's lines when a crash comes before report_crash is set up, hos_commit_init; on Linux the shim's
+                   filter is report_crash's alone, which starts the crash report itself) */
 static LPTOP_LEVEL_EXCEPTION_FILTER log_prev_filter;
 
 static LONG WINAPI log_crash_filter(EXCEPTION_POINTERS *e) {
-    if (log_on_writer()) log_drain_raw();
-    else {
-        /* the writer may be in the middle of a batch: it finishes first (at most 2 s: a write stuck on the disk), then the
-           rest of the queue goes out (before: the queue was left unwritten whenever the writer was busy) */
-        int got = 0;
-        for (int i = 0; i < 2000 && !(got = TryAcquireSRWLockExclusive(&log_write_lock)); i++) Sleep(1);
-        log_drain_raw();
-        if (got) ReleaseSRWLockExclusive(&log_write_lock);
-    }
-    return log_prev_filter ? log_prev_filter(e) : EXCEPTION_CONTINUE_SEARCH;
+    log_crash_begin();
+    LPTOP_LEVEL_EXCEPTION_FILTER prev = __atomic_load_n(&log_prev_filter, __ATOMIC_ACQUIRE);
+    return prev ? prev(e) : EXCEPTION_CONTINUE_SEARCH;
 }
+#endif
 
 /* Lines are written by log_main, not by the thread that logs: a write that blocks (a console; the log file while the
    disk is busy: the render thread was seen held 140-310 ms in one line's write) holds no game thread. Nothing queued is
-   lost when the game ends or crashes: hos_fatal, report_crash/report_fatal (mkw_glue.c), log_crash_filter,
-   svcExitProcess, the window's close and the process's exit (atexit; on Linux ExitProcess, which ends with _exit) write
+   lost when the game ends or crashes: hos_fatal, report_crash/report_fatal (mkw_glue.c: log_crash_begin), Windows'
+   log_crash_filter, svcExitProcess, the window's close and the process's exit (atexit; on Linux ExitProcess, which ends with _exit) write
    the queue first. Linux and the Steam Deck too: there each line was written and flushed by the thread that logged it,
    the render thread's own lines included. HOS_LOG_SYNC=1: each line written by the thread that logs it, as files and
    pipes were before */
 static int log_queue(const char *line) {
+    if (log_crash_now()) {   /* (a crash report: as log_drain_raw, nothing copied, no stream lock) */
+        DWORD written;
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), line, (DWORD)strlen(line), &written, NULL);
+        return 1;
+    }
     LONG on_now = log_async_now();
     if (on_now < 0) {
         AcquireSRWLockExclusive(&log_lock);
         if (log_async < 0) {
             int on = !env_on("HOS_LOG_SYNC");
             if (on && !CreateThread(NULL, 0, log_main, NULL, 0, NULL)) on = 0;
-            if (on) log_prev_filter = SetUnhandledExceptionFilter(log_crash_filter);
+#ifdef _WIN32
+            if (on) __atomic_store_n(&log_prev_filter, SetUnhandledExceptionFilter(log_crash_filter), __ATOMIC_RELEASE);
+#endif
             if (on) atexit(log_flush);
             __atomic_store_n(&log_async, on, __ATOMIC_RELEASE);
         }
@@ -422,9 +444,11 @@ static int log_queue(const char *line) {
 #else
 static int log_queue(const char *line) { (void)line; return 0; }
 static void log_flush(void) {}
+static void log_crash_begin(void) {}
 #endif
 
 void hos_log_flush(void) { log_flush(); }
+void hos_log_crash_begin(void) { log_crash_begin(); }
 
 /* (longshot) A line's level as the log writes it: none for info, so the lines most of the log is stay as they were; "[trace] "
    after the thread's tag for the rest, which the launcher's log reads to show info and above unless asked for more */

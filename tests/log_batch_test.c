@@ -67,7 +67,27 @@ static void gated_acquire(SRWLOCK *l, int write_lock) {
     AcquireSRWLockExclusive(l);
     if (armed && write_lock && is_flusher) __atomic_store_n(&flusher_has, 1, __ATOMIC_RELEASE);
 }
-static LONG threads_started;
+/* (a crash report's lines: written to the handle, nothing copied, the thread's id never asked: on Linux that registers a
+   thread it meets first, an allocation) */
+static LONG threads_started, allocs, tids;
+__attribute__((unused)) static char *spy_strdup(const char *s) {
+    __atomic_add_fetch(&allocs, 1, __ATOMIC_ACQ_REL);
+    return strdup(s);
+}
+__attribute__((unused)) static void *spy_malloc(size_t n) {
+    __atomic_add_fetch(&allocs, 1, __ATOMIC_ACQ_REL);
+    return malloc(n);
+}
+__attribute__((unused)) static BOOL spy_WriteFile(HANDLE h, const void *p, DWORD n, DWORD *put, OVERLAPPED *ov) {
+    (void)h, (void)ov;
+    spy_append(p, n);
+    if (put) *put = n;
+    return TRUE;
+}
+__attribute__((unused)) static DWORD spy_GetCurrentThreadId(void) {
+    __atomic_add_fetch(&tids, 1, __ATOMIC_ACQ_REL);
+    return GetCurrentThreadId();
+}
 __attribute__((unused)) static HANDLE spy_CreateThread(void *attr, SIZE_T stack, LPTHREAD_START_ROUTINE fn, void *arg, DWORD flags,
                                                        DWORD *id) {
     __atomic_add_fetch(&threads_started, 1, __ATOMIC_ACQ_REL);
@@ -79,12 +99,21 @@ __attribute__((unused)) static HANDLE spy_CreateThread(void *attr, SIZE_T stack,
 #define fflush spy_fflush
 #define AcquireSRWLockExclusive(l) gated_acquire((l), (l) == &log_write_lock)
 #define CreateThread spy_CreateThread
+#undef _strdup   /* (host/posix/windows.h's, strdup) */
+#define _strdup spy_strdup
+#define malloc spy_malloc
+#define WriteFile spy_WriteFile
+#define GetCurrentThreadId spy_GetCurrentThreadId
 /* (log_main is a thread that never returns: its for (;;) has no return after it. GCC's C front end warns for a static function
    with no return statement at all, whatever its loop; clang, which builds the game, does not) */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type"
 /* ACTUAL_LOG */
 #pragma GCC diagnostic pop
+#undef GetCurrentThreadId
+#undef WriteFile
+#undef malloc
+#undef _strdup
 #undef CreateThread
 #undef AcquireSRWLockExclusive
 #undef fflush
@@ -121,7 +150,7 @@ static DWORD WINAPI watchdog(void *p) {
     const ULONGLONG end = GetTickCount64() + 10000;
     while (!__atomic_load_n(&watch_over, __ATOMIC_ACQUIRE) && GetTickCount64() < end) Sleep(10);
     if (!__atomic_load_n(&watch_over, __ATOMIC_ACQUIRE)) {
-        fprintf(stderr, "FAIL: the writer and a flush hung on each other's lock\n");
+        fprintf(stderr, "FAIL: the case hung on the log's locks\n");
         fflush(stderr);
         _exit(1);
     }
@@ -132,6 +161,17 @@ static int unwatch(HANDLE dog) {
     const int ok = WaitForSingleObject(dog, INFINITE) == WAIT_OBJECT_0;
     CloseHandle(dog);
     return ok;
+}
+
+/* (the crash case: a writer stuck in its write, log_write_lock held until the case lets it go) */
+static LONG stuck_held, stuck_go;
+__attribute__((unused)) static DWORD WINAPI stuck_writer(void *p) {
+    (void)p;
+    AcquireSRWLockExclusive(&log_write_lock);
+    __atomic_store_n(&stuck_held, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&stuck_go, __ATOMIC_ACQUIRE)) Sleep(1);
+    ReleaseSRWLockExclusive(&log_write_lock);
+    return 0;
 }
 
 /* (the race case: a way out flushing over and over while the writer takes its batches) */
@@ -214,10 +254,37 @@ static int run(const char *name) {
         for (int i = 0; i < 10; i++) CHECK(queue(i));
         Sleep(50);
         CHECK(out_size() == 0);
+        __atomic_store_n(&tids, 0, __ATOMIC_RELEASE);
         log_flush();   /* (as atexit, hos_fatal and the window's close do) */
         CHECK(same());
+        CHECK(__atomic_load_n(&tids, __ATOMIC_ACQUIRE) == 0);   /* (the thread's id not asked: on Linux the window's close is SDL's thread) */
         Sleep(2500);   /* (the writer's wait ends with nothing left to write) */
         CHECK(same());
+    } else if (!strcmp(name, "crash")) {   /* (HOS_LOG_BATCH_MS=2000: a crash report while the writer is stuck in a write) */
+#if LOG_CRASH
+        HANDLE dog = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
+        CHECK(dog);
+        for (int i = 0; i < 5; i++) CHECK(queue(i));
+        HANDLE stuck = CreateThread(NULL, 0, stuck_writer, NULL, 0, NULL);
+        CHECK(stuck);
+        while (!__atomic_load_n(&stuck_held, __ATOMIC_ACQUIRE)) Sleep(1);
+        __atomic_store_n(&allocs, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&tids, 0, __ATOMIC_RELEASE);
+        const ULONGLONG t0 = GetTickCount64();
+        log_crash_begin();   /* (report_crash's first step) */
+        CHECK(same());   /* (what was queued, out at once from this thread) */
+        CHECK(queue(5));   /* (a line of the report: straight out, after them) */
+        log_flush();   /* (report_crash's last: no wait on the stuck writer) */
+        CHECK(same());
+        CHECK(__atomic_load_n(&allocs, __ATOMIC_ACQUIRE) == 0 && __atomic_load_n(&tids, __ATOMIC_ACQUIRE) == 0);
+        CHECK(GetTickCount64() - t0 < 5000);   /* (the stuck writer waited for 2 s at most) */
+        __atomic_store_n(&stuck_go, 1, __ATOMIC_RELEASE);
+        CHECK(WaitForSingleObject(stuck, INFINITE) == WAIT_OBJECT_0);
+        CloseHandle(stuck);
+        CHECK(unwatch(dog));
+#else
+        CHECK(!"this hos_thread.c has no crash report mode (log_crash_begin)");
+#endif
     } else if (!strcmp(name, "sync")) {   /* (HOS_LOG_SYNC=1: the caller writes its line at once, and no writer starts) */
         char line[] = "[hos test] line 0\n";
         CHECK(!log_queue(line));

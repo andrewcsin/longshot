@@ -34,6 +34,8 @@ def source_contract():
     threads = (ROOT / "host/hos_thread.c").read_text(encoding="utf-8")
     report = block(glue, "static LONG WINAPI report_crash(")
     assert report.index("record_exception(info);") < report.index("GetModuleHandleExA(")
+    # (the report's lines straight to stderr, nothing copied or locked: on Linux report_crash is the signal handler)
+    assert report.index("record_exception(info);") < report.index("hos_log_crash_begin();") < report.index("hos_log(")
     assert 'if (code == 0xC0000374 || code == 0xC0000409) report_crash(info);' in glue
     assert 'SetUnhandledExceptionFilter(report_crash);' in glue
     assert 'AddVectoredExceptionHandler(1, commit_on_touch);' in glue

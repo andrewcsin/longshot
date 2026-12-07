@@ -553,6 +553,17 @@ fn what_was_turned_off_is_told_with_send_1_and_at_the_next_start() {
     assert!(shown.borrow()[0].starts_with("Frame generation is turned off"), "{:?}", shown.borrow());
 }
 
+#[test]
+fn a_settings_file_that_may_still_be_written_is_left() {
+    let started = store::now() - 60;
+    let (mut paths, file) = with_settings("fg-unsettled", SETTINGS_8X);
+    paths.keep_settings = true;
+    start_log(&paths.game);
+    crash::after_run(&paths, &Run { pid: 61, started, exit: Exit { code: None }, oom: false, end: crashed(started) })
+        .expect("a crash");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), SETTINGS_8X);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_that_cannot_be_rewritten_is_said_with_what_to_do() {

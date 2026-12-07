@@ -3,8 +3,9 @@
 The button prompts' font and size tables (host/prompts.c: build, own_sizes, sizes) are made again at each start and come
 out the same: each was written beside its file, flushed to the disk and renamed over it at every start, 1.8 MB with two
 disk flushes. Checked here: a first write makes the file (it decodes to the data); the same data again leaves the file as
-it was (its time unchanged, no .new beside it); other data, the same data at another size, or a file damaged since, is
-written again. hos_zs_write, the writer of content's merged size table and of the mod cache's archives, which count and
+it was (its time unchanged, no .new beside it); other data, the same data at another size, or a file damaged since (a
+byte of its data, a block's header, a byte after its last block), is written again, to its exact bytes; on POSIX, a FIFO
+at the file is written over, not opened and waited on. hos_zs_write, the writer of content's merged size table and of the mod cache's archives, which count and
 date what they write, writes the same data again.
 
 Compiles host/zs.c as it is, with third_party/zstd's decoder and host/romfs.c (zs.c reads the RomFS's dictionaries
@@ -102,8 +103,8 @@ def main():
         out.parent.mkdir()
         old = 1_000_000_000   # (2001: a time no write here gives the file)
 
-        def write(seed, n, *how):
-            run = subprocess.run([str(exe), rel, str(seed), str(n), *how], cwd=tmp, capture_output=True, text=True, timeout=60)
+        def write(seed, n, *how, timeout=60):
+            run = subprocess.run([str(exe), rel, str(seed), str(n), *how], cwd=tmp, capture_output=True, text=True, timeout=timeout)
             if run.returncode:
                 raise SystemExit("FAIL: seed %d, %d bytes: %s" % (seed, n, run.stderr.strip()))
             if Path(str(out) + ".new").exists():
@@ -139,6 +140,24 @@ def main():
         write(11, 262_144)
         if not rewritten():
             failed.append("a damaged file was not written again")
+        good = out.read_bytes()
+        raw = bytearray(good)
+        raw[10 + 3 + 131_072] ^= 1   # (the last block's header no longer says last: the game's decoder waits for another)
+        for what, bad in (("a block header changed", bytes(raw)), ("a byte after the last block", good + b"\0")):
+            out.write_bytes(bad)
+            aged()
+            write(11, 262_144)
+            if out.read_bytes() != good:
+                failed.append(what + ": not written again")
+        if hasattr(os, "mkfifo"):   # (POSIX: a FIFO at the file is written over, not opened and waited on)
+            out.unlink()
+            os.mkfifo(out)
+            try:
+                write(11, 262_144, timeout=10)
+                if out.is_fifo() or out.read_bytes() != good:
+                    failed.append("a FIFO at the file was not written over")
+            except subprocess.TimeoutExpired:
+                failed.append("a FIFO at the file held the write (10 s)")
         aged()
         write(11, 0)
         if not rewritten():
@@ -154,7 +173,7 @@ def main():
     if failed:
         print("FAIL: " + "; ".join(failed))
         return 1
-    print("hos_zs_keep, hos_zs_write: 9 writes, each written or left as it should")
+    print("hos_zs_keep, hos_zs_write: each write written or left as it should")
     return 0
 
 

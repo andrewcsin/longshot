@@ -22,6 +22,8 @@ void hos_log(const char *fmt, ...);
 #ifdef _WIN32
 #include <io.h>
 #else
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #define ZSTD_STATIC_LINKING_ONLY
@@ -340,14 +342,25 @@ static int zs_raw_block(FILE *out, const uint8_t *data, size_t k, int last) {
 /* 1 when path already holds data as hos_zs_write writes it: the same raw blocks, so the same bytes once decoded. The
    prompts' font and size tables are made again at each start and come out the same: read back (1.8 MB, most often from
    the system's cache), they need no write, no flush to the disk and no rename. Compared block by block as the file is
-   read, against the bytes zs_raw_head and zs_raw_block would write: no second copy, nothing decoded */
+   read, against the bytes zs_raw_head and zs_raw_block would write: no second copy, nothing decoded. Its length first: a
+   file of another length is written without a read, and nothing can follow the last block */
 static int zs_same(const char *path, const uint8_t *data, size_t n) {
     if (n >= 0xFFFFFFFFull) return 0;
+#ifdef _WIN32
     FILE *f = fopen(path, "rb");
+#else
+    struct stat st;   /* (a regular file only: a FIFO or a device there is not waited on, it is written over as before) */
+    const int fd = open(path, O_RDONLY | O_NONBLOCK);
+    FILE *f = fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) ? fdopen(fd, "rb") : NULL;
+    if (fd >= 0 && !f) close(fd);
+#endif
     if (!f) return 0;
-    uint8_t *got = (uint8_t *)malloc(131072), want[10];
+    const long long blocks = n ? (long long)((n + 131071) / 131072) : 1;   /* (an empty data's one block) */
+    uint8_t *got = NULL, want[10];
+    int same = fseek(f, 0, SEEK_END) == 0 && _ftelli64(f) == 10 + 3 * blocks + (long long)n && fseek(f, 0, SEEK_SET) == 0 &&
+               (got = (uint8_t *)malloc(131072)) != NULL;
     zs_raw_head_bytes(want, n);
-    int same = got && fread(got, 1, 10, f) == 10 && !memcmp(got, want, 10);
+    same = same && fread(got, 1, 10, f) == 10 && !memcmp(got, want, 10);
     size_t at = 0;
     while (same) {
         const size_t k = n - at < 131072 ? n - at : 131072;
@@ -356,7 +369,6 @@ static int zs_same(const char *path, const uint8_t *data, size_t n) {
         at += k;
         if (at == n) break;
     }
-    same = same && fgetc(f) == EOF;   /* (nothing after the last block) */
     fclose(f);
     free(got);
     return same;

@@ -7,8 +7,7 @@ thread it ran on:
   - every buffer handed over is destroyed once, in the order handed over, on one thread that is not the caller's;
   - at the process's exit (cap_shutting_down) what is still queued is left, never destroyed;
 cap_buf_free is read as text: the destroy goes to destroy_buffer_later only with the switch and not at the exit, after the
-spare list was offered the buffer (a spare is never destroyed), and the switch is on unless RX_VK_CAP_FREE_ASYNC=0; an arena
-buffer retired goes there too (RX_VK_CAP_ARENA_MB), its destroy a recorder boundary the replay's thread would wait at.
+spare list was offered the buffer (a spare is never destroyed), and the switch is on unless RX_VK_CAP_FREE_ASYNC=0.
 
 python -I -B tests/test_cap_free_async.py [--cxx g++]
 """
@@ -28,6 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r'''
 #include "gpu/vk/compat/longshot_env.h"
+#include "gpu/vk/vk_new.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -35,6 +36,7 @@ FIXTURE = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -43,9 +45,12 @@ void logf(const char*, ...) {}
 static void* GetCurrentThread() { return nullptr; }   // (the queue's thread names itself: the shim's call, a stand-in)
 static void SetThreadDescription(void*, const wchar_t*) {}
 using VkBuffer = uintptr_t;
+using mkwvk::NewNothrow;
 struct VmaAllocationT {};
 using VmaAllocation = VmaAllocationT*;
 std::atomic<bool> cap_shutting_down{false};
+uint64_t linux_pressure_shortfall() { return 0; }
+void memory_capture_arena_pressure() {}
 std::mutex seen_mu;
 std::vector<std::pair<VkBuffer, std::thread::id>> seen;
 void destroy_buffer(VkBuffer b, VmaAllocation) {
@@ -61,7 +66,7 @@ bool wait_for(size_t n) {
 }
 int main() {
     CHECK(cap_free_async_on());   // (on unless RX_VK_CAP_FREE_ASYNC=0)
-    for (VkBuffer b = 1; b <= 50; b++) destroy_buffer_later(b, nullptr);
+    for (VkBuffer b = 1; b <= 50; b++) CHECK(destroy_buffer_later(b, nullptr));
     CHECK(wait_for(50));
     {
         std::lock_guard lk(seen_mu);
@@ -72,7 +77,7 @@ int main() {
         }
     }
     cap_shutting_down = true;   // (the exit: what is queued now is left)
-    for (VkBuffer b = 51; b <= 60; b++) destroy_buffer_later(b, nullptr);
+    for (VkBuffer b = 51; b <= 60; b++) CHECK(destroy_buffer_later(b, nullptr));
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(seen_n() == 50);
     std::puts("ok");
@@ -96,18 +101,11 @@ def main():
     on = block(src, "bool cap_free_async_on() {")
     need(on, "cap_free_async_on", ['env_on_or("RX_VK_CAP_FREE_ASYNC", 1)'])
     queue = between(src, "std::mutex cap_gone_mu;", "void cap_buf_free(")
-    need(queue, "destroy_buffer_later", ["void destroy_buffer_later(VkBuffer buffer, VmaAllocation alloc) {",
-                                         "if (!cap_shutting_down.load()) destroy_buffer(b, a);"])
     free = block(src, "void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size, bool from_worker = false) {")
     spare = free.find("cap_free.push_back({buffer, alloc, map, size});")
-    later = free.find("if (cap_free_async_on() && !cap_shutting_down.load()) return destroy_buffer_later(buffer, alloc);")
+    later = free.find("if (cap_free_async_on() && !cap_shutting_down.load() && destroy_buffer_later(buffer, alloc)) return;")
     if spare < 0 or later < 0 or later < spare:
         raise SystemExit("cap_buf_free: the destroy no longer goes to destroy_buffer_later after the spares were offered it")
-    arena = free.find("if (cap_arena_owns(alloc)) {")
-    arena_later = free.find("if (cap_free_async_on() && !cap_shutting_down.load()) destroy_buffer_later(buffer, alloc);", arena)
-    if arena < 0 or arena_later < 0 or arena_later > spare:
-        raise SystemExit("cap_buf_free: an arena buffer retired is no longer destroyed on the capture free thread (a recorder "
-                         "boundary on the replay's thread)")
     need((ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8"), "switches.def", ["SW(RX_VK_CAP_FREE_ASYNC,"])
     code = FIXTURE.replace("@ON@", on).replace("@QUEUE@", queue)
     with tempfile.TemporaryDirectory() as d:

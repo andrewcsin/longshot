@@ -31,12 +31,16 @@ struct EngEvent {
     uint32_t position = 0;
 };
 
+enum EngEventKind : uint8_t { kEngEventSignal = 0, kEngEventWait = 1 };
+
 /// A memory or texture write mark recorded during an engine list's execution: texture written (a = const Texture*),
 /// or pages written (a = address, b = size)
 struct Mark {
     uint8_t kind = 0;
     uint64_t a = 0, b = 0;
 };
+
+enum EngMarkKind : uint8_t { kEngMarkTextureWritten = 0, kEngMarkMemoryStampGpu = 1 };
 
 /// A command list (MkwVkEngList, opaque to the game)
 struct EngList {
@@ -107,5 +111,18 @@ const MkwVkEngine& engine_table_raw();
 
 /// Whether a group of the port (its index in engine_api.cpp's kGroups) is on: RX_VK_ENGINE_PARTS names it, or is unset
 bool engine_group_on(uint32_t group);
+
+/// Submit a completed engine command list in its NVN queue's order; ends ownership of l and returns its fence value
+uint64_t list_submit(MkwVkEngList* l, uint64_t queue_object);
+/// Wait up to timeout_ns for the fence value returned by list_submit (1 reached, 0 timeout)
+int wait(uint64_t value, uint64_t timeout_ns);
+
+/// Replay hooks implemented in vk_replay.cpp and called by engine_submit.cpp
+uint64_t replay_engine_submit_q(EngList* l, uint64_t queue_object);
+int replay_engine_wait(uint64_t value, uint64_t timeout_ns);
+
+/// Scheduler hooks implemented in engine_submit.cpp and called by vk_replay.cpp
+uint64_t resolve_event_gpu(uint64_t address);
+void apply_marks(const EngList& l);
 
 } // namespace mkwvk::engine

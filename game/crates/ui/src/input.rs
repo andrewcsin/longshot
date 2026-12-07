@@ -425,16 +425,34 @@ pub struct Input {
     pub pointer_in: u64,
     /// The popped-out window with the system's focus (its key; 0: none): the keys and the text are its.
     pub focus_in: u64,
+    /// What was typed while another system window had the focus, in presents merged into this one ([`Input::absorb`]),
+    /// kept aside by that focus, in order: given back if a present merged later has that focus again, else never
+    /// delivered. The UI reads only `nav`, `keys` and `text`.
+    pub parked: Vec<Typed>,
+}
+
+/// Keys, text and navigation typed while one system window had the focus (`focus_in`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Typed {
+    /// The system window that had the focus ([`Input::focus_in`]).
+    pub focus_in: u64,
+    /// Its navigation ([`Input::nav`]).
+    pub nav: u32,
+    /// Its keys, in order ([`Input::keys`]).
+    pub keys: Vec<u16>,
+    /// Its typed text ([`Input::text`]).
+    pub text: String,
 }
 
 impl Input {
     /// This present's input over `earlier`, a present the UI did not take yet: what happened in that one (its presses,
     /// its moves, its keys and text, its wheel, its time) is kept in this one, never lost because the UI's thread was
     /// behind; the state (the pointer, the buttons held, the flags, the host) is this one's. What went to another place
-    /// than this one's is left out, as this one's would reach the wrong window: keys, text and navigation typed while
-    /// another system window had the focus (`focus_in`: a popped-out window's, or the game's), and presses and the wheel
-    /// over another (`pointer_in`; its releases are kept, so a press held ends): an Esc pressed in a popped-out window as
-    /// its mod brings it back is that window's pop-in, never a Back in the game's picture once the focus is back there.
+    /// than this one's does not reach this one's: keys, text and navigation typed while another system window had the
+    /// focus (`focus_in`: a popped-out window's, or the game's) are parked by that focus (given back when a later merged
+    /// present has it again: the focus away and back while the UI was behind loses nothing), and presses and the wheel
+    /// over another pointer target (`pointer_in`) are left out (its releases are kept, so a press held ends). So an Esc
+    /// pressed in a popped-out window as its mod brings it back is never a Back in the game's picture.
     pub fn absorb(&mut self, earlier: Input) {
         // (a release is kept wherever it was: a press held must still end)
         self.released |= earlier.released;
@@ -443,23 +461,36 @@ impl Input {
             self.wheel = [self.wheel[0] + earlier.wheel[0], self.wheel[1] + earlier.wheel[1]];
         }
         self.dt += earlier.dt;
-        if earlier.focus_in != self.focus_in {
-            if self.taken.is_none() {
-                self.taken = earlier.taken;
-            }
-            return;
-        }
-        self.nav |= earlier.nav;
-        if !earlier.keys.is_empty() {
-            let mut keys = earlier.keys;
-            keys.append(&mut self.keys);
-            self.keys = keys;
-        }
-        if !earlier.text.is_empty() {
-            self.text.insert_str(0, &earlier.text);
-        }
         if self.taken.is_none() {
             self.taken = earlier.taken;
+        }
+        // (the earlier present's own typing after what it had parked: oldest first)
+        let mut groups = earlier.parked;
+        groups.push(Typed { focus_in: earlier.focus_in, nav: earlier.nav, keys: earlier.keys, text: earlier.text });
+        let mut mine = Typed::default();
+        for g in groups {
+            if g.nav == 0 && g.keys.is_empty() && g.text.is_empty() {
+                continue;
+            }
+            let to = if g.focus_in == self.focus_in {
+                &mut mine
+            } else if let Some(i) = self.parked.iter().position(|p| p.focus_in == g.focus_in) {
+                &mut self.parked[i]
+            } else {
+                self.parked.push(Typed { focus_in: g.focus_in, ..Typed::default() });
+                self.parked.last_mut().expect("just pushed")
+            };
+            to.nav |= g.nav;
+            to.keys.extend(g.keys);
+            to.text.push_str(&g.text);
+        }
+        self.nav |= mine.nav;
+        if !mine.keys.is_empty() {
+            mine.keys.append(&mut self.keys);
+            self.keys = mine.keys;
+        }
+        if !mine.text.is_empty() {
+            self.text.insert_str(0, &mine.text);
         }
     }
 

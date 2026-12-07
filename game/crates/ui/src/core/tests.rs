@@ -3156,6 +3156,28 @@ fn an_esc_in_a_desktop_window_merged_into_a_later_present_with_the_game_focused_
 }
 
 #[test]
+fn text_typed_in_a_popped_out_window_survives_its_focus_going_away_and_back_while_presents_merge() {
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    let shown = Input { popouts: vec![Popout { key: POPPED, scale: 1.0, close: false }], ..can };
+    let typing = Input { focus_in: POPPED, ..shown.clone() };
+    // ("a" typed in its system window; the focus away to the game and back, all before the UI takes a present)
+    let first = Input { text: "a".into(), ..typing.clone() };
+    let mut away = Input { focus_in: 0, ..shown.clone() };
+    away.absorb(first);
+    assert_eq!((away.text.as_str(), away.parked.len()), ("", 1), "kept aside while the game has the focus");
+    let mut back = typing.clone();
+    back.absorb(away);
+    assert_eq!(back.text, "a", "given back with the focus");
+    assert!(back.parked.is_empty());
+    // (and a Back typed while the game had the focus is not carried into the popped-out window)
+    let mut game_back = Input { focus_in: 0, nav: navb::BACK, ..shown.clone() };
+    game_back.absorb(Input { text: "b".into(), ..typing.clone() });
+    let mut again = typing.clone();
+    again.absorb(game_back);
+    assert_eq!((again.nav, again.text.as_str()), (0, "b"), "the game's Back left out, the window's text kept");
+}
+
+#[test]
 fn a_slider_dragged_in_a_desktop_window_brought_back_shows_the_mods_value_again_with_no_change_told() {
     let mut u = Ui::new();
     window(&mut u);

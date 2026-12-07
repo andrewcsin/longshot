@@ -53,6 +53,8 @@ static void source_frame(Voice *v, const WB *w, int64_t s, float *out) { (void)v
 static void adpcm_seek(Voice *v, const WB *w) { (void)v; (void)w; }
 static int16_t adpcm_sample(Voice *v, const WB *w, int64_t s) { (void)v; (void)w; (void)s; return 0; }
 """]
+    if "static void fx_commit(void)" in source:   # (the mixes' effects at an update: tests/test_audio_effects.py)
+        actual.append("static void fx_commit(void) {}")
     # The merged renderer's command application also owns Aux state. Include its
     # production declarations/reset helpers without replacing the wave-buffer code.
     aux_start = source.index("typedef struct {", source.index("/* ---- Aux:"))

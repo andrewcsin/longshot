@@ -91,7 +91,7 @@ where things are.
 | `crates/game-sites` | The hook-site runtime and the frame phases |
 | `crates/game-core` | The game, typed: addresses, structs, game calls, game services, the core fixes |
 | `crates/cloth` | The Havok cloth on host kernels (`HOS_NATIVE_CLOTH`): the kernels' C++ (`kernels/`, written from [specs](../docs/dev/reference/native-cloth/README.md)) and the hooks on the `cloth.*` sites |
-| `crates/glue` | Native physics geometry kernels (`HOS_NATIVE_GLUE`) and the offline cloth damping kernel, written from [specs](../docs/dev/reference/native-glue/README.md) |
+| `crates/glue` | Native physics geometry kernels (`HOS_NATIVE_GLUE`, none wired since #2235) and the offline cloth damping kernel, written from [specs](../docs/dev/reference/native-glue/README.md) |
 | `crates/native-hook` | What a native area's hooks share (cloth's, and the areas after it): the registers at the site, checked guest memory, the float status, check mode's copies and compares, the counts and the declines' reasons ([its README](crates/native-hook/README.md)) |
 | `crates/native-build` | What the native areas' build scripts share: their kernels built with clang whatever C compiler the rest of the build uses, at the game's CPU level or, for a crate's own tests, the target's baseline |
 | `crates/occ-raster` | The software occlusion rasterizer and Hi-Z pyramid (f_808226e0) on host code (`HOS_NATIVE_OCC_RASTER`): an AVX2 / scalar kernel that gives the game's bits, and the hook on the `occ.raster` site |

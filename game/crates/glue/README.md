@@ -1,10 +1,28 @@
 # Physics glue hooks
 
 The [reference](../../../docs/dev/reference/native-glue/README.md) describes the behavioral kits and the
-provenance of the kernels. The engine installs each piece from `GROUPS` in `src/lib.rs`.
-The box transform and primary matrix-to-quaternion entry are wired. Damping is off while a stack-residue
-reader through guessed callers remains unresolved. Its site rows are removed, and its kernel and hooks
-remain buildable for offline tests.
+provenance of the kernels. The engine would install each piece from `GROUPS` in `src/lib.rs`.
+
+**No piece is wired since `main`'s #2235** (`LONGSHOT_FP_NATIVE`, `main` @ `fe0f4577d`): its lifted float code lost
+the per-operation NaN checks and got faster than each geometry kernel. Measured on an offline bench (`main`'s own
+object of the routine against this branch's kernel, 2,000 kit cases, 51 interleaved rounds, medians), in ns a call,
+the kernel alone against `main` @ `fe0f4577d`'s lift:
+
+| Piece | Entry | Kernel | Main | |
+| --- | --- | ---: | ---: | --- |
+| box transform | `boxTransform` | 48.07 | 33.21 | slower (48.07 against 33.21), left unwired |
+| matrix to quaternion | `matrixQuat` | 16.35 | 18.32 | slower (16.35, and about 7 for the float-control guard it needs, against 18.32), left unwired |
+| its second entry | `matrixQuatCopy` | 16.90 | 19.23 | slower (16.90, and about 7 for the float-control guard it needs, against 19.23), left unwired |
+| point under a QsTransform | `qsPoint` | 18.08 | 3.54 | slower (18.08 against 3.54), left unwired |
+
+The two quaternion entries' kernel alone is faster than the lift, but a hook must run it inside
+`native_hook::fp::at_default` (below, about 7 ns a call on the bench PC), and with that it is slower. Their site rows
+are removed, so the lifted routines pay no site flag check; `callbacks()` installs nothing and the shutdown summary is
+not written, whatever `HOS_NATIVE_GLUE` says. Damping is off while a stack-residue reader through guessed callers
+remains unresolved; its site rows are removed too. The kernels, the hooks and their tests stay: the tests drive each
+hook through the handler its mode would install.
+
+When a piece is wired again (its `wired` in `GROUPS` and its site row):
 
 - `HOS_NATIVE_GLUE=0` leaves the sites dormant and runs the lift.
 - The default runs each kernel on calls it can answer exactly. HOS_AB can toggle this path between calls.
@@ -47,9 +65,10 @@ call (none either for the unwired quaternion copy and point transform). So those
 reads. Check mode's copies of a destination go through the guarded `host_sys::mem::copy_out`, which fails instead of
 faulting. Damping is off and its reads were not audited; a wiring trial audits them first.
 
-## Hook timing
+## Hook timing (before #2235)
 
-The release callback harness used the builder's site code and 320 ordinary inputs per entry, in ns
+These rows were measured against `main` before #2235 and decided the wiring then; the table above replaces them. The
+release callback harness used the builder's site code and 320 ordinary inputs per entry, in ns
 per call. Each trial ran 51 interleaved rounds with total CPU below 10%. The quaternion copy row is
 the median of three trial medians. The point and quaternion copy entries were present for their
 timings. The box and primary quaternion entries were measured again with both slower sites removed.
@@ -63,15 +82,14 @@ row alone is within the harness's noise. Both rows need measuring again on this 
 
 | Entry | Main | Branch off | Branch on | Decision |
 | --- | ---: | ---: | ---: | --- |
-| `boxTransform` | 57.10 | 60.12 | 56.48 | Wired |
-| `matrixQuat` | 22.95 | 23.45 | 21.88 | Wired |
+| `boxTransform` | 57.10 | 60.12 | 56.48 | Wired then |
+| `matrixQuat` | 22.95 | 23.45 | 21.88 | Wired then |
 | `matrixQuatCopy` | 21.80 | 22.53 | 21.96 | slower (21.96 against 21.80), left unwired |
 | `qsPoint` | 18.19 | 19.06 | 27.13 | slower (27.13 against 18.19), left unwired |
 
-The unwired adapters and their kernels remain available for offline tests. Their site rows were
-removed, so the lifted routines incur no site flag check.
-
 ## In the game
+
+Both runs below were before #2235, with the box transform and the primary quaternion entry wired.
 
 - Check run (2026-12-06): all nine native areas merged, every native switch at `check`, child Market
   and child Kakariko, a few minutes each: 0 mismatches.

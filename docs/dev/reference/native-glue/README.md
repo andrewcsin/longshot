@@ -1,8 +1,20 @@
 # Native physics glue
 
-`HOS_NATIVE_GLUE` controls the box transform and primary matrix-to-quaternion entry.
-The [geometry kit](leaves/SPEC.md) also specifies the point transform and the second quaternion entry,
-which remain available for offline tests. The two quaternion entry points share one kernel.
+`HOS_NATIVE_GLUE` would control the geometry entries the [geometry kit](leaves/SPEC.md) specifies: the box transform,
+the two matrix-to-quaternion entries (one kernel) and the point transform. **None is wired since `main`'s #2235**
+(`main` @ `fe0f4577d`), whose lifted float code got faster than each kernel. In ns a call, the kernel alone against
+`main` @ `fe0f4577d`'s lift, offline bench:
+
+- box transform: slower (48.07 against 33.21), left unwired;
+- primary matrix-to-quaternion entry: slower (16.35, and about 7 for the float-control guard it needs, against 18.32),
+  left unwired;
+- second matrix-to-quaternion entry: slower (16.90, and about 7 for the float-control guard it needs, against 19.23),
+  left unwired;
+- point transform: slower (18.08 against 3.54), left unwired.
+
+The quaternion kernel alone is faster than the lift; a hook must enter it at the float control its proof had
+(`native_hook::fp::at_default`, about 7 ns a call), and with that it is slower. Their site rows are removed and the
+crate installs nothing; the kernels, the hooks and their tests remain for offline work and a later wiring.
 
 ## Provenance
 

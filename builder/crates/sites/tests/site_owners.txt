@@ -68,8 +68,6 @@ cloth.skin	core
 cloth.skinEnd	core
 cloth.bones	core
 cloth.bonesEnd	core
-glue.boxTransform	core
-glue.matrixQuat	core
 occ.raster	core
 occ.rasterEnd	core
 movie.frameCount	core

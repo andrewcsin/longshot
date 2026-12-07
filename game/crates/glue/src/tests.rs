@@ -55,22 +55,23 @@ fn map() {
     fake::write(HEAP + HALF, &bytes([0.5, 0.5]));
 }
 
-// The unwired callbacks only use the context. run_for_test requires a site ID to construct it.
+// The unwired callbacks only use the context. run_for_test requires a site ID to construct it: any site will do.
 fn offline_site() -> SiteId {
-    SiteId::by_name("glue.boxTransform").expect("wired test site")
+    SiteId::all().next().expect("a site")
 }
 
 fn bytes(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
     values.into_iter().flat_map(f32::to_le_bytes).collect()
 }
 
-fn run(site: &str, context: &mut Ctx) -> i32 {
-    if let Some((_, callback)) = callbacks().into_iter().find(|&(name, _)| name == site) {
-        return callback.run_for_test(SiteId::by_name(site).expect("site"), context);
-    }
+fn entry(site: &str) -> &'static crate::Entry {
+    crate::GROUPS.iter().flat_map(|group| group.entries).find(|entry| entry.name == site).unwrap()
+}
 
-    // Exercise unwired leaves through their handler. They use the context without inspecting the site ID.
-    let entry = crate::GROUPS.iter().flat_map(|group| group.entries).find(|entry| entry.name == site).unwrap();
+// No piece is wired (since main's #2235): each test drives a leaf through the handler its mode would install. They use
+// the context without inspecting the site ID.
+fn run(site: &str, context: &mut Ctx) -> i32 {
+    let entry = entry(site);
     assert!(!entry.wired);
     entry.handler(crate::mode(), false).run_for_test(offline_site(), context)
 }
@@ -120,7 +121,7 @@ fn each_entry_answers_and_declines() {
         assert_eq!(fake::read(OUT, expected.len()), expected, "{site}");
         assert_eq!(fake::marks().last(), Some(&(OUT, expected.len() as u64)));
     }
-    end();
+    stats::end_as_wired();
     let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
     assert!(lines.contains("matrix-quat: calls 4, answered 2, declined 2"), "{lines}");
     assert!(lines.contains("guest range call: calls 2"), "{lines}");
@@ -163,7 +164,7 @@ fn patched_or_unknown_code_runs_translated() {
             }
         }
     }
-    end();
+    stats::end_as_wired();
     let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join(
         "
 ",
@@ -183,7 +184,7 @@ fn check_mode_leaves_patched_code_to_the_translation() {
     // (no lifted function is added: a call that went on to compare would fail to run it)
     assert_eq!(run("glue.matrixQuat", &mut context([OUT, TRANSFORM, 0], true)), 0);
     assert_eq!(fake::read(OUT, VECTOR_BYTES), [0xa5; VECTOR_BYTES]);
-    end();
+    stats::end_as_wired();
     let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join(
         "
 ",
@@ -269,7 +270,7 @@ fn output_image_float_mode_and_kernel_declines_preserve_guest_memory() {
     assert_eq!(run("glue.matrixQuat", &mut ctx), 0);
     assert_eq!(fake::read(OUT, VECTOR_BYTES), [0; VECTOR_BYTES]);
     assert!(fake::marks().is_empty());
-    end();
+    stats::end_as_wired();
     let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
     for reason in ["FPCR", "output in the game image", "outside the kernel's exact class"] {
         assert!(lines.contains(reason), "{lines}");
@@ -301,7 +302,7 @@ fn check_keeps_lifted_bytes_and_detects_a_missing_store() {
     assert_eq!(answer, 1);
     assert_eq!(fake::read(OUT, VECTOR_BYTES), bytes(UNIT_QUAT));
     assert!(fake::marks().is_empty());
-    end();
+    stats::end_as_wired();
     let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
     assert!(lines.contains("matrix-quat check mismatch"), "{lines}");
     assert!(lines.contains("output byte"), "{lines}");
@@ -322,52 +323,61 @@ fn check_preserves_partial_box_aliasing() {
     let mut ctx = context([TRANSFORM, INPUT, INPUT + 8], true);
     assert_eq!(run("glue.boxTransform", &mut ctx), 1);
     assert_eq!(fake::read(INPUT + 8, BOX_BYTES), expected);
-    end();
+    stats::end_as_wired();
     let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
     assert!(lines.contains("box-transform: calls 1, answered 1, declined 0, compared 1, mismatches 0"), "{lines}");
 }
 
 #[test]
-fn disabled_install_and_ab_off() {
-    {
-        let _lock = setup("0");
-        assert!(callbacks().is_empty());
-    }
+fn ab_off_runs_the_lift() {
     let _lock = setup("1");
     map();
     fake::write(TRANSFORM, &bytes(IDENTITY));
-    fake::set_switch("HOS_AB", "HOS_NATIVE_GLUE=0");
-    let site = SiteId::by_name("glue.matrixQuat").unwrap();
-    let (_, callback) = callbacks().into_iter().find(|(name, _)| *name == "glue.matrixQuat").unwrap();
+    let callback = entry("glue.matrixQuat").ab.clone();
     fake::set_ab(SWITCH, Some(0));
-    assert_eq!(callback.run_for_test(site, &mut context([OUT, TRANSFORM, 0], false)), 0);
+    assert_eq!(callback.run_for_test(offline_site(), &mut context([OUT, TRANSFORM, 0], false)), 0);
     assert!(fake::marks().is_empty());
     fake::set_ab(SWITCH, None);
-    assert_eq!(callback.run_for_test(site, &mut context([OUT, TRANSFORM, 0], false)), 1);
+    assert_eq!(callback.run_for_test(offline_site(), &mut context([OUT, TRANSFORM, 0], false)), 1);
 }
 
 #[test]
-fn only_wired_geometry_entries_are_installed() {
-    for site in ["glue.matrixQuatCopy", "glue.qsPoint", "glue.damping", "glue.dampingStep", "glue.dampingEnd"] {
+fn no_glue_entry_is_installed() {
+    // Since main's #2235 its lift is faster than every geometry kernel, and damping is held: no site, no callback, and
+    // no report at the end, whatever the switch says.
+    for site in [
+        "glue.boxTransform",
+        "glue.matrixQuat",
+        "glue.matrixQuatCopy",
+        "glue.qsPoint",
+        "glue.damping",
+        "glue.dampingStep",
+        "glue.dampingEnd",
+    ] {
         assert!(SiteId::by_name(site).is_none(), "{site} would add a flag check to the lift");
     }
-    for mode in ["1", "check"] {
+    assert!(crate::GROUPS.iter().flat_map(|group| group.entries).all(|entry| !entry.wired));
+    for mode in ["0", "1", "check"] {
         let _lock = setup(mode);
-        let installed: Vec<_> = callbacks().into_iter().map(|(name, _)| name).collect();
-        assert_eq!(installed, ["glue.boxTransform", "glue.matrixQuat"]);
+        fake::set_switch("HOS_AB", "HOS_NATIVE_GLUE=0");
+        fake::set_switch("HOS_FRAME_COST", "1");
+        assert!(callbacks().is_empty(), "HOS_NATIVE_GLUE={mode}");
+        end();
+        assert!(fake::log_lines().is_empty(), "HOS_NATIVE_GLUE={mode}: {:?}", fake::log_lines());
     }
 }
 
 #[test]
-fn frame_cost_keeps_the_geometry_sites_counted() {
+fn frame_cost_counts_a_leaf_through_the_dispatcher() {
     let _lock = setup("1");
-    assert!(callbacks().iter().all(|(_, handler)| matches!(handler, Handler::C(_))));
-    fake::set_switch("HOS_FRAME_COST", "1");
-    assert!(callbacks().iter().all(|(_, handler)| matches!(handler, Handler::Shared(_))));
+    let leaf = entry("glue.matrixQuat").on.clone();
+    assert!(matches!(leaf, Handler::C(_)));
+    let counted = crate::counted(leaf);
+    assert!(matches!(counted, Handler::Shared(_)));
 
     map();
     fake::write(TRANSFORM, &bytes(IDENTITY));
-    assert_eq!(run("glue.matrixQuat", &mut context([OUT, TRANSFORM, 0], false)), 1);
+    assert_eq!(counted.run_for_test(offline_site(), &mut context([OUT, TRANSFORM, 0], false)), 1);
     assert_eq!(fake::read(OUT, VECTOR_BYTES), bytes(UNIT_QUAT));
 }
 
@@ -376,17 +386,16 @@ fn end_counts_live_and_finished_workers_once() {
     let _lock = setup("1");
     let (ready, wait_for_call) = mpsc::channel();
     let (stop, wait_for_stop) = mpsc::channel();
-    let _ = callbacks();
     let worker = std::thread::spawn(move || {
         assert_eq!(run("glue.matrixQuat", &mut context([OUTSIDE, TRANSFORM, 0], false)), 0);
         ready.send(()).unwrap();
         wait_for_stop.recv().unwrap();
     });
     wait_for_call.recv().unwrap();
-    end();
+    stats::end_as_wired();
     stop.send(()).unwrap();
     worker.join().unwrap();
-    end();
+    stats::end_as_wired();
     // Each thread adds its counts to the totals every 256 calls and when it exits, with no lock: a worker still running
     // at the first end has not added its one call yet, and the end after it exits counts that call once.
     let lines = fake::log_lines();
@@ -488,7 +497,7 @@ fn check_mode_predicts_at_the_default_and_runs_the_lift_at_the_game_threads_word
     assert_eq!(checked.3, Some(DEFAULT), "the prediction's kernel entered at the default control word");
     assert_eq!(LIFTED.load(Relaxed) & !0x3F, GAME_THREAD & !0x3F, "the lifted run at the game thread's word");
     assert_eq!(checked.2, GAME_THREAD, "the caller's word back");
-    end();
+    stats::end_as_wired();
     let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
     assert!(lines.contains("compared 1, mismatches 0"), "{lines}");
 }

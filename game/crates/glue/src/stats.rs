@@ -6,7 +6,7 @@ use native_hook::{
     stats::{Lines, Local, Totals},
 };
 
-use crate::{Piece, enabled_groups};
+use crate::{Group, Piece, enabled_groups};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Decline {
@@ -106,7 +106,7 @@ pub(crate) fn leaf_answer(piece: Piece) {
 fn flush() {
     LOCAL.with(|local| local.0.borrow_mut().flush(&TOTALS));
     if TOTALS.log_due() {
-        log(&snapshot());
+        log(&snapshot(), &enabled_groups().collect::<Vec<_>>());
     }
 }
 
@@ -165,10 +165,10 @@ fn snapshot() -> Counts {
     core::array::from_fn(|piece| core::array::from_fn(|count| TOTALS.get(piece, count)))
 }
 
-fn log(counts: &Counts) {
+fn log(counts: &Counts, groups: &[&Group]) {
     let mode = if crate::mode() == Mode::Check { "check" } else { "1" };
     let mut lines = Lines::new(format!("glue (HOS_NATIVE_GLUE={mode})"));
-    for group in enabled_groups() {
+    for group in groups {
         let piece = group.piece;
         let row = &counts[piece as usize];
         let answered = row[..FIRST_REASON].iter().sum::<i64>();
@@ -200,9 +200,21 @@ fn log(counts: &Counts) {
 }
 
 pub(crate) fn end() {
+    report(&enabled_groups().collect::<Vec<_>>());
+}
+
+/// The run's totals as `end` reports them, for every geometry piece as if it were wired (none is: the tests drive the
+/// unwired entries' hooks directly).
+#[cfg(test)]
+pub(crate) fn end_as_wired() {
+    let geometry = crate::GROUPS.iter().filter(|group| !matches!(group.piece, Piece::Damping)).collect::<Vec<_>>();
+    report(&geometry);
+}
+
+fn report(groups: &[&Group]) {
     let counts = snapshot();
-    log(&counts);
-    for group in enabled_groups() {
+    log(&counts, groups);
+    for group in groups {
         let piece = group.piece;
         let row = &counts[piece as usize];
         let mut table = Table::default();

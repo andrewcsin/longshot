@@ -61,12 +61,15 @@ struct Group {
     observers: &'static [(&'static str, SiteFn)],
 }
 
-// Each group owns its entries and observers. The two quaternion entries can be timed independently.
+// Each group owns its entries and observers. The two quaternion entries can be timed independently. No entry is wired
+// since main's #2235 (fe0f4577d): its lift got faster than each geometry kernel (ns a call, the kernel alone against
+// the lift, offline bench), so nothing is installed and the lift runs every call.
 const GROUPS: &[Group] = &[
     Group {
         piece: Piece::Box,
         entries: &[Entry {
-            wired: true,
+            // slower (48.07 against 33.21), left unwired
+            wired: false,
             name: "glue.boxTransform",
             on: Handler::C(leaves::box_transform::<false>),
             ab: Handler::C(leaves::box_transform::<true>),
@@ -78,14 +81,15 @@ const GROUPS: &[Group] = &[
         piece: Piece::MatrixQuat,
         entries: &[
             Entry {
-                wired: true,
+                // slower (16.35, and about 7 for the float-control guard it needs, against 18.32), left unwired
+                wired: false,
                 name: "glue.matrixQuat",
                 on: Handler::C(leaves::matrix_quat::<false>),
                 ab: Handler::C(leaves::matrix_quat::<true>),
                 check: leaves::check_matrix_quat,
             },
             Entry {
-                // The copy's lift is faster than its hook in the final release harness.
+                // slower (16.90, and about 7 for the float-control guard it needs, against 19.23), left unwired
                 wired: false,
                 name: "glue.matrixQuatCopy",
                 on: Handler::C(leaves::matrix_quat_copy::<false>),
@@ -98,7 +102,7 @@ const GROUPS: &[Group] = &[
     Group {
         piece: Piece::QsPoint,
         entries: &[Entry {
-            // The lifted point transform beats the native entry including its guards.
+            // slower (18.08 against 3.54), left unwired
             wired: false,
             name: "glue.qsPoint",
             on: Handler::C(leaves::qs_point::<false>),
@@ -183,8 +187,12 @@ fn counted(handler: Handler) -> Handler {
 /// The engine installs these at startup. The whole-function checks run the lift through the entry itself.
 #[must_use]
 pub fn callbacks() -> Vec<Callback> {
-    let mode = mode_at_call();
     let mut callbacks = Vec::new();
+    // (with no piece wired the switch is not announced: nothing it names runs)
+    if enabled_groups().next().is_none() {
+        return callbacks;
+    }
+    let mode = mode_at_call();
     if mode != Mode::Off {
         // The plan is fixed before the guest starts. The selected A/B callbacks still read
         // the live side on every call.
@@ -205,7 +213,7 @@ pub fn callbacks() -> Vec<Callback> {
 
 /// Flush the calling thread's counters and report the run's totals.
 pub fn end() {
-    if mode() != Mode::Off {
+    if enabled_groups().next().is_some() && mode() != Mode::Off {
         stats::end();
     }
 }

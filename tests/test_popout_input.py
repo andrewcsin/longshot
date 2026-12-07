@@ -9,8 +9,11 @@ window instead, so:
 - the renderer (vk_ui.cpp ui_tick, a focused pop-out's keys) takes a repeat only of a list key and not while a Keybind
   listens, as repeat_keys does, so a held Down moves a list on and a held Enter confirms once.
 
-The two hosts' key handling and the renderer's loop are cut out of the sources and run with stand-ins. No window, SDL
-or game required.
+And on Linux, an event at the id of a pop-out window already gone (SDL2 sends a destroyed window's focus lost and leave
+as it goes) is taken away from the game window's switch (popout_event), where a close would end the game.
+
+The two hosts' key handling, Linux's popout_event and the renderer's loop are cut out of the sources and run with
+stand-ins. No window, SDL or game required.
 
 python -I -B tests/test_popout_input.py [--cc COMPILER] [--cxx COMPILER]
 """
@@ -101,6 +104,9 @@ static Pop pops[POP_MAX];
 void hos_sdl_text_input(void *window, int on) { (void)window, (void)on; }
 char *hos_sdl_clipboard(void) { return NULL; }
 void hos_sdl_free(void *p) { (void)p; }
+void *window = &fails;   /* (the game window: id 3) */
+static uint32_t game_id = 3;   /* (0: SDL cannot say) */
+uint32_t hos_sdl_window_id(void *w) { return w == window ? game_id : 0; }
 static void pop_focus_publish(void) {}
 static void hos_background_focus_changed(void) {}
 static uint32_t sdl_button_bit(int b) { return 1u << (b - 1); }
@@ -117,6 +123,13 @@ static void key(int keycode, int repeat) {
     e.type = HOS_SDL_EV_KEY_DOWN, e.key = keycode, e.repeat = repeat, e.window = 7;
     CHECK("Linux: a pop-out window's key is its own", popout_event(&e) == 1);
 }
+/* (whether popout_event takes an event of window id away from the game window's switch: 1 taken) */
+static int routed(int type, uint32_t id) {
+    HosSdlEvent e;
+    memset(&e, 0, sizeof e);
+    e.type = type, e.window = id;
+    return popout_event(&e);
+}
 int main(void) {
     Pop *p = &pops[2];
     p->w = &pops, p->id = 7;
@@ -132,6 +145,17 @@ int main(void) {
     p->nkeys = 0;
     key(SDLK_DOWN, 1);
     CHECK("Linux: still held after a read: its repeat again", p->nkeys == 1 && p->keys[0] == (MKW_VK_POPOUT_REPEAT | VK_DOWN));
+    /* (a pop-out window destroyed while it had the keyboard and the mouse: SDL2 sends its focus lost and leave at its id
+       as it goes, read after popouts_turn emptied its slot; a close at a gone id ends no game either) */
+    static const int gone[] = {HOS_SDL_EV_FOCUS_LOST, HOS_SDL_EV_MOUSE_LEAVE, HOS_SDL_EV_CLOSE};
+    for (size_t i = 0; i < sizeof gone / sizeof gone[0]; i++) {
+        CHECK("Linux: an event of a pop-out window already gone is no event of the game window's", routed(gone[i], 9) == 1);
+        CHECK("Linux: the game window's own event is its own", routed(gone[i], 3) == 0);
+    }
+    CHECK("Linux: an event of no window (quit) is the game's", routed(HOS_SDL_EV_QUIT, 0) == 0);
+    game_id = 0;
+    CHECK("Linux: when SDL cannot give the game window's id, every event not a pop-out's stays the game's",
+          routed(HOS_SDL_EV_FOCUS_LOST, 9) == 0);
     return fails ? 1 : 0;
 }
 '''
@@ -263,8 +287,9 @@ def main():
         failures.append(run(cxx + ["-std=c++20"], ".cpp", renderer, "renderer", tmp))
     failures = "".join(failures)
     if failures:
-        raise SystemExit(failures + "FAIL: a list key held in a popped-out window does not repeat as in the game's picture")
-    print("PASS: a list key held in a popped-out window repeats as in the game's picture (Windows' and Linux's hosts, the renderer)")
+        raise SystemExit(failures + "FAIL: a popped-out window's input, above")
+    print("PASS: a list key held in a popped-out window repeats as in the game's picture (Windows' and Linux's hosts, the "
+          "renderer); on Linux, a gone pop-out's events are not the game window's")
 
 
 if __name__ == "__main__":

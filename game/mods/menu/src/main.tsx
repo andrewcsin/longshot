@@ -29,7 +29,7 @@ import type { ModsPlace } from "./mods.ts";
 import { TABS } from "./layout.ts";
 import { lay, st } from "./shared.ts";
 import type { Act, Go } from "./shared.ts";
-import { ChecklistRows, POWER_KEYS, PageRows, PickRows, press } from "./rows.tsx";
+import { ChecklistRows, POWER_KEYS, PageRows, PickRows } from "./rows.tsx";
 import { Asked, PowerQuestion, askSave, gameQuestion } from "./questions.tsx";
 import { ABOUT, AboutPage } from "./about.tsx";
 import { TabSearch, searchQuery, setSearch, useSearching } from "./search.tsx";
@@ -239,7 +239,8 @@ function Menu() {
     last.current = chosen;
   const next = menuOpen && whole.includes(chosen) ? TABS.find((tab) => !whole.includes(tab.key))?.key : undefined;
   const q = gameQuestion(status)
-    ?? (view.power ? <PowerQuestion p={view.power} save={status.save} go={go} /> : null)
+    // (never while the menu is closed: its effect, which quits or restarts, must not run then)
+    ?? (view.power && menuOpen ? <PowerQuestion p={view.power} save={status.save} go={go} /> : null)
     ?? (view.asking ? <Asked a={view.asking} go={go} /> : null);
   // (the menu closed: the power menu's dialog is over, and nothing follows its save)
   useEffect(() => {

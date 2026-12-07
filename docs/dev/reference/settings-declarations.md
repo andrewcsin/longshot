@@ -95,8 +95,8 @@ restart waiting, why an upscaler cannot run here) and `locked`, why it is locked
 them in its own words and `answer(yes)` replies.
 
 **Save.** The button `save` asks the game for an autosave (`game_core::save_now`). `status().save` says which request
-it is and how it went; `saved` only once the host wrote a `progress.sav`. The power menu's Save and Quit (or Restart)
-presses `quit` only then.
+it is and how it went; `saved` only once the host committed a `progress.sav` the game began after the request, with its
+caption. The power menu's Save and Quit presses `quit` only then, and its Save and Restart `restart`.
 
 **Texts.** A text is a key and its values, never finished words: a literal is its English (`"Off"`), a formatted one
 `{ "key": "%d of %d", "vars": [3, 9] }`, each value a number, a string or a text of its own. `settings-host` gives each

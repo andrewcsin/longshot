@@ -47,8 +47,6 @@ struct Host {
     marks: Vec<(u64, u64)>,
     log: Vec<(Level, String)>,
     now: i64,
-    /// `files::saves_published`.
-    saves_published: u32,
     cpu: i64,
     /// The kernel's part of `cpu`.
     sys: i64,
@@ -105,12 +103,6 @@ pub mod net;
 mod run;
 pub use run::quit_code;
 pub(crate) use run::{set_quit, switch_set};
-
-/// `files::saves_published`.
-#[must_use]
-pub fn saves_published() -> u32 {
-    with(|h| h.saves_published)
-}
 
 /// Empties this thread's stand-in: no memory, no log, the clock at 0, no network engine, no quit asked.
 pub fn reset() {

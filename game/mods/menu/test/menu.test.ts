@@ -1834,10 +1834,26 @@ export default {
     await game.frames(3);
     assert.ok(shows(game, "The game couldn't be saved now."));
     await press(game, "@no");
+    // (the menu closed in the update that brings the save: nothing quits)
     await quit();
-    game.menu.status({ save: { run: 2, state: "saved" } });
+    game.menu.status({ save: { run: 1, state: "saved" } });
+    game.menu.open(false);
     await game.frames(3);
-    assert.deepEqual(game.menu.asked, ["press save", "press save", "press quit"]);
+    game.menu.open(true);
+    await game.frames(3);
+    assert.deepEqual(game.menu.asked, ["press save", "press save"]);
+    // (cancelled, then asked again while the first save goes: the first one's end is not the second's)
+    game.menu.status({ save: { run: 2, state: "saving" } });
+    await quit();
+    await press(game, "@no");
+    game.menu.status({ save: { run: 3, state: "saving" } });
+    await quit();
+    game.menu.status({ save: { run: 3, state: "saved" } });
+    await game.frames(3);
+    assert.ok(!game.menu.asked.includes("press quit"), `quit on an earlier request: ${JSON.stringify(game.menu.asked)}`);
+    game.menu.status({ save: { run: 4, state: "saved" } });
+    await game.frames(3);
+    assert.equal(game.menu.asked.at(-1), "press quit");
   },
 
   "every tab and page: the keys light a labelled row whole, the pointer only its control": async (game: Game,

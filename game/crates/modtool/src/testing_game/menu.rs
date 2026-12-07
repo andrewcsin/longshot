@@ -434,10 +434,10 @@ impl api::services::host::SettingsAtStart for FakeAtStart {
 pub fn status(a: &J) -> Result<J, String> {
     bump();
     let save = a.get("save");
-    game_core::save_now::set_for_tests(
-        save.and_then(|s| s.get("run")).and_then(J::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0),
-        save.and_then(|s| s.get("state")).and_then(J::as_str).unwrap_or(""),
-    );
+    game_core::save_now::set_for_tests(save.map(|s| {
+        let run = s.get("run").and_then(J::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+        (run, s.get("state").and_then(J::as_str).unwrap_or(""))
+    }));
     *RESTART.lock().unwrap_or_else(PoisonError::into_inner) = a
         .get("restart")
         .and_then(J::as_array)
@@ -601,6 +601,7 @@ fn with<R>(f: impl FnOnce(&mut Tab) -> R) -> R {
 /// A new game's tab: empty, and no answers given yet.
 pub fn reset() {
     bump();
+    game_core::save_now::set_for_tests(None);
     host_sys::settings_link::fake_set(None, None);
     let _ = host_sys::settings_link::fake_take_actions();
     RESTART.lock().unwrap_or_else(PoisonError::into_inner).clear();

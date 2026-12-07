@@ -273,6 +273,13 @@ def limited(size, fn):
         resource.setrlimit(resource.RLIMIT_FSIZE, old)
 
 
+def saves(lib):
+    """hos_fs_save_progress: the latest progress.sav begun, and the latest committed with its caption"""
+    begun, done, at = ctypes.c_uint32(), ctypes.c_uint32(), ctypes.c_int64()
+    lib.hos_fs_save_progress(ctypes.byref(begun), ctypes.byref(done), ctypes.byref(at))
+    return begun.value, done.value
+
+
 def run_cases(lib, tmp, only):
     def new(case):
         return Fs(lib, tmp / case)
@@ -330,6 +337,29 @@ def run_cases(lib, tmp, only):
         finally:
             up.chmod(0o700)
         print("PASS (confined): the user folder's parent refused, as the sandbox does: Commit still publishes", flush=True)
+
+    f = new("which-save")
+    f.mount()
+    first = saves(lib)[0]
+    f.replace("slot_00/progress.sav", b"progress")
+    assert f.commit() == 0
+    assert saves(lib) == (first + 1, saves(lib)[1]) and saves(lib)[1] <= first, "(save): counted with no caption"
+    f.replace("slot_00/caption.sav", b"caption")
+    f.replace("slot_00/progress.sav", b"progress")   # (the same bytes: nothing to publish for it, still a save)
+    assert saves(lib)[1] <= first, "(save): counted before its Commit"
+    assert f.commit() == 0
+    assert saves(lib) == (first + 2, first + 2)
+    f.replace("option.sav", b"options")
+    assert f.commit() == 0
+    assert saves(lib) == (first + 2, first + 2), "(save): another file's Commit counted"
+    f.replace("slot_01/caption.sav", b"caption")
+    f.replace("slot_01/progress.sav", b"progress")
+    ctypes.c_int.in_dll(lib, "test_fail_renames").value = 100
+    assert f.commit() == ERROR and saves(lib)[1] == first + 2
+    ctypes.c_int.in_dll(lib, "test_fail_renames").value = 0
+    assert f.commit() == 0 and saves(lib)[1] == first + 3, "(save): a Commit that replays the journal"
+    f.unmount()
+    print("PASS (save): a save counts once committed with its caption, after a replay too; other commits do not", flush=True)
 
     f = new("c")
     (f.c / "option.sav").write_bytes(b"old")
@@ -454,6 +484,13 @@ def run_cases(lib, tmp, only):
     f.close(h)
     assert (f.c / "option.sav").read_bytes().startswith(b"direct")
     assert "using the committed folder" in f.text()
+    before = saves(lib)[0]
+    f.create("progress.sav")
+    f.create("caption.sav", 4)
+    h = f.open("progress.sav")
+    assert f.call("resize", h, 8) == 0 and f.write(h, b"progress", 0) == 0
+    f.close(h)
+    assert f.commit() == 0 and saves(lib) == (before + 1, before + 1), "(h): a save written in place"
     f.unmount()
     print("PASS (h): mount copy failure falls back to in-place writes", flush=True)
 

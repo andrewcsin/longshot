@@ -4,7 +4,7 @@
 
 import { Text, useEffect } from "longshot/ui";
 import type { UiNode } from "longshot/ui";
-import { Button, Note, Page, PageBody, Row, Section } from "longshot/ui/kit";
+import { Button, Column, Note, Page, PageBody, Row, Section } from "longshot/ui/kit";
 import * as host from "longshot/settings-host";
 import type { SettingsHostStatus } from "longshot/settings-host";
 import { t } from "longshot/i18n";
@@ -13,15 +13,18 @@ import type { Asking, Power } from "./view.ts";
 import { settle, st } from "./shared.ts";
 import type { Go } from "./shared.ts";
 
-/** A question in the page's stead: its title, its text, a line under it, and its two buttons. */
-function Question({ title, text, hint, children }: { title: string; text: string; hint?: string; children?: UiNode }) {
+/** A question in the page's stead: its title, its text, a line under it, and its buttons, side by side or (`stacked`)
+ *  one under another. */
+function Question({ title, text, hint, stacked, children }: { title: string; text: string; hint?: string;
+  stacked?: boolean; children?: UiNode }) {
   return (
     <Page>
       <PageBody>
         <Section title={title} collapsible={false}>
           <Note>{text}</Note>
           {hint ? <Note tone="muted">{hint}</Note> : null}
-          <Row style={st.line}>{children}</Row>
+          {stacked ? <Column gap="$space.1" style={st.line}>{children}</Column>
+            : <Row style={st.line}>{children}</Row>}
         </Section>
       </PageBody>
     </Page>
@@ -68,11 +71,11 @@ export function Asked({ a, go }: { a: Asking; go: Go }) {
   );
 }
 
-/** A save asked of the game: the request to wait for (the one under way, else the next). */
+/** A save asked of the game: its request, which `status().save` answers (each press is a new one). */
 export function askSave(): number {
   const before = host.status().save;
   settle("save", host.press("save"));
-  return before.state === "saving" ? before.run : before.run + 1;
+  return before.run + 1;
 }
 
 /** The power menu's dialog. Restart and Quit ask first: Cancel, save then act, or act without a save. Then, and for
@@ -93,7 +96,7 @@ export function PowerQuestion({ p, save, go }: { p: Power; save: SettingsHostSta
   if (state === null) {
     const restart = p.then === "restart";
     return (
-      <Question title={title} text={p.question}>
+      <Question title={title} text={p.question} stacked>
         <Button focusKey="@no" autoFocus onPress={done}>{t("Cancel")}</Button>
         <Button focusKey="@save" onPress={() => go({ kind: "power", power: { ...p, run: askSave() } })}>
           {t(restart ? "Save and Restart" : "Save and Quit")}

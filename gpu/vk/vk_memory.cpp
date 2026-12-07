@@ -3402,7 +3402,7 @@ struct StampBlock {
 std::unordered_map<uint64_t, StampBlock> stamp_blocks;   // (guest >> kStampShift; pools_mu)
 std::unordered_map<uint64_t, int> stamp_pools;           // (a pool's lo -> its blocks)
 std::vector<uint64_t> stamp_unfilled;                    // (made: filled first in the next recording)
-struct DeadStamp { VkBuffer buf; VmaAllocation alloc; uint64_t value; };
+struct DeadStamp { VkBuffer buf; VmaAllocation alloc; uint64_t value; uint64_t epoch = 0; };
 std::deque<DeadStamp> dead_stamps;
 uint64_t stamp_bytes = 0;
 bool stamps_in(const Pool& p) {
@@ -3421,10 +3421,11 @@ void stamps_drop_unused() {
     for (auto it = stamp_blocks.begin(); it != stamp_blocks.end();) {
         const auto pi = imported.find(it->second.pool);
         if (pi != imported.end() && pi->second.shadow) { ++it; continue; }
-        dead_stamps.push_back({it->second.buf, it->second.alloc, mem_rec_value});
+        dead_stamps.push_back({it->second.buf, it->second.alloc, mem_rec_value, 0});
         stamp_bytes -= kStampBlock;
         if (--stamp_pools[it->second.pool] <= 0) stamp_pools.erase(it->second.pool);
         it = stamp_blocks.erase(it);
+        dead_stamps.back().epoch = ctx_epoch_advance();
     }
 }
 void stamp_block_make(Pool& p, uint64_t guest) {
@@ -3863,7 +3864,7 @@ void late_fix_reap() {
         stamps_drop_unused();
         std::erase_if(late_shadow_pools, [](uint64_t lo) { return !imported.count(lo); });   // (pools gone: their shadow no longer wanted)
     }
-    while (!dead_stamps.empty() && dead_stamps.front().value <= mem_completed) {
+    while (!dead_stamps.empty() && dead_stamps.front().value <= mem_completed && ctx_all_past(dead_stamps.front().epoch)) {
         destroy_buffer(dead_stamps.front().buf, dead_stamps.front().alloc);
         dead_stamps.pop_front();
     }
@@ -4968,13 +4969,14 @@ bool sparse_has(const Pool& p, uint64_t off, uint64_t size) {
 }
 std::vector<Pool*> sparse_wanted;   // (pools a binding found a block with no memory in: given it at the next submission)
 std::unordered_set<VkBuffer> sparse_live;   // (the sparse mirrors not destroyed: a released block's unbinding skips the others)
-struct DeadBlock { VkBuffer buffer; Pool* pool; size_t index; VmaAllocation alloc; uint64_t value; uint32_t gen = 0; };   // (pool null: its mirror freed)
+struct DeadBlock { VkBuffer buffer; Pool* pool; size_t index; VmaAllocation alloc; uint64_t value; uint32_t gen = 0; uint64_t epoch = 0; };   // (pool null: its mirror freed)
 std::deque<DeadBlock> dead_blocks;
 struct DeadSparse {   // (a freed sparse mirror; binds: the binds' value then)
     VkBuffer buffer;
     uint64_t value;
     std::vector<VmaAllocation> blocks;
     uint64_t binds = 0;
+    uint64_t epoch = 0;
     // (sparse_spare.h: what the buffer is kept as once the GPU is past it, made 0: destroyed; and what is bound to it, unbound then)
     sparse_spare::Spare<VkBuffer> spare{};
     std::vector<VkSparseMemoryBind> unbind;
@@ -6491,7 +6493,7 @@ uint64_t st_mirror_bytes_freed = 0;
 // last_value counts the draws and dispatches that bound it, not the shaders that reach it through the guest page table:
 // a culling or fog compute pass already running would read a mirror destroyed under it (device lost in 53caac5f and
 // ee7764a6, AMD after a scene change). The table goes back to guest memory at once
-struct DeadMirror { VkBuffer buffer; VmaAllocation alloc; uint64_t value; };
+struct DeadMirror { VkBuffer buffer; VmaAllocation alloc; uint64_t value; uint64_t epoch = 0; };
 std::deque<DeadMirror> dead_mirrors;
 // A retired pool's import, given back the same way. Each import is a userptr buffer object to amdgpu, and RADV lists every
 // buffer object in every submission (buffer device addresses): the kernel checks every page of every userptr object at each
@@ -6513,7 +6515,7 @@ void dead_imports_reap() {
     }
 }
 void reap_mirrors() {   // (pools_mu held)
-    while (!dead_mirrors.empty() && dead_mirrors.front().value <= mem_completed) {
+    while (!dead_mirrors.empty() && dead_mirrors.front().value <= mem_completed && ctx_all_past(dead_mirrors.front().epoch)) {
         if (env_on("RX_VK_LOG_ADDR")) {
             VkBufferDeviceAddressInfo da{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
             da.buffer = dead_mirrors.front().buffer;
@@ -6748,6 +6750,7 @@ void mirror_free(Pool& p) {
         if (live != imported.end() && &live->second == &p) guest_pages_set(p.lo, p.hi, p.address);
     }
     const uint64_t size = mirror_size(p);
+    const bool was_sparse = p.sparse;
     if (p.sparse) {   // (its buffer, then its blocks' memory: sparse_reap. A released block's is in dead_blocks already)
         dead_sparse.push_back({p.mirror, std::max(mem_rec_value, p.last_used()), {}, sparse_tl_value.load(std::memory_order_relaxed)});
         if (sparse_spare_cap() && p.sparse_made) {   // (sparse_spare.h: kept once the GPU is past it, what is bound to it now unbound then)
@@ -6784,6 +6787,7 @@ void mirror_free(Pool& p) {
     st_mirrors_freed++;
     p.mstate = Pool::MIRROR_NONE;
     update_bind_stamp_fast();
+    (was_sparse ? dead_sparse.back().epoch : dead_mirrors.back().epoch) = ctx_epoch_advance();
 }
 void mirrors_give_back(uint64_t want_bytes) {   // (pools_mu held)
     // (the mirrors still given back, why, and what the GPU did to them: the first 200, to see which went before a picture fault)
@@ -7690,6 +7694,7 @@ void sparse_release() {
             p.released[i] = p.blocks[i];
             dead_blocks.push_back({p.mirror, &p, i, p.blocks[i], std::max(mem_rec_value, p.last_used()), ++p.release_gen[i]});
             p.blocks[i] = nullptr;
+            dead_blocks.back().epoch = ctx_epoch_advance();
             p.resident_bytes -= std::min(p.resident_bytes, b);
             mirror_bytes -= std::min(mirror_bytes, b);
             released++;
@@ -7707,7 +7712,7 @@ void sparse_release() {
 void sparse_reap() {
     std::map<VkBuffer, std::vector<VkSparseMemoryBind>> unbind;
     std::vector<VmaAllocation> frees;
-    while (!dead_blocks.empty() && dead_blocks.front().value <= mem_completed) {
+    while (!dead_blocks.empty() && dead_blocks.front().value <= mem_completed && ctx_all_past(dead_blocks.front().epoch)) {
         const DeadBlock d = dead_blocks.front();
         dead_blocks.pop_front();
         // (no pool: its mirror was freed and took the memory along; taken back or given back again since: not this entry's)
@@ -7747,7 +7752,8 @@ void sparse_reap() {
     // on the GPU, as a released block's above. With no spares, or when the bind fails: destroyed and its memory freed at
     // once, as before)
     std::vector<DeadSparse> keep;
-    while (!dead_sparse.empty() && dead_sparse.front().value <= mem_completed && dead_sparse.front().binds <= done) {
+    while (!dead_sparse.empty() && dead_sparse.front().value <= mem_completed && dead_sparse.front().binds <= done &&
+           ctx_all_past(dead_sparse.front().epoch)) {
         DeadSparse d = std::move(dead_sparse.front());
         dead_sparse.pop_front();
         sparse_live.erase(d.buffer);
@@ -7823,6 +7829,7 @@ struct DeadShadow {
     uint64_t value;
     std::vector<VmaAllocation> blocks;   // (a sparse shadow's: freed once its buffer is destroyed)
     bool sparse = false;
+    uint64_t epoch = 0;
 };
 std::deque<DeadShadow> dead_shadows;
 uint64_t shadow_bytes = 0;
@@ -7842,9 +7849,10 @@ void shadow_free(Pool& p) {   // (pools_mu held: destroyed once the submissions 
     p.shadow = VK_NULL_HANDLE, p.shadow_alloc = nullptr, p.shadow_address = 0;
     p.shadow_known.clear();
     p.shadow_blocks.clear(), p.shadow_sparse = false, p.shadow_held = 0;
+    dead_shadows.back().epoch = ctx_epoch_advance();
 }
 void shadows_reap() {
-    while (!dead_shadows.empty() && dead_shadows.front().value <= mem_completed) {
+    while (!dead_shadows.empty() && dead_shadows.front().value <= mem_completed && ctx_all_past(dead_shadows.front().epoch)) {
         DeadShadow& d = dead_shadows.front();
         if (d.sparse) {
             destroy_sparse_buffer(d.buffer);

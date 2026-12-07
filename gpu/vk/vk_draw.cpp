@@ -459,7 +459,7 @@ struct SimTurfPrivate {
         : policy(pool ? Shader::Optimization::kSimTurfPoolCap : Shader::Optimization::kSimTurfBladeCap,
                  maximum) {}
 };
-struct SimTurfRetired { VkBuffer buf; VmaAllocation mem; uint64_t after; };
+struct SimTurfRetired { VkBuffer buf; VmaAllocation mem; uint64_t after; uint64_t epoch = 0; };
 struct SimTurfSample {
     uint64_t addr, frame;
     bool pool;
@@ -503,14 +503,16 @@ uint32_t sim_turf_max_records(bool pool, uint64_t salign) {
 void sim_turf_reap() {
     const uint64_t completed = vk_timeline_completed();
     std::erase_if(sim_turf_retired, [completed](const SimTurfRetired& r) {
-        if (!r.after || r.after > completed) return false;
+        if (!r.after || r.after > completed || !ctx_all_past(r.epoch)) return false;
         destroy_buffer(r.buf, r.mem);
         return true;
     });
 }
 void sim_turf_retire(SimTurfPrivate& g) {
-    if (g.buf) sim_turf_retired.push_back({g.buf, g.mem, vk_retirement_value()});
+    VkBuffer buf = g.buf;
+    VmaAllocation mem = g.mem;
     g.buf = VK_NULL_HANDLE, g.mem = nullptr, g.size = 0;
+    if (buf) sim_turf_retired.push_back({buf, mem, vk_retirement_value(), ctx_epoch_advance()});
 }
 bool sim_turf_resize(SimTurfPrivate& g, bool pool, uint64_t salign) {
     const uint64_t stride = pool ? 48 : 8;

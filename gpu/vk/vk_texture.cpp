@@ -824,7 +824,7 @@ struct Arena {
     VkBuffer buffer = VK_NULL_HANDLE;
     VmaAllocation allocation = nullptr;
     uint8_t* mapped = nullptr;
-    uint64_t size = 0, used = 0, value = 0;   // value: the last submission that reads it
+    uint64_t size = 0, used = 0, value = 0, epoch = 0;   // value: the last submission that reads it
     std::chrono::steady_clock::time_point used_at;   // (when it last staged something)
 };
 std::vector<Arena> arenas;
@@ -916,20 +916,23 @@ Staging staging(uint64_t n, uint64_t align = 256) {
     // Separate slices may already be read by the submission's parts sent before. A flush must not share their cache atom.
     align = std::max<uint64_t>(align, dev.props.limits.nonCoherentAtomSize);
     const uint64_t rec_value = tstream().rec_value;
+    const bool direct = ctx().kind == CtxKind::Direct;
     std::lock_guard lk(arenas_mu);
     for (Arena& a : arenas) {   // the current one first, then any whose readers completed
         if (a.value == rec_value) {
             const uint64_t at = (a.used + align - 1) & ~(align - 1);
             if (at + n <= a.size) {
                 a.used = at + n;
+                if (direct) a.epoch = ctx_epoch_advance();
                 a.used_at = std::chrono::steady_clock::now();
                 return {a.buffer, at, a.mapped + at, a.allocation};
             }
         }
     }
     for (Arena& a : arenas) {
-        if (a.value != rec_value && a.value <= completed_value && a.size >= n) {
+        if (a.value != rec_value && a.value <= completed_value && (!a.epoch || ctx_all_past(a.epoch)) && a.size >= n) {
             a.value = rec_value, a.used = n;
+            a.epoch = direct ? ctx_epoch_advance() : 0;
             a.used_at = std::chrono::steady_clock::now();
             return {a.buffer, 0, a.mapped, a.allocation};
         }
@@ -970,6 +973,7 @@ Staging staging(uint64_t n, uint64_t align = 256) {
     }
     a.mapped = (uint8_t*)m;
     a.value = rec_value, a.used = n;
+    a.epoch = direct ? ctx_epoch_advance() : 0;
     a.used_at = std::chrono::steady_clock::now();
     arenas.push_back(a);
     static std::atomic<int> logged{0};
@@ -7966,7 +7970,9 @@ uint64_t account_ask(const mem_account::Ask& a, uint64_t used, uint64_t allowed)
              const uint64_t rec_value = tstream().rec_value;
              std::lock_guard ak(arenas_mu);
              for (const Arena& x : arenas)
-                 if (x.value <= completed_value && x.value != rec_value && allocation_in_vram(x.allocation)) idle += x.size;
+                 if (x.value <= completed_value && x.value != rec_value && (!x.epoch || ctx_all_past(x.epoch)) &&
+                     allocation_in_vram(x.allocation))
+                     idle += x.size;
              if (idle) linux_entered_pressure = true;
              return idle;
          }});
@@ -8197,7 +8203,7 @@ void texture_frame(uint64_t completed) {
                                                                     : std::chrono::steady_clock::time_point{};
         const uint64_t rec_value = tstream().rec_value;
         for (auto it = arenas.begin(); it != arenas.end();) {
-            const bool idle = it->value <= completed && it->value != rec_value;
+            const bool idle = it->value <= completed && it->value != rec_value && (!it->epoch || ctx_all_past(it->epoch));
             // (and one nothing has staged into for 30 s, or 5 s while Linux memory pressure is on: Kokiri Forest's gameplay stages
             // next to nothing, and the 64 MB it kept are VRAM behind the BAR. A load makes one again. staging_idle_seconds=<n + 1>:
             // that long, 1: kept)

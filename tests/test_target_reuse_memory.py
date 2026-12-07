@@ -247,6 +247,9 @@ uint64_t st_miss[(int)target_pool::Miss::count], st_small_gap_pct;
 std::atomic<uint64_t> dead_pooled_n{0};
 uint64_t target_block_bytes() { return 16ull << 20; }
 bool use_on = false;   // (RX_VK_DYNAMIC_TARGET_POOL_HOLD, set by the cases)
+int scale_now = 10000;   // (the render scale, set by the cases: effective_resolution_scale)
+int effective_resolution_scale() { return scale_now; }
+uint64_t st_pool_scale_resets;
 bool pool_dynamic_hold() { return use_on; }
 std::unordered_map<uint64_t, target_pool::Use> pool_use;
 std::unordered_map<uint64_t, uint32_t> pool_live;
@@ -478,8 +481,27 @@ int run() {
         dead_one(6, 96, 4 * MB);
         frame_no = left + 401;
         CHECK("its wait over: a take by size takes it", take_memory(image, allocation) && allocation == &allocs[6] && pool_n == 0);
+        // (a render scale change: two presents later a shape with none alive forgets its use, its images wait the base; a shape
+        // still alive keeps its hold)
+        const uint64_t moved = left + 500;
+        pool_live_add(97, +1);   // (97 alive throughout, 96's two alive too: both in use)
+        run_to(moved - W, moved);
+        frame_no = moved;
+        dead_one(6, 96, 4 * MB), dead_one(7, 97, 4 * MB);
+        pool_live_add(96, -1), pool_live_add(96, -1);   // (the old size's targets gone)
+        scale_now = 7500;
+        run_to(moved + 1, moved + 3);
+        CHECK("the scale moved: the shape left behind forgot its use", pool_use[96].in_use == 0 && pool_use[96].most() == 0 &&
+                                                                       st_pool_scale_resets == 1);
+        CHECK("a shape still alive kept it", pool_use[97].in_use > 0);
+        run_to(moved + 4, moved + 65);
+        CHECK("its image goes at the base, the alive shape's stays", pool_n == 1 && target_pool.count(97));
+        run_to(moved + 66, moved + 500);
+        pool_live_add(97, -1), pool_live_add(96, +1), pool_live_add(96, +1);   // (back as before for the cases below)
+        pool_by_age.clear(), target_pool.clear(), pool_bytes = pool_n = 0;
+        run_to(moved + 501, moved + 501 + W);
         // (over the pool's bound, and VRAM critical: held images go as any)
-        const uint64_t bound = left + 500;
+        const uint64_t bound = moved + 1100 + W;
         frame_no = bound;
         dead_one(6, 96, 4 * MB), dead_one(7, 96, 4 * MB);
         frame_no = bound + 1;

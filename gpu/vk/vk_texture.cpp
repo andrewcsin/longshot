@@ -476,6 +476,7 @@ bool pool_dynamic_hold() {
 std::unordered_map<uint64_t, target_pool::Use> pool_use;
 std::unordered_map<uint64_t, uint32_t> pool_live;
 uint64_t pool_idle_base = target_pool::kIdlePresents;
+uint64_t st_pool_scale_resets = 0;   // (under pool_mu: shapes whose use a render scale change forgot, for the pool's log line)
 /// (under pool_mu, the dynamic hold) How long the pooled image `p` may wait unused: the base, unless the pool has no more of its
 /// shape than the most alive at once in the window; then by its shape's use and its own size
 uint64_t pool_wait(const Pooled& p) {
@@ -657,6 +658,21 @@ size_t pool_trim() {
             }
             if (frame_no % 64 == 0)   // (shapes neither alive nor asked for in the window forgotten)
                 std::erase_if(pool_use, [](const auto& e) { return e.second.stale(frame_no) && !pool_live.count(e.first); });
+            // (dynamic resolution: two presents after the render scale changed, the shapes with none alive are the old size's;
+            // their use is forgotten, so their images wait the base and the take by size may give their memory to the new size)
+            static int scale_seen = -1;
+            static uint64_t scale_moved = 0;
+            if (const int scale = effective_resolution_scale(); scale != scale_seen) {
+                if (scale_seen >= 0) scale_moved = frame_no + 2;
+                scale_seen = scale;
+            }
+            if (scale_moved && frame_no >= scale_moved) {
+                scale_moved = 0;
+                size_t reset = 0;
+                for (auto& [key, u] : pool_use)
+                    if (!pool_live.count(key) && u.in_use) u.reset(), reset++;
+                st_pool_scale_resets += reset;
+            }
         }
     }
     // (over the bound: the oldest, held or not; then the idle ones from the oldest, but the images held for their shape stay:
@@ -8412,11 +8428,13 @@ void texture_frame(uint64_t completed) {
                      "dead queue), %llu with none in it a present yet, %llu with none of a kind they can use, %llu with all smaller "
                      "(the largest %llu%% short on average), %llu with all bigger (over 1.5 times), %llu with some of each, %llu over "
                      "a block, %llu refused by the driver, %llu not bound, %llu with every one that fit held for its own shape "
-                     "(RX_VK_DYNAMIC_TARGET_POOL_HOLD); the pool let go of %llu over its bound and %llu idle",
+                     "(RX_VK_DYNAMIC_TARGET_POOL_HOLD); the pool let go of %llu over its bound and %llu idle; %llu shapes' hold ended by a "
+                     "render scale change",
                      n(Miss::empty) + n(Miss::empty_dead_waiting), n(Miss::empty_dead_waiting), n(Miss::too_new), n(Miss::unusable),
                      n(Miss::too_small), n(Miss::too_small) ? (unsigned long long)(st_small_gap_pct / st_miss[(int)Miss::too_small]) : 0ull,
                      n(Miss::too_big), n(Miss::between), n(Miss::over_block), n(Miss::requirements), n(Miss::not_bound),
-                     n(Miss::held), (unsigned long long)st_pool_trim_cap, (unsigned long long)st_pool_trim_idle);
+                     n(Miss::held), (unsigned long long)st_pool_trim_cap, (unsigned long long)st_pool_trim_idle,
+                     (unsigned long long)st_pool_scale_resets);
             }
         }
         logf("vk: VRAM: %llu MB used of %llu MB allowed (%llu MB of it free in the blocks); textures %llu MB (budget %llu "

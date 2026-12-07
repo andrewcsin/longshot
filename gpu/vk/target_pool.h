@@ -45,7 +45,9 @@ inline bool idle_out(uint64_t now, uint64_t since, uint64_t idle) { return now -
 // presents unused (base: RX_VK_POOL_IDLE), while the pool has no more than `most` of the shape; and then no take by size gets
 // it. A shape used every present with images of kHoldSmallBytes or more waits kHoldWait, one of a quarter of that size 4 times
 // as long (kHoldBoostMax at most); a shape alive in a present or two waits the base. The kept images stay inside the pool's
-// bound, and VRAM pressure halves or empties the pool as before. Game-free (2026-11-30, the market at 4K, two recordings):
+// bound, and VRAM pressure halves or empties the pool as before. Dynamic resolution: when the render scale changes, the shapes of the
+// old size are not alive two presents later; their use is forgotten, so their images wait the base and the take by size may
+// have their memory for the new size (the renderer's pool_trim). Game-free (2026-11-30, the market at 4K, two recordings):
 // presents making 20+ new images 16/16 with #2843's fixed hold, 7/7 with this one; the pool's mean 100/92 -> 138/121 MB.
 inline constexpr uint64_t kHoldWindow = 500;              // (the presents over which a shape's use is counted)
 inline constexpr uint64_t kHoldWait = 100;                // (the wait of a shape in use every present, kHoldSmallBytes or more)
@@ -89,6 +91,8 @@ struct Use {
     }
     /// The most alive at once in the window: how many of its images the pool may keep
     uint32_t most() const { return peaks.empty() ? 0 : peaks.front().second; }
+    /// Its use forgotten (a render scale change left the shape behind): it waits the base until it is used again
+    void reset() { std::fill(ring.begin(), ring.end(), uint16_t{0}), in_use = 0, peaks.clear(); }
     /// How long an image of `bytes` may wait unused (base: RX_VK_POOL_IDLE)
     uint64_t wait(uint64_t base, uint64_t bytes) const {
         const double share = (double)in_use / (double)kHoldWindow;

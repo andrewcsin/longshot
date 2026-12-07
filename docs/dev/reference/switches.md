@@ -332,6 +332,7 @@ Each, and the setting it sets:
 | `RX_VK_MIRROR_HEAT_CAP_KB` | `system/memory-settings:mirror_heat_cap_kb` |
 | `RX_VK_MIRROR_HOT_MB` | `system/memory-settings:mirror_hot_mb` |
 | `RX_VK_MIRROR_MB` | `system/memory-settings:mirror_budget_mb` |
+| `RX_VK_MIRROR_SMALL` | `system/memory-settings:mirror_small` |
 | `RX_VK_MIRROR_SMALL_PCT` | `system/memory-settings:mirror_small_pct` |
 | `RX_VK_MMA_STAGE_B` | `system/renderer-settings:mma_stage_b` |
 | `RX_VK_MMA_UNROLL` | `system/renderer-settings:mma_unroll` |
@@ -483,7 +484,7 @@ the vibration's stream (`hos_pad_speaker_fill`); otherwise the speaker opens its
 | Switch | What it does |
 |---|---|
 | `RX_VK_VALIDATION=1` | The Khronos validation layer |
-| `RX_VK_CHECKPOINTS=1` | A marker before each draw and dispatch (NVIDIA's diagnostic checkpoints; AMD buffer markers where NV's are missing): after a lost device they name the draw. Off by default, since each costs recording time; `ext` enables the NVIDIA extension without the markers |
+| `RX_VK_CHECKPOINTS=1` | A marker before each draw and dispatch (NVIDIA's diagnostic checkpoints; AMD buffer markers where NV's are missing): after a lost device they name the draw, and the ray tracing work: its builds (bottom levels, top level, micromaps), mesh captures and alpha bits, and each pass by name (`rt pass rt gi: rays`). Off by default, since each costs recording time; `ext` enables the NVIDIA extension without the markers |
 | `RX_VK_FAULT_INFO=1` | At a device loss, also query the driver's fault info |
 | `RX_VK_GPU_HANG_SEC=<s>` | GPU work that finishes nothing for this long (30) is a hang that ends the game; `0` only logs |
 | `RX_VK_HANG_DUMP=<file>` | Every thread's stack to the file once no frame was shown for `RX_VK_HANG_SEC` seconds |

@@ -831,6 +831,23 @@ signature_offset = 0x42c
 signature = "7201019f 1a8b13ec 2a0a03eb 88ab7dac 6b0a017f"   # (tst w12, #0x80000000; csel w12, wzr, w11, ne; mov w11, w10; cas w11, w12, [x13]; cmp w11, w10)
 builds.e0f3ccfa = { fn = "f_804bd8c0", offset = 0x438 }
 
+# A blocked hit (game_core::guard; docs/dev/reference/actors.md, "A blocked hit"): actors.guarded's notes. The core's: its
+# callback only reads, and is set only while a mod watches (off, the site is dormant); no mod has a handler here.
+[[site]]
+name = "actors.guard"
+doc = "The game hands a blocked hit to the defender's life component (x0 its guard record, x1 the hit)"
+at = "before"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:record", "x1:ptr:hit"]
+# e0f3ccfa: f_80addb90(record, hit), the guard function: x0 is the defender's guard record (its life component + 0x88),
+# x1 the hit. The site is before its load of the hit's guard type (+0x58), the reaction the block gives the defender,
+# which the function changes before it keeps it: the type is read here. Found by what the function does, with no
+# instruction words: of the functions that call f_80addea0 and lock a mutex (four in e0f3ccfa), the one of 180 to 210
+# instructions (193).
+fingerprint = { calls = ["f_80addea0", "_ZN2nn2os9LockMutexEPNS0_9MutexTypeE"], size = [180, 210] }
+builds.e0f3ccfa = { fn = "f_80addb90", offset = 0x1c }
+
 [[site]]
 name = "player.lifeWrite"
 engine = "hos_site_life_write"
@@ -1094,6 +1111,19 @@ args = ["x0:ptr:module"]
 signature_offset = 0x60
 signature = "f94002a0 39406008 37000008/fff8001f f9400008 f9401908 d63f0100 910022b5"   # (ldr x0, [x21]; ldrb w8, [x0, #0x18]; tbnz w8, #0, *; ldr x8, [x0]; ldr x8, [x8, #0x30]; blr x8; add x21, x21, #8)
 builds.e0f3ccfa = { fn = "f_80435860", offset = 0x74, to = 0x78 }   # (blr x8: the module's vt+48) # (add x21, x21, #8: the next module)
+
+[[site]]
+name = "sound.systemUpdate"
+engine = "hos_site_sound_system"
+doc = "The sound job's phase 0 is about to call the sound system's update, after its module loops; non-zero skips it and the rest of phase 0"
+at = "jump"
+shape = "data"
+thread = "worker"
+# e0f3ccfa: f_80435860 after its two module loops: bl f_8012f9c0 (the sound system's update), then the engine's own calls
+# and a third module loop. On a frame the gate held, all of it is skipped to the function's end (ldp x20, x19, [sp, #64]).
+signature_offset = 0xb0
+signature = "b9000fea f9400160 f9000be8 b8417288 b80173e8 94000000/fc000000"   # (str w10, [sp, #12]; ldr x0, [x11]; str x8, [sp, #16]; ldur w8, [x20, #23]; stur w8, [sp, #23]; bl *)
+builds.e0f3ccfa = { fn = "f_80435860", offset = 0xc4, to = 0x14c }   # (bl f_8012f9c0) # (ldp x20, x19, [sp, #64]: the function's end)
 
 [[site]]
 name = "music.update"

@@ -7,6 +7,7 @@
 host = [
     { name = "astc_decoder" },
     { name = "astc_texels", source = "astc_decoder", defines = ["ASTC_TO_TEXELS"] },
+    { name = "astc_bc", source = "astc_decoder", defines = ["ASTC_TO_BC"] },
     { name = "bc3_from_texels" },
     { name = "bc7_encoder" },
     { name = "bc_encoder" },
@@ -33,6 +34,7 @@ builtin = [
     { name = "fg_copy_comp", source = "fg_copy.comp", target = "vulkan1.3" },
     { name = "fg_copy_pq_comp", source = "fg_copy.comp", target = "vulkan1.3", defines = ["FG_NATIVE_PQ"] },
     { name = "fg_flow_comp", source = "fg_flow.comp", target = "vulkan1.2" },
+    { name = "fg_flow_untiled_comp", source = "fg_flow.comp", target = "vulkan1.2", defines = ["FG_FLOW_UNTILED=1"] },
     { name = "fg_hud_comp", source = "fg_hud.comp", target = "vulkan1.3" },
     { name = "fg_hud_pq_comp", source = "fg_hud.comp", target = "vulkan1.3", defines = ["FG_NATIVE_PQ"] },
     { name = "fg_hud_composite_comp", source = "fg_hud_composite.comp", target = "vulkan1.3" },
@@ -174,6 +176,9 @@ variants = [
     { name = "accumulate", source = "ffx_fsr3upscaler_accumulate_pass.glsl" },
     { name = "accumulate_sharpen", source = "ffx_fsr3upscaler_accumulate_pass.glsl", defines = ["FFX_FSR3UPSCALER_OPTION_APPLY_SHARPENING=1"] },
     { name = "rcas", source = "ffx_fsr3upscaler_rcas_pass.glsl" },
+    { name = "luma_pyramid_fp16", source = "ffx_fsr3upscaler_luma_pyramid_pass.glsl", defines = ["FFX_HALF=1"] },
+    { name = "shading_change_pyramid_fp16", source = "ffx_fsr3upscaler_shading_change_pyramid_pass.glsl", defines = ["FFX_HALF=1"] },
+    { name = "accumulate_fp16", source = "ffx_fsr3upscaler_accumulate_pass.glsl", defines = ["FFX_HALF=1", "FFX_FSR3UPSCALER_OPTION_REPROJECT_SAMPLERS_USE_DATA_HALF=1"] },
 ]
 
 # (longshot) Frame interpolation and the optical flow it runs on, the same arrangement: AMD ships
@@ -370,6 +375,15 @@ GetBilinearSamplingData(fUv + fMotionVectorHalf, GetOpticalFlowSize2());
 '''
 new = '''
 GetBilinearSamplingData(fUv + fMotionVectorHalf * CurrScale(), GetOpticalFlowSize2());
+'''
+
+[[fsr3.patches]]
+file = "ffx_frameinterpolation_callbacks_glsl.h"
+old = '''
+    FfxInt32x2 iOpticalFlowSize = FfxInt32x2((1.0 / cbFI.opticalFlowScale) / FfxFloat32x2(cbFI.opticalFlowBlockSize.xx));
+'''
+new = '''
+    FfxInt32x2 iOpticalFlowSize = FfxInt32x2(ceil((1.0 / cbFI.opticalFlowScale) / FfxFloat32x2(cbFI.opticalFlowBlockSize.xx) - 1e-4));
 '''
 
 [[fsr3.patches]]

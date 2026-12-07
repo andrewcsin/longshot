@@ -1564,6 +1564,1592 @@ signature_offset = 0x24
 signature = "b9401068 b9401869 f940106a 91022038 52801fec 9000000b/9f00001f 9114016b"
 builds.e0f3ccfa = { fn = "f_80585c40" }
 
+# E1 Task 7g ("compute.f6"): F6 compute regions and pass callees (`game_gfx::compute::f6`).
+
+[[site]]
+name = "compute.f6.a660320.s0"
+engine = "game_compute_f6_a660320_s0"
+doc = "List-gated nvnCommandBufferWaitEvent at f_80660320+0xb14"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:value"]
+signature_offset = 0x20
+signature = "d10e83ff a940d03c"
+builds.e0f3ccfa = { fn = "f_80660320", offset = 0xb14, to = 0xb18 }
+
+[[site]]
+name = "compute.f6.a660320.s1"
+engine = "game_compute_f6_a660320_s1"
+doc = "List-gated nvnCommandBufferSignalEvent at f_80660320+0xc10"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:flags", "w4:u32:fences", "w5:u32:value"]
+builds.e0f3ccfa = { fn = "f_80660320", within = "compute.f6.a660320.s0", offset = 0xc10, to = 0xc14 }
+
+[[site]]
+name = "compute.f6.a660320.s2"
+engine = "game_compute_f6_a660320_s2"
+doc = "List-gated nvnCommandBufferWaitEvent at f_80660320+0xcb8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:value"]
+builds.e0f3ccfa = { fn = "f_80660320", within = "compute.f6.a660320.s0", offset = 0xcb8, to = 0xcbc }
+
+[[site]]
+name = "compute.f6.a660320.s3"
+engine = "game_compute_f6_a660320_s3"
+doc = "List-gated nvnCommandBufferWaitEvent at f_80660320+0xe00"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:value"]
+builds.e0f3ccfa = { fn = "f_80660320", within = "compute.f6.a660320.s0", offset = 0xe00, to = 0xe04 }
+
+[[site]]
+name = "compute.f6.a660320.s4"
+engine = "game_compute_f6_a660320_s4"
+doc = "List-gated nvnCommandBufferWaitEvent at f_80660320+0x11b4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:value"]
+builds.e0f3ccfa = { fn = "f_80660320", within = "compute.f6.a660320.s0", offset = 0x11b4, to = 0x11b8 }
+
+[[site]]
+name = "compute.f6.a660320.s5"
+engine = "game_compute_f6_a660320_s5"
+doc = "List-gated nvnCommandBufferSignalEvent at f_80660320+0x138c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:flags", "w4:u32:fences", "w5:u32:value"]
+builds.e0f3ccfa = { fn = "f_80660320", within = "compute.f6.a660320.s0", offset = 0x138c, to = 0x1390 }
+
+[[site]]
+name = "compute.f6.a660320.s6"
+engine = "game_compute_f6_a660320_s6"
+doc = "List-gated nvnCommandBufferWaitEvent at f_80660320+0x1724"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:value"]
+builds.e0f3ccfa = { fn = "f_80660320", within = "compute.f6.a660320.s0", offset = 0x1724, to = 0x1728 }
+
+[[site]]
+name = "compute.f6.a660320.s7"
+engine = "game_compute_f6_a660320_s7"
+doc = "List-gated nvnCommandBufferSignalEvent at f_80660320+0x18d8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:flags", "w4:u32:fences", "w5:u32:value"]
+builds.e0f3ccfa = { fn = "f_80660320", within = "compute.f6.a660320.s0", offset = 0x18d8, to = 0x18dc }
+
+[[site]]
+name = "compute.f6.a660320.s8"
+engine = "game_compute_f6_a660320_s8"
+doc = "List-gated nvnCommandBufferWaitEvent at f_80660320+0x1a88"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:value"]
+builds.e0f3ccfa = { fn = "f_80660320", within = "compute.f6.a660320.s0", offset = 0x1a88, to = 0x1a8c }
+
+[[site]]
+name = "compute.f6.a660320.s9"
+engine = "game_compute_f6_a660320_s9"
+doc = "List-gated nvnCommandBufferWaitEvent at f_80660320+0x1c88"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:value"]
+builds.e0f3ccfa = { fn = "f_80660320", within = "compute.f6.a660320.s0", offset = 0x1c88, to = 0x1c8c }
+
+[[site]]
+name = "compute.f6.a660320.s10"
+engine = "game_compute_f6_a660320_s10"
+doc = "List-gated nvnCommandBufferSignalEvent at f_80660320+0x1ec4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:flags", "w4:u32:fences", "w5:u32:value"]
+builds.e0f3ccfa = { fn = "f_80660320", within = "compute.f6.a660320.s0", offset = 0x1ec4, to = 0x1ec8 }
+
+[[site]]
+name = "compute.f6.a0672e0.s0"
+engine = "game_compute_f6_a0672e0_s0"
+doc = "List-gated nvnCommandBufferBindProgram at f_800672e0+0x400"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:program", "w2:u32:stages"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x400, to = 0x404 }
+
+[[site]]
+name = "compute.f6.a0672e0.s1"
+engine = "game_compute_f6_a0672e0_s1"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x510"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x510, to = 0x514 }
+
+[[site]]
+name = "compute.f6.a0672e0.s2"
+engine = "game_compute_f6_a0672e0_s2"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x5a0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x5a0, to = 0x5a4 }
+
+[[site]]
+name = "compute.f6.a0672e0.s3"
+engine = "game_compute_f6_a0672e0_s3"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x6b4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x6b4, to = 0x6b8 }
+
+[[site]]
+name = "compute.f6.a0672e0.s4"
+engine = "game_compute_f6_a0672e0_s4"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x740"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x740, to = 0x744 }
+
+[[site]]
+name = "compute.f6.a0672e0.s5"
+engine = "game_compute_f6_a0672e0_s5"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x854"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x854, to = 0x858 }
+
+[[site]]
+name = "compute.f6.a0672e0.s6"
+engine = "game_compute_f6_a0672e0_s6"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x8e0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x8e0, to = 0x8e4 }
+
+[[site]]
+name = "compute.f6.a0672e0.s7"
+engine = "game_compute_f6_a0672e0_s7"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x9a0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x9a0, to = 0x9a4 }
+
+[[site]]
+name = "compute.f6.a0672e0.s8"
+engine = "game_compute_f6_a0672e0_s8"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x9c8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x9c8, to = 0x9cc }
+
+[[site]]
+name = "compute.f6.a0672e0.s9"
+engine = "game_compute_f6_a0672e0_s9"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0xaa0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0xaa0, to = 0xaa4 }
+
+[[site]]
+name = "compute.f6.a0672e0.s10"
+engine = "game_compute_f6_a0672e0_s10"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0xac8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0xac8, to = 0xacc }
+
+[[site]]
+name = "compute.f6.a0672e0.s11"
+engine = "game_compute_f6_a0672e0_s11"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0xbac"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0xbac, to = 0xbb0 }
+
+[[site]]
+name = "compute.f6.a0672e0.s12"
+engine = "game_compute_f6_a0672e0_s12"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0xbd8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0xbd8, to = 0xbdc }
+
+[[site]]
+name = "compute.f6.a0672e0.s13"
+engine = "game_compute_f6_a0672e0_s13"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_800672e0+0x13c4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x13c4, to = 0x13c8 }
+
+[[site]]
+name = "compute.f6.a0672e0.s14"
+engine = "game_compute_f6_a0672e0_s14"
+doc = "List-gated nvnCommandBufferBarrier at f_800672e0+0x13f0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x13f0, to = 0x13f4 }
+
+[[site]]
+name = "compute.f6.a0672e0.s15"
+engine = "game_compute_f6_a0672e0_s15"
+doc = "List-gated nvnCommandBufferBarrier at f_800672e0+0x141c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x141c, to = 0x1420 }
+
+[[site]]
+name = "compute.f6.a0672e0.s16"
+engine = "game_compute_f6_a0672e0_s16"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x1840"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x1840, to = 0x1844 }
+
+[[site]]
+name = "compute.f6.a0672e0.s17"
+engine = "game_compute_f6_a0672e0_s17"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x1864"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x1864, to = 0x1868 }
+
+[[site]]
+name = "compute.f6.a0672e0.s18"
+engine = "game_compute_f6_a0672e0_s18"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x1888"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x1888, to = 0x188c }
+
+[[site]]
+name = "compute.f6.a0672e0.s19"
+engine = "game_compute_f6_a0672e0_s19"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x18d4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x18d4, to = 0x18d8 }
+
+[[site]]
+name = "compute.f6.a0672e0.s20"
+engine = "game_compute_f6_a0672e0_s20"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x192c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x192c, to = 0x1930 }
+
+[[site]]
+name = "compute.f6.a0672e0.s21"
+engine = "game_compute_f6_a0672e0_s21"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x1984"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x1984, to = 0x1988 }
+
+[[site]]
+name = "compute.f6.a0672e0.s22"
+engine = "game_compute_f6_a0672e0_s22"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x1a04"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x1a04, to = 0x1a08 }
+
+[[site]]
+name = "compute.f6.a0672e0.s23"
+engine = "game_compute_f6_a0672e0_s23"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x1a74"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x1a74, to = 0x1a78 }
+
+[[site]]
+name = "compute.f6.a0672e0.s24"
+engine = "game_compute_f6_a0672e0_s24"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x1ae4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x1ae4, to = 0x1ae8 }
+
+[[site]]
+name = "compute.f6.a0672e0.s25"
+engine = "game_compute_f6_a0672e0_s25"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x1c38"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x1c38, to = 0x1c3c }
+
+[[site]]
+name = "compute.f6.a0672e0.s26"
+engine = "game_compute_f6_a0672e0_s26"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x1ca8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x1ca8, to = 0x1cac }
+
+[[site]]
+name = "compute.f6.a0672e0.s27"
+engine = "game_compute_f6_a0672e0_s27"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x1d18"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x1d18, to = 0x1d1c }
+
+[[site]]
+name = "compute.f6.a0672e0.s28"
+engine = "game_compute_f6_a0672e0_s28"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x2188"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2188, to = 0x218c }
+
+[[site]]
+name = "compute.f6.a0672e0.s29"
+engine = "game_compute_f6_a0672e0_s29"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x2258"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2258, to = 0x225c }
+
+[[site]]
+name = "compute.f6.a0672e0.s30"
+engine = "game_compute_f6_a0672e0_s30"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_800672e0+0x2378"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2378, to = 0x237c }
+
+[[site]]
+name = "compute.f6.a0672e0.s31"
+engine = "game_compute_f6_a0672e0_s31"
+doc = "List-gated nvnCommandBufferBarrier at f_800672e0+0x23a4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x23a4, to = 0x23a8 }
+
+[[site]]
+name = "compute.f6.a0672e0.s32"
+engine = "game_compute_f6_a0672e0_s32"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x26d4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x26d4, to = 0x26d8 }
+
+[[site]]
+name = "compute.f6.a0672e0.s33"
+engine = "game_compute_f6_a0672e0_s33"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x26ec"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x26ec, to = 0x26f0 }
+
+[[site]]
+name = "compute.f6.a0672e0.s34"
+engine = "game_compute_f6_a0672e0_s34"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x2704"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2704, to = 0x2708 }
+
+[[site]]
+name = "compute.f6.a0672e0.s35"
+engine = "game_compute_f6_a0672e0_s35"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x271c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x271c, to = 0x2720 }
+
+[[site]]
+name = "compute.f6.a0672e0.s36"
+engine = "game_compute_f6_a0672e0_s36"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x2734"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2734, to = 0x2738 }
+
+[[site]]
+name = "compute.f6.a0672e0.s37"
+engine = "game_compute_f6_a0672e0_s37"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x2768"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2768, to = 0x276c }
+
+[[site]]
+name = "compute.f6.a0672e0.s38"
+engine = "game_compute_f6_a0672e0_s38"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x2780"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2780, to = 0x2784 }
+
+[[site]]
+name = "compute.f6.a0672e0.s39"
+engine = "game_compute_f6_a0672e0_s39"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x2798"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2798, to = 0x279c }
+
+[[site]]
+name = "compute.f6.a0672e0.s40"
+engine = "game_compute_f6_a0672e0_s40"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x27b0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x27b0, to = 0x27b4 }
+
+[[site]]
+name = "compute.f6.a0672e0.s41"
+engine = "game_compute_f6_a0672e0_s41"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x27c8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x27c8, to = 0x27cc }
+
+[[site]]
+name = "compute.f6.a0672e0.s42"
+engine = "game_compute_f6_a0672e0_s42"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x27fc"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x27fc, to = 0x2800 }
+
+[[site]]
+name = "compute.f6.a0672e0.s43"
+engine = "game_compute_f6_a0672e0_s43"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x2814"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2814, to = 0x2818 }
+
+[[site]]
+name = "compute.f6.a0672e0.s44"
+engine = "game_compute_f6_a0672e0_s44"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x282c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x282c, to = 0x2830 }
+
+[[site]]
+name = "compute.f6.a0672e0.s45"
+engine = "game_compute_f6_a0672e0_s45"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x2844"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2844, to = 0x2848 }
+
+[[site]]
+name = "compute.f6.a0672e0.s46"
+engine = "game_compute_f6_a0672e0_s46"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x285c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x285c, to = 0x2860 }
+
+[[site]]
+name = "compute.f6.a0672e0.s47"
+engine = "game_compute_f6_a0672e0_s47"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x2928"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2928, to = 0x292c }
+
+[[site]]
+name = "compute.f6.a0672e0.s48"
+engine = "game_compute_f6_a0672e0_s48"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x2a14"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2a14, to = 0x2a18 }
+
+[[site]]
+name = "compute.f6.a0672e0.s49"
+engine = "game_compute_f6_a0672e0_s49"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x2afc"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2afc, to = 0x2b00 }
+
+[[site]]
+name = "compute.f6.a0672e0.s50"
+engine = "game_compute_f6_a0672e0_s50"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x2bd8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2bd8, to = 0x2bdc }
+
+[[site]]
+name = "compute.f6.a0672e0.s51"
+engine = "game_compute_f6_a0672e0_s51"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x2c50"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2c50, to = 0x2c54 }
+
+[[site]]
+name = "compute.f6.a0672e0.s52"
+engine = "game_compute_f6_a0672e0_s52"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x2cc8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2cc8, to = 0x2ccc }
+
+[[site]]
+name = "compute.f6.a0672e0.s53"
+engine = "game_compute_f6_a0672e0_s53"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x2e38"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2e38, to = 0x2e3c }
+
+[[site]]
+name = "compute.f6.a0672e0.s54"
+engine = "game_compute_f6_a0672e0_s54"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x2e64"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2e64, to = 0x2e68 }
+
+[[site]]
+name = "compute.f6.a0672e0.s55"
+engine = "game_compute_f6_a0672e0_s55"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x2eb4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2eb4, to = 0x2eb8 }
+
+[[site]]
+name = "compute.f6.a0672e0.s56"
+engine = "game_compute_f6_a0672e0_s56"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x2ee0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2ee0, to = 0x2ee4 }
+
+[[site]]
+name = "compute.f6.a0672e0.s57"
+engine = "game_compute_f6_a0672e0_s57"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x2f30"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2f30, to = 0x2f34 }
+
+[[site]]
+name = "compute.f6.a0672e0.s58"
+engine = "game_compute_f6_a0672e0_s58"
+doc = "List-gated nvnCommandBufferBindTexture at f_800672e0+0x2f5c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:handle"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x2f5c, to = 0x2f60 }
+
+[[site]]
+name = "compute.f6.a0672e0.s59"
+engine = "game_compute_f6_a0672e0_s59"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_800672e0+0x31cc"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x31cc, to = 0x31d0 }
+
+[[site]]
+name = "compute.f6.a0672e0.s60"
+engine = "game_compute_f6_a0672e0_s60"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x3918"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x3918, to = 0x391c }
+
+[[site]]
+name = "compute.f6.a0672e0.s61"
+engine = "game_compute_f6_a0672e0_s61"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x3a7c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x3a7c, to = 0x3a80 }
+
+[[site]]
+name = "compute.f6.a0672e0.s62"
+engine = "game_compute_f6_a0672e0_s62"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_800672e0+0x3bd8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_800672e0", within = "frame.wholeWater", offset = 0x3bd8, to = 0x3bdc }
+
+[[site]]
+name = "compute.f6.a295060.s0"
+engine = "game_compute_f6_a295060_s0"
+doc = "List-gated nvnCommandBufferWaitEvent at f_80295060+0xf4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:value"]
+signature_offset = 0x1c
+signature = "910083fd 3978a408"
+builds.e0f3ccfa = { fn = "f_80295060", offset = 0xf4, to = 0xf8 }
+
+[[site]]
+name = "compute.f6.a295060.s1"
+engine = "game_compute_f6_a295060_s1"
+doc = "List-gated nvnCommandBufferSetRecordingMode at f_80295060+0x19c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:mode"]
+builds.e0f3ccfa = { fn = "f_80295060", within = "compute.f6.a295060.s0", offset = 0x19c, to = 0x1a0 }
+
+[[site]]
+name = "compute.f6.a295060.s2"
+engine = "game_compute_f6_a295060_s2"
+doc = "List-gated nvnCommandBufferSetRecordingMode at f_80295060+0x224"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:mode"]
+builds.e0f3ccfa = { fn = "f_80295060", within = "compute.f6.a295060.s0", offset = 0x224, to = 0x228 }
+
+[[site]]
+name = "compute.f6.a2952b0.s0"
+engine = "game_compute_f6_a2952b0_s0"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802952b0+0x184"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+signature_offset = 0x20
+signature = "f9400068 b9431409"
+builds.e0f3ccfa = { fn = "f_802952b0", offset = 0x184, to = 0x188 }
+
+[[site]]
+name = "compute.f6.a364080.s0"
+engine = "game_compute_f6_a364080_s0"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_80364080+0x588"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+signature_offset = 0x0
+signature = "394ca008 7100051f"
+builds.e0f3ccfa = { fn = "f_80364080", offset = 0x588, to = 0x58c }
+
+[[site]]
+name = "compute.f6.a2adf20.s0"
+engine = "game_compute_f6_a2adf20_s0"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0x9e8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+signature_offset = 0x1c
+signature = "a9054ff4 d11983ff"
+builds.e0f3ccfa = { fn = "f_802adf20", offset = 0x9e8, to = 0x9ec }
+
+[[site]]
+name = "compute.f6.a2adf20.s1"
+engine = "game_compute_f6_a2adf20_s1"
+doc = "List-gated nvnCommandBufferBarrier at f_802adf20+0xa24"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0xa24, to = 0xa28 }
+
+[[site]]
+name = "compute.f6.a2adf20.s2"
+engine = "game_compute_f6_a2adf20_s2"
+doc = "List-gated nvnCommandBufferBarrier at f_802adf20+0xa58"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0xa58, to = 0xa5c }
+
+[[site]]
+name = "compute.f6.a2adf20.s3"
+engine = "game_compute_f6_a2adf20_s3"
+doc = "List-gated nvnCommandBufferBarrier at f_802adf20+0xa8c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0xa8c, to = 0xa90 }
+
+[[site]]
+name = "compute.f6.a2adf20.s4"
+engine = "game_compute_f6_a2adf20_s4"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0xde8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0xde8, to = 0xdec }
+
+[[site]]
+name = "compute.f6.a2adf20.s5"
+engine = "game_compute_f6_a2adf20_s5"
+doc = "List-gated nvnCommandBufferBarrier at f_802adf20+0xe18"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0xe18, to = 0xe1c }
+
+[[site]]
+name = "compute.f6.a2adf20.s6"
+engine = "game_compute_f6_a2adf20_s6"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0xfe8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0xfe8, to = 0xfec }
+
+[[site]]
+name = "compute.f6.a2adf20.s7"
+engine = "game_compute_f6_a2adf20_s7"
+doc = "List-gated nvnCommandBufferBarrier at f_802adf20+0x1020"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x1020, to = 0x1024 }
+
+[[site]]
+name = "compute.f6.a2adf20.s8"
+engine = "game_compute_f6_a2adf20_s8"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0x1104"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x1104, to = 0x1108 }
+
+[[site]]
+name = "compute.f6.a2adf20.s9"
+engine = "game_compute_f6_a2adf20_s9"
+doc = "List-gated nvnCommandBufferBarrier at f_802adf20+0x1140"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x1140, to = 0x1144 }
+
+[[site]]
+name = "compute.f6.a2adf20.s10"
+engine = "game_compute_f6_a2adf20_s10"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0x12e4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x12e4, to = 0x12e8 }
+
+[[site]]
+name = "compute.f6.a2adf20.s11"
+engine = "game_compute_f6_a2adf20_s11"
+doc = "List-gated nvnCommandBufferBarrier at f_802adf20+0x1314"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x1314, to = 0x1318 }
+
+[[site]]
+name = "compute.f6.a2adf20.s12"
+engine = "game_compute_f6_a2adf20_s12"
+doc = "List-gated nvnCommandBufferBarrier at f_802adf20+0x1344"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x1344, to = 0x1348 }
+
+[[site]]
+name = "compute.f6.a2adf20.s13"
+engine = "game_compute_f6_a2adf20_s13"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0x15e8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x15e8, to = 0x15ec }
+
+[[site]]
+name = "compute.f6.a2adf20.s14"
+engine = "game_compute_f6_a2adf20_s14"
+doc = "List-gated nvnCommandBufferBarrier at f_802adf20+0x1624"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x1624, to = 0x1628 }
+
+[[site]]
+name = "compute.f6.a2adf20.s15"
+engine = "game_compute_f6_a2adf20_s15"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0x1d08"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x1d08, to = 0x1d0c }
+
+[[site]]
+name = "compute.f6.a2adf20.s16"
+engine = "game_compute_f6_a2adf20_s16"
+doc = "List-gated nvnCommandBufferBarrier at f_802adf20+0x1d44"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x1d44, to = 0x1d48 }
+
+[[site]]
+name = "compute.f6.a2adf20.s17"
+engine = "game_compute_f6_a2adf20_s17"
+doc = "List-gated nvnCommandBufferBarrier at f_802adf20+0x1d78"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x1d78, to = 0x1d7c }
+
+[[site]]
+name = "compute.f6.a2adf20.s18"
+engine = "game_compute_f6_a2adf20_s18"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0x2480"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x2480, to = 0x2484 }
+
+[[site]]
+name = "compute.f6.a2adf20.s19"
+engine = "game_compute_f6_a2adf20_s19"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0x25b8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x25b8, to = 0x25bc }
+
+[[site]]
+name = "compute.f6.a2adf20.s20"
+engine = "game_compute_f6_a2adf20_s20"
+doc = "List-gated nvnCommandBufferBarrier at f_802adf20+0x25f4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x25f4, to = 0x25f8 }
+
+[[site]]
+name = "compute.f6.a2adf20.s21"
+engine = "game_compute_f6_a2adf20_s21"
+doc = "List-gated nvnCommandBufferBarrier at f_802adf20+0x2628"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x2628, to = 0x262c }
+
+[[site]]
+name = "compute.f6.a2adf20.s22"
+engine = "game_compute_f6_a2adf20_s22"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0x281c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x281c, to = 0x2820 }
+
+[[site]]
+name = "compute.f6.a2adf20.s23"
+engine = "game_compute_f6_a2adf20_s23"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0x2fa8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x2fa8, to = 0x2fac }
+
+[[site]]
+name = "compute.f6.a2adf20.s24"
+engine = "game_compute_f6_a2adf20_s24"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0x3098"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x3098, to = 0x309c }
+
+[[site]]
+name = "compute.f6.a2adf20.s25"
+engine = "game_compute_f6_a2adf20_s25"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0x31d8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x31d8, to = 0x31dc }
+
+[[site]]
+name = "compute.f6.a2adf20.s26"
+engine = "game_compute_f6_a2adf20_s26"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0x3390"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x3390, to = 0x3394 }
+
+[[site]]
+name = "compute.f6.a2adf20.s27"
+engine = "game_compute_f6_a2adf20_s27"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802adf20+0x3488"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802adf20", within = "compute.f6.a2adf20.s0", offset = 0x3488, to = 0x348c }
+
+[[site]]
+name = "compute.f6.a65e9a0.s0"
+engine = "game_compute_f6_a65e9a0_s0"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_8065e9a0+0x5dc"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+signature_offset = 0x2c
+signature = "9104c3fd a940a015"
+builds.e0f3ccfa = { fn = "f_8065e9a0", offset = 0x5dc, to = 0x5e0 }
+
+[[site]]
+name = "compute.f6.a2a0590.s0"
+engine = "game_compute_f6_a2a0590_s0"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802a0590+0x3a4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+signature_offset = 0x38
+signature = "52806d0a 1e2e1002"
+builds.e0f3ccfa = { fn = "f_802a0590", offset = 0x3a4, to = 0x3a8 }
+
+[[site]]
+name = "compute.f6.a2a0590.s1"
+engine = "game_compute_f6_a2a0590_s1"
+doc = "List-gated nvnCommandBufferBarrier at f_802a0590+0x3e0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802a0590", within = "compute.f6.a2a0590.s0", offset = 0x3e0, to = 0x3e4 }
+
+[[site]]
+name = "compute.f6.a2a0590.s2"
+engine = "game_compute_f6_a2a0590_s2"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802a0590+0x668"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802a0590", within = "compute.f6.a2a0590.s0", offset = 0x668, to = 0x66c }
+
+[[site]]
+name = "compute.f6.a2a0590.s3"
+engine = "game_compute_f6_a2a0590_s3"
+doc = "List-gated nvnCommandBufferBarrier at f_802a0590+0x6a4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802a0590", within = "compute.f6.a2a0590.s0", offset = 0x6a4, to = 0x6a8 }
+
+[[site]]
+name = "compute.f6.a2a0590.s4"
+engine = "game_compute_f6_a2a0590_s4"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802a0590+0x8e8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802a0590", within = "compute.f6.a2a0590.s0", offset = 0x8e8, to = 0x8ec }
+
+[[site]]
+name = "compute.f6.a2a0590.s5"
+engine = "game_compute_f6_a2a0590_s5"
+doc = "List-gated nvnCommandBufferBarrier at f_802a0590+0x92c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802a0590", within = "compute.f6.a2a0590.s0", offset = 0x92c, to = 0x930 }
+
+[[site]]
+name = "compute.f6.a2a0590.s6"
+engine = "game_compute_f6_a2a0590_s6"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802a0590+0xc28"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802a0590", within = "compute.f6.a2a0590.s0", offset = 0xc28, to = 0xc2c }
+
+[[site]]
+name = "compute.f6.a2a0590.s7"
+engine = "game_compute_f6_a2a0590_s7"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802a0590+0xe0c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802a0590", within = "compute.f6.a2a0590.s0", offset = 0xe0c, to = 0xe10 }
+
+[[site]]
+name = "compute.f6.a2a0590.s8"
+engine = "game_compute_f6_a2a0590_s8"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802a0590+0xfa8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802a0590", within = "compute.f6.a2a0590.s0", offset = 0xfa8, to = 0xfac }
+
+[[site]]
+name = "compute.f6.a2b22a0.s0"
+engine = "game_compute_f6_a2b22a0_s0"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802b22a0+0x498"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+signature_offset = 0x0
+signature = "39406009 52800028"
+builds.e0f3ccfa = { fn = "f_802b22a0", offset = 0x498, to = 0x49c }
+
+[[site]]
+name = "compute.f6.a2b22a0.s1"
+engine = "game_compute_f6_a2b22a0_s1"
+doc = "List-gated nvnCommandBufferBarrier at f_802b22a0+0x4d4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802b22a0", within = "compute.f6.a2b22a0.s0", offset = 0x4d4, to = 0x4d8 }
+
+[[site]]
+name = "compute.f6.a2b22a0.s2"
+engine = "game_compute_f6_a2b22a0_s2"
+doc = "List-gated nvnCommandBufferBarrier at f_802b22a0+0x500"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802b22a0", within = "compute.f6.a2b22a0.s0", offset = 0x500, to = 0x504 }
+
+[[site]]
+name = "compute.f6.a2b22a0.s3"
+engine = "game_compute_f6_a2b22a0_s3"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802b22a0+0xc98"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802b22a0", within = "compute.f6.a2b22a0.s0", offset = 0xc98, to = 0xc9c }
+
+[[site]]
+name = "compute.f6.a2b22a0.s4"
+engine = "game_compute_f6_a2b22a0_s4"
+doc = "List-gated nvnCommandBufferBarrier at f_802b22a0+0xcc4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802b22a0", within = "compute.f6.a2b22a0.s0", offset = 0xcc4, to = 0xcc8 }
+
+[[site]]
+name = "compute.f6.a2b22a0.s5"
+engine = "game_compute_f6_a2b22a0_s5"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802b22a0+0x1c7c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802b22a0", within = "compute.f6.a2b22a0.s0", offset = 0x1c7c, to = 0x1c80 }
+
+[[site]]
+name = "compute.f6.a2b22a0.s6"
+engine = "game_compute_f6_a2b22a0_s6"
+doc = "List-gated nvnCommandBufferBarrier at f_802b22a0+0x1ca8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802b22a0", within = "compute.f6.a2b22a0.s0", offset = 0x1ca8, to = 0x1cac }
+
+[[site]]
+name = "compute.f6.a2b22a0.s7"
+engine = "game_compute_f6_a2b22a0_s7"
+doc = "List-gated nvnCommandBufferBarrier at f_802b22a0+0x1cd4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802b22a0", within = "compute.f6.a2b22a0.s0", offset = 0x1cd4, to = 0x1cd8 }
+
+[[site]]
+name = "compute.f6.a2b22a0.s8"
+engine = "game_compute_f6_a2b22a0_s8"
+doc = "List-gated nvnCommandBufferBarrier at f_802b22a0+0x1d00"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802b22a0", within = "compute.f6.a2b22a0.s0", offset = 0x1d00, to = 0x1d04 }
+
+[[site]]
+name = "compute.f6.a2b22a0.s9"
+engine = "game_compute_f6_a2b22a0_s9"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802b22a0+0x2df4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_802b22a0", within = "compute.f6.a2b22a0.s0", offset = 0x2df4, to = 0x2df8 }
+
+[[site]]
+name = "compute.f6.a2b22a0.s10"
+engine = "game_compute_f6_a2b22a0_s10"
+doc = "List-gated nvnCommandBufferBarrier at f_802b22a0+0x2e30"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802b22a0", within = "compute.f6.a2b22a0.s0", offset = 0x2e30, to = 0x2e34 }
+
+[[site]]
+name = "compute.f6.a2b22a0.s11"
+engine = "game_compute_f6_a2b22a0_s11"
+doc = "List-gated nvnCommandBufferBarrier at f_802b22a0+0x2e60"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802b22a0", within = "compute.f6.a2b22a0.s0", offset = 0x2e60, to = 0x2e64 }
+
+[[site]]
+name = "compute.f6.a2b69c0.s0"
+engine = "game_compute_f6_a2b69c0_s0"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_802b69c0+0x84c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+signature_offset = 0x20
+signature = "d10d43ff f9401408"
+builds.e0f3ccfa = { fn = "f_802b69c0", offset = 0x84c, to = 0x850 }
+
+[[site]]
+name = "compute.f6.a294720.s0"
+engine = "game_compute_f6_a294720_s0"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_80294720+0x28c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+signature_offset = 0x1c
+signature = "f9400c08 b9439c09"
+builds.e0f3ccfa = { fn = "f_80294720", offset = 0x28c, to = 0x290 }
+
+[[site]]
+name = "compute.f6.a293f10.s0"
+engine = "game_compute_f6_a293f10_s0"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_80293f10+0x270"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+signature_offset = 0x0
+signature = "b9439808 7100051f"
+builds.e0f3ccfa = { fn = "f_80293f10", offset = 0x270, to = 0x274 }
+
+[[site]]
+name = "compute.f6.a658660.s0"
+engine = "game_compute_f6_a658660_s0"
+doc = "List-gated nvnCommandBufferDispatchCompute at f_80658660+0xf8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+signature_offset = 0x2c
+signature = "9102c3fd f9452c08"
+builds.e0f3ccfa = { fn = "f_80658660", offset = 0xf8, to = 0xfc }
+
+[[site]]
+name = "compute.f6.a658660.s1"
+engine = "game_compute_f6_a658660_s1"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x534"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x534, to = 0x538 }
+
+[[site]]
+name = "compute.f6.a658660.s2"
+engine = "game_compute_f6_a658660_s2"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x640"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x640, to = 0x644 }
+
+[[site]]
+name = "compute.f6.a658660.s3"
+engine = "game_compute_f6_a658660_s3"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x9f4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x9f4, to = 0x9f8 }
+
+[[site]]
+name = "compute.f6.a658660.s4"
+engine = "game_compute_f6_a658660_s4"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0xaf8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0xaf8, to = 0xafc }
+
+[[site]]
+name = "compute.f6.a658660.s5"
+engine = "game_compute_f6_a658660_s5"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0xc70"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0xc70, to = 0xc74 }
+
+[[site]]
+name = "compute.f6.a658660.s6"
+engine = "game_compute_f6_a658660_s6"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0xd54"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0xd54, to = 0xd58 }
+
+[[site]]
+name = "compute.f6.a658660.s7"
+engine = "game_compute_f6_a658660_s7"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0xdd0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0xdd0, to = 0xdd4 }
+
+[[site]]
+name = "compute.f6.a658660.s8"
+engine = "game_compute_f6_a658660_s8"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0xedc"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0xedc, to = 0xee0 }
+
+[[site]]
+name = "compute.f6.a658660.s9"
+engine = "game_compute_f6_a658660_s9"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0xfe8"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0xfe8, to = 0xfec }
+
+[[site]]
+name = "compute.f6.a658660.s10"
+engine = "game_compute_f6_a658660_s10"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x1160"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x1160, to = 0x1164 }
+
+[[site]]
+name = "compute.f6.a658660.s11"
+engine = "game_compute_f6_a658660_s11"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x1234"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x1234, to = 0x1238 }
+
+[[site]]
+name = "compute.f6.a658660.s12"
+engine = "game_compute_f6_a658660_s12"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x1370"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x1370, to = 0x1374 }
+
+[[site]]
+name = "compute.f6.a658660.s13"
+engine = "game_compute_f6_a658660_s13"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x13f4"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x13f4, to = 0x13f8 }
+
+[[site]]
+name = "compute.f6.a658660.s14"
+engine = "game_compute_f6_a658660_s14"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x1538"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x1538, to = 0x153c }
+
+[[site]]
+name = "compute.f6.a658660.s15"
+engine = "game_compute_f6_a658660_s15"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x1618"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x1618, to = 0x161c }
+
+[[site]]
+name = "compute.f6.a658660.s16"
+engine = "game_compute_f6_a658660_s16"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x1684"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x1684, to = 0x1688 }
+
+[[site]]
+name = "compute.f6.a658660.s17"
+engine = "game_compute_f6_a658660_s17"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x16f0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x16f0, to = 0x16f4 }
+
+[[site]]
+name = "compute.f6.a658660.s18"
+engine = "game_compute_f6_a658660_s18"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x175c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x175c, to = 0x1760 }
+
+[[site]]
+name = "compute.f6.a658660.s19"
+engine = "game_compute_f6_a658660_s19"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x180c"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x180c, to = 0x1810 }
+
+[[site]]
+name = "compute.f6.a658660.s20"
+engine = "game_compute_f6_a658660_s20"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x1b34"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x1b34, to = 0x1b38 }
+
+[[site]]
+name = "compute.f6.a658660.s21"
+engine = "game_compute_f6_a658660_s21"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x1fa0"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x1fa0, to = 0x1fa4 }
+
+[[site]]
+name = "compute.f6.a658660.s22"
+engine = "game_compute_f6_a658660_s22"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x2064"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x2064, to = 0x2068 }
+
+[[site]]
+name = "compute.f6.a658660.s23"
+engine = "game_compute_f6_a658660_s23"
+doc = "List-gated nvnCommandBufferBindUniformBuffer at f_80658660+0x2828"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:slot", "x3:u64:addr", "x4:u64:size"]
+builds.e0f3ccfa = { fn = "f_80658660", within = "compute.f6.a658660.s0", offset = 0x2828, to = 0x282c }
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"

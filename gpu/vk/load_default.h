@@ -95,7 +95,8 @@ inline Marker marker_kind(const std::string& path) {
 }
 
 /// What start cost this install (longshot_load_start_cost.txt, next to the marker; start_cost_read): kCostNone, never measured;
-/// kCostDied, a start the marker asked for began and did not reach the title (out of memory, or closed before it); else the
+/// kCostDied, a start the marker asked for began and did not reach the title (out of memory, a crash; a close before it puts
+/// back what was there, programs_start_closed); else the
 /// private memory its loads before the title took, in MB. Neither marker writer nor a preparation removes it
 constexpr uint32_t kCostNone = 0, kCostDied = UINT32_MAX;
 /// Whether the marker takes this start to start mode. Start keeps every listed program before the title: 11.7 GB more private

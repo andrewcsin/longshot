@@ -501,6 +501,7 @@ void programs_start_measure(bool begin) {
 }
 void programs_start_closed() {
     if (!start_open.exchange(false, std::memory_order_relaxed)) return;
+    start_before_mb.store(0, std::memory_order_relaxed);   // (the title, reached while the close waits, measures nothing)
     const std::string path = load_default::start_cost_path(load_fallback_path());
     // (a start that died and was tried again (start_by_marker's RAM, marker_counts) puts the death back: 0, not kCostDied's
     // UINT32_MAX MB, which no RAM has room for)

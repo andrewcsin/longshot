@@ -204,6 +204,13 @@ int hos_wait_bound(void);
 void hos_wait_on(volatile uint32_t *word, uint32_t expected, uint32_t ms);
 /* Wakes every waiter on the host-memory word `word`. */
 void hos_wake_all(volatile uint32_t *word);
+/* Locks the guest nn::os mutex at `guest` as the game's LockMutex does (recursive for the calling thread), on a guest
+   thread, for a mutex the game initialised; `lr` the guest return address, for HOS_MUTEX_WATCH. 1 when its first attempt
+   found the mutex owned by another thread (the lock waited), 0 when not. */
+int hos_guest_mutex_lock(uint64_t guest, uint64_t lr);
+/* Unlocks the guest nn::os mutex at `guest` that the calling guest thread holds, as the game's UnlockMutex does; `lr` as
+   for the lock. */
+void hos_guest_mutex_unlock(uint64_t guest, uint64_t lr);
 /* The calling guest thread gives its virtual core up for a block: 1 when it held one (then [`hos_vcore_back`]). */
 int hos_vcore_away(void);
 /* The calling guest thread takes a virtual core back after a block. */
@@ -261,6 +268,9 @@ int hos_zs_write(const char *path, const uint8_t *data, size_t n);
 int hos_fs_save_root(char *out, size_t cap);
 /* host/nn_fs.c: lets go of what `hos_fs_save_root` held. */
 void hos_fs_save_end(void);
+/* host/nn_fs.c: the game's saves by number, one for each progress.sav opened for writing: the latest opened, the latest
+   committed with its caption (0 none), and when that was (hos_now_ns). */
+void hos_fs_save_progress(uint32_t *begun, uint32_t *done, int64_t *done_ns);
 /* host/hos_mem.c: the class of guest memory `[addr, addr + size)` is wholly in (1 the image, 2 the system region,
    3 the heap, 4 an address region), 0 when it is not wholly mapped. */
 int hos_mem_region(uint64_t addr, uint64_t size);

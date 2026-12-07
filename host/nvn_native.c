@@ -167,7 +167,10 @@ int nvn_gpu_read(uint64_t gpu, void *dst, uint64_t n) {
 /* (longshot, HOS_NVN_PROG_KEEP: a released program's stages, MkwVkHost's) nvn_gpu_read for a copy kept past the game's next
    write: a virtual pool's mapping held still through the whole copy (vmap_lock shared: a remap waits, so a run's length and its
    pages are one mapping's), and each piece read by hos_mem_copy_out, which neither faults nor commits a page (Windows: a page the
-   game gave back fails the read). 1 with every byte copied, 0 not */
+   game gave back and the host decommitted fails the read). A page the game gave back may still read: Linux keeps the window
+   mapped and zeroes it, and pages under a Vulkan import stay committed, zeroed, on either system. So a piece with a page the game
+   gave back and has not mapped again (hos_pages_given_back, hos_mem.c), before its copy or once it is done, is not taken either:
+   its bytes are not the program's. 1 with every byte copied, 0 not */
 int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n);   /* (game_guest.c) */
 int nvn_gpu_snapshot(uint64_t gpu, void *dst, uint64_t n) {
     uint8_t *d = (uint8_t *)dst;
@@ -183,7 +186,7 @@ int nvn_gpu_snapshot(uint64_t gpu, void *dst, uint64_t n) {
             if (m && m->page[i]) g = m->page[i] + in, k = (uint64_t)m->run[i] * VPAGE - in;
             if (k > n) k = n;
         }
-        ok = g && hos_mem_copy_out(g, d, k);
+        ok = g && !hos_pages_given_back(g, k) && hos_mem_copy_out(g, d, k) && !hos_pages_given_back(g, k);
         d += k, gpu += k, n -= k;
     }
     ReleaseSRWLockShared(&vmap_lock);
@@ -1650,23 +1653,79 @@ static size_t ndead, cap_dead;
    nvnProgramFinalize) while a recording binds it has its code kept by the renderer, read at the release (nvn_program_bound,
    MkwVkHost's): that recording, replayed after the release, draws with the program's code as it was, not with what the game
    has written in that memory since. A recording's serials: its command buffer's while it records (counted at the bind), then
-   its copy's, after its records (flatten), let go with the copy once the replay passed it (free_dead_copies). Counted by slot, serial %
-   PROG_SLOTS: serials (every NVN object's) are made in order, so two share a slot only 65536 serials apart, and then keep each
-   other's code until both are let go: a shared slot keeps more, never less (ponytail: no map of serials; one if a run shows
-   slots shared). Each slot also holds the highest serial a recording bound in it (prog_seen): a released serial at or below it
-   may have been bound once, all its recordings let go since, and still be bound in a queue's state, which the renderer knows
-   (nvn_program_bound 1); a serial above it never was. HOS_NVN_PROG_KEEP=0 (or HOS_NVN_PROG_COPY=0): none counted, no code
-   kept, as before */
+   its copy's, after its records (flatten), let go with the copy once the replay passed it (free_dead_copies). Counted by serial
+   exactly (prog_tab), so no other serial's recordings keep a program's code. Each slot of serial % PROG_SLOTS also holds the
+   highest serial a recording bound in it (prog_seen): a released serial at or below it may have been bound once, all its
+   recordings let go since, and still be bound in a queue's state, which the renderer knows (nvn_program_bound 1); a serial above
+   it never was. Serials (every NVN object's) are made in order, so two share a slot only 65536 serials apart; a shared slot only
+   answers 1 for a serial no recording bound, whose code the next present lets go unless a queue's state binds it.
+   HOS_NVN_PROG_KEEP=0 (or HOS_NVN_PROG_COPY=0): none counted, no code kept, as before */
 #define PROG_SLOTS 65536u
-static int32_t prog_refs[PROG_SLOTS];
 static uint64_t prog_seen[PROG_SLOTS];
+/* the live recordings' count of each serial they bind: open addressing (serial 0: empty), at most half full, an entry out once
+   its count is down (the entries after it moved back: no tombstones). prog_lock: a leaf, nothing is taken under it */
+typedef struct { uint64_t serial; int32_t n; } prog_ref;
+static prog_ref *prog_tab;
+static size_t prog_cap, prog_used;
+static SRWLOCK prog_lock = SRWLOCK_INIT;
+static size_t prog_home(uint64_t s) { return (size_t)((s * 0x9E3779B97F4A7C15ull) >> 32) & (prog_cap - 1); }
+static prog_ref *prog_at(uint64_t s) {   /* (prog_lock held) */
+    if (prog_cap)
+        for (size_t i = prog_home(s);; i = (i + 1) & (prog_cap - 1)) {
+            if (prog_tab[i].serial == s) return &prog_tab[i];
+            if (!prog_tab[i].serial) break;
+        }
+    return NULL;
+}
+static void prog_add_locked(uint64_t s, int32_t d) {
+    prog_ref *e = prog_at(s);
+    if (!e) {
+        if (d <= 0) return;
+        if ((prog_used + 1) * 2 > prog_cap) {
+            prog_ref *old = prog_tab;
+            const size_t had = prog_cap;
+            prog_cap = had ? had * 2 : 1024;
+            prog_tab = (prog_ref *)hos_xrealloc(NULL, prog_cap * sizeof *prog_tab, "native NVN: programs' counts");
+            memset(prog_tab, 0, prog_cap * sizeof *prog_tab);
+            for (size_t j = 0; j < had; j++) {
+                if (!old[j].serial) continue;
+                size_t i = prog_home(old[j].serial);
+                while (prog_tab[i].serial) i = (i + 1) & (prog_cap - 1);
+                prog_tab[i] = old[j];
+            }
+            free(old);
+        }
+        size_t i = prog_home(s);
+        while (prog_tab[i].serial) i = (i + 1) & (prog_cap - 1);
+        prog_tab[i].serial = s, prog_tab[i].n = 0, prog_used++;
+        e = &prog_tab[i];
+    }
+    if ((e->n += d) > 0) return;
+    size_t i = (size_t)(e - prog_tab), j = i;
+    for (;;) {
+        j = (j + 1) & (prog_cap - 1);
+        if (!prog_tab[j].serial) break;
+        const size_t h = prog_home(prog_tab[j].serial);
+        if (i <= j ? (i < h && h <= j) : (i < h || h <= j)) continue;   /* (j's home is past the gap: it stays) */
+        prog_tab[i] = prog_tab[j], i = j;
+    }
+    prog_tab[i].serial = 0, prog_tab[i].n = 0, prog_used--;
+}
 int nvn_program_bound(uint64_t serial) {   /* (MkwVkHost's: 2 a live recording binds it, 1 a recording may have bound it once, 0 none did) */
     if (!serial) return 0;
-    if (__atomic_load_n(&prog_refs[serial % PROG_SLOTS], __ATOMIC_ACQUIRE) > 0) return 2;
+    AcquireSRWLockShared(&prog_lock);
+    const prog_ref *e = prog_at(serial);
+    const int live = e && e->n > 0;
+    ReleaseSRWLockShared(&prog_lock);
+    if (live) return 2;
     return __atomic_load_n(&prog_seen[serial % PROG_SLOTS], __ATOMIC_ACQUIRE) >= serial;
 }
 static void progs_count(const uint64_t *s, size_t n, int32_t d) {
-    for (size_t i = 0; i < n; i++) __atomic_add_fetch(&prog_refs[s[i] % PROG_SLOTS], d, __ATOMIC_ACQ_REL);
+    if (!n) return;
+    AcquireSRWLockExclusive(&prog_lock);
+    for (size_t i = 0; i < n; i++)
+        if (s[i]) prog_add_locked(s[i], d);
+    ReleaseSRWLockExclusive(&prog_lock);
 }
 static void rec_prog(cmd_rec *r, uint64_t serial) {   /* (a bind recorded: its serial, once among the recording's last 16) */
     for (uint32_t i = r->nprogs; i && r->nprogs - i < 16; i--)

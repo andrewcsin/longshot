@@ -12,7 +12,9 @@ edges: a range a byte past its end, of no bytes, wrapping past 2^64, or in a fre
 
 The fixture is host/hos_mem.c as it is, built over a 1 MB window at the top of the guest space with stand-ins for what
 it calls, and svc UnmapPhysicalMemory's case cut out of host/hos_svc.c. For each of the three paths
-(nn::os::FreeMemoryPages, a freed address region's discard_pages, svc UnmapPhysicalMemory):
+(nn::os::FreeMemoryPages, a freed address region's discard_pages, svc UnmapPhysicalMemory), the pages are also known as given
+back (hos_pages_given_back: a copy of them is not the game's bytes, nvn_gpu_snapshot), marked before they are zeroed, until they
+are mapped again (AllocateMemoryPages, a new region), and:
 
 - imported: every page of the range reads zero, every one of them is marked, none outside it is, and each mark was made
   after its page's bytes were written (a mark the capture takes before the bytes land is a write nobody hears of);
@@ -87,9 +89,12 @@ COMMON_H = r'''
 _Alignas(4096) uint8_t win[WIN_BYTES];
 static uint8_t marks[WIN_PAGES];
 static int marked_before_write;   /* (a page marked while it still held the bytes from before the free) */
+static int (*given_probe)(uint64_t a, uint64_t n);   /* (hos_pages_given_back, while a case watches the order) */
+static int zeroed_before_given;   /* (a page zeroed at a free before it was marked given back) */
 void test_written(const void *p, size_t n) {
     const uint64_t a = (uint64_t)((const uint8_t *)p - win);
     if (!n || (const uint8_t *)p < win || a >= WIN_BYTES) return;
+    if (given_probe && !given_probe(WIN_BASE + a, n)) zeroed_before_given = 1;
     for (uint64_t q = a >> 12; q <= (a + n - 1) >> 12 && q < WIN_PAGES; q++) {
         marks[q] = 1;
         if (win[q << 12] || win[(q << 12) + 0xFFF]) marked_before_write = 1;
@@ -106,7 +111,7 @@ int rx_guest_imported(uint64_t lo, uint64_t hi) {
 static void stale(uint64_t a, uint64_t n) {
     memset(GP(a), 0xAB, (size_t)n);
     memset(marks, 0, sizeof marks);
-    marked_before_write = 0;
+    marked_before_write = 0, zeroed_before_given = 0;
 }
 static int bytes_are(uint64_t a, uint64_t n, uint8_t v) {
     const uint8_t *p = (const uint8_t *)GP(a);
@@ -159,6 +164,7 @@ uint32_t hos_output_size(int height) { return height ? 720 : 1280; }
 int main(void) {
     Ctx c = {{0}};
     const uint64_t a = WIN_BASE + 0x10000, n = 0x8000;   /* (eight pages, above 4 GB: FreeMemoryPages' own branch) */
+    given_probe = hos_pages_given_back;
 
     /* nn::os::FreeMemoryPages over pages the renderer imported: zeroed in place, and the renderer told */
     stale(a, n);
@@ -170,6 +176,15 @@ int main(void) {
     CHECK(marked_in(a, n) == 8);          /* (every zeroed page is marked written) */
     CHECK(marked_in_all() == 8);          /* (and no page outside the range) */
     CHECK(!marked_before_write);          /* (the bytes first, then the mark) */
+    CHECK(hos_pages_given_back(a, n) && hos_pages_given_back(a + n - 1, 1));   /* (given back: a copy of them is no code) */
+    CHECK(!hos_pages_given_back(a - 0x1000, 0x1000) && !hos_pages_given_back(a + n, 0x1000));
+    CHECK(!zeroed_before_given);          /* (marked given back before the zeros: a copy that ends after them sees it) */
+    c.x[0] = a, c.x[1] = n;
+    given_probe = NULL;                   /* (new pages: marked written, not given back) */
+    imp__ZN2nn2os19AllocateMemoryPagesEmm(&c);
+    given_probe = hos_pages_given_back;
+    CHECK(c.x[0] == 0);
+    CHECK(!hos_pages_given_back(a, n));   /* (mapped again: the game's) */
 
     /* not imported: handed back to the system, nothing written here, nothing marked */
     stale(a, n);
@@ -178,6 +193,7 @@ int main(void) {
     imp__ZN2nn2os15FreeMemoryPagesEmm(&c);
     CHECK(c.x[0] == 0);
     CHECK(marked_in_all() == 0);
+    CHECK(hos_pages_given_back(a, n));    /* (Linux's window still reads them) */
 #if !defined(_WIN32)
     CHECK(discards == 1);
     CHECK(bytes_are(a, n, 0xAB));         /* (the stand-in discards nothing: the host wrote no byte itself) */
@@ -198,14 +214,17 @@ int main(void) {
     CHECK(!marked_before_write);
     CHECK(discards == 0);                 /* (no hole punched under the import) */
     CHECK(cores_away == 0);               /* (the core given up for the discard is taken again) */
+    CHECK(hos_pages_given_back(r, size) && !zeroed_before_given);
 
     /* and not imported: discarded, not marked */
     const uint64_t r2 = hos_region_alloc(size, 0x10000);
     CHECK(r2 >= WIN_BASE && r2 + size <= HOS_SPACE_END);
+    CHECK(!hos_pages_given_back(r2, size));   /* (a new region's pages are the game's, wherever the old ones were) */
     stale(r2, size);
     imported_answer = 0, discards = 0;
     hos_region_free(r2);
     CHECK(marked_in_all() == 0);
+    CHECK(hos_pages_given_back(r2, size));
 #if !defined(_WIN32)
     CHECK(discards == 1);
     CHECK(bytes_are(r2, size, 0xAB));
@@ -229,6 +248,7 @@ int main(void) {
     hos_region_free(r4);
     CHECK(hos_mem_region(lo, 8) == 0);
     printf("PASS: FreeMemoryPages and a freed region zero imported pages in place and mark them written\n");
+    printf("PASS: pages given back are known as given back (marked before the zeros) until mapped again\n");
     printf("PASS: the control bridge's memory bound answers a range wholly in one region, and none past it\n");
     return 0;
 }
@@ -251,6 +271,11 @@ static int hos_output_page_change_begin(uint64_t a, uint64_t n) {
 static void hos_output_page_change_end(void) {
     if (!page_change_active) abort();
     page_change_active = 0;
+}
+static int given_calls, given_back_arg, given_while_stale;   /* (hos_mem.c's hos_pages_mark_given_back, as the case called it) */
+static uint64_t given_at, given_n;
+static void hos_pages_mark_given_back(uint64_t a, uint64_t n, int back) {
+    given_calls++, given_at = a, given_n = n, given_back_arg = back, given_while_stale = bytes_are(a, n, 0xAB);
 }
 static int VirtualFree(void *p, SIZE_T n, int how) {
     (void)p, (void)n, (void)how;
@@ -277,6 +302,7 @@ int main(void) {
     CHECK(marked_in(a, n) == 4);
     CHECK(marked_in_all() == 4);
     CHECK(!marked_before_write);
+    CHECK(given_calls == 1 && given_at == a && given_n == n && given_back_arg == 1 && given_while_stale);   /* (before the zeros) */
 
     stale(a, n);
     imported_answer = 0;
@@ -286,6 +312,7 @@ int main(void) {
     CHECK(decommits == 1);
     CHECK(bytes_are(a, n, 0xAB));
     CHECK(marked_in_all() == 0);
+    CHECK(given_calls == 2 && given_back_arg == 1);
 
     CHECK(!page_change_active);
     block_page_change = 1;
@@ -306,6 +333,7 @@ int main(void) {
     svc(&c, 0x2D);
     CHECK(c.x[0] == 0xCA01);
     CHECK(decommits == 1);
+    CHECK(given_calls == 2);              /* (refused: nothing given back) */
     printf("PASS: svc UnmapPhysicalMemory zeroes imported pages in place and marks them written\n");
     return 0;
 }

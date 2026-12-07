@@ -69,8 +69,20 @@ int hos_mouse_take(int32_t *dx, int32_t *dy) {
     return hos_mouse_captured_now();
 }
 
-/* (nn_hid.c) the game's menus do not take the mouse here: its capture, and with it its buttons, stay the game's */
+/* (nn_hid.c) the game's menus do not point with the mouse here (no clicks of their own, side buttons or others): a
+   game screen's mouse buttons are its controls, hos_mouse_screen_buttons */
 int hos_mouse_in_game_menu(void) { return 0; }
+
+/* (nn_hid.c) one of the game's screens is in front with the mouse let go (game_menu_mouse), the Insert menu closed: the
+   return. In `down`, the buttons pressed there and held that are the game's controls, from the window's own events: not
+   one the UI took (a click on a mod window), and not one held from before the screen (the input keeps counting that one
+   as it was). Bit 31 says the screen; the window's thread tells it */
+static volatile uint32_t screen_buttons;
+int hos_mouse_screen_buttons(uint32_t *down) {
+    const uint32_t v = __atomic_load_n(&screen_buttons, __ATOMIC_ACQUIRE);
+    *down = v & 0x1Fu;
+    return (v >> 31) != 0;
+}
 
 /* (mouse_native.c) motion taken and not used, put back for the next taker (the player camera's) */
 void hos_mouse_give_back(int32_t dx, int32_t dy) {
@@ -584,7 +596,17 @@ void hos_window_restart(void) { hos_posix_post_message(WM_APP + 9, 0, 0); }
 void hos_window_quit(void) {
     if (window) hos_posix_post_message(WM_CLOSE, 0, 0);
 }
-/* the menu opened: the mouse let go (its capture kept for later); closed: the capture back, if the window still has the focus */
+/* one of the game's own screens in front (pause, items, map, the title's; game-core's menus.rs: hos_mouse_game_menu each
+   frame one runs), window thread only; and the mouse's buttons pressed there that are its controls (screen_buttons) */
+static int game_menu_open;
+static uint32_t screen_down;
+static void screen_buttons_tell(void) {
+    if (!game_menu_open || menu_open) screen_down = 0;
+    const uint32_t v = game_menu_open && !menu_open ? 0x80000000u | screen_down : 0;
+    __atomic_store_n(&screen_buttons, v, __ATOMIC_RELEASE);
+}
+/* the menu opened: the mouse let go (its capture kept for later); closed: the capture back, if the window still has the focus.
+   A game screen still in front keeps it let go: the capture comes back as that closes (game_menu_mouse) */
 static int captured_before_menu;
 static void menu_mouse(int request) {
     const int open = request != 0;
@@ -592,16 +614,55 @@ static void menu_mouse(int request) {
     menu_open = open;
     if (open) {
         hos_input_clear_toggles();
-        /* (opened by Esc, which let it go) */
-        captured_before_menu = __atomic_load_n(&mouse_captured, __ATOMIC_RELAXED) || (request == 2 && esc_had_capture);
+        /* (opened by Esc, which let it go; over a game screen, which let it go first: as that one kept it) */
+        captured_before_menu = __atomic_load_n(&mouse_captured, __ATOMIC_RELAXED) || (request == 2 && esc_had_capture) ||
+                               (game_menu_open && captured_before_menu);
         esc_had_capture = 0;
         mouse_capture(0);
         hos_pointer_reset(&pointer);
         pointer_update(0, 0);
-    } else {
+    } else if (!game_menu_open) {
         if (captured_before_menu && hos_posix_window[0]) mouse_capture(1);
         captured_before_menu = 0;
     }
+    screen_buttons_tell();
+}
+/* one of the game's screens opened: a mouse the camera holds let go (its capture kept for later), so the cursor is free
+   there and a mod window takes its clicks; closed: the capture back, if the window still has the focus. The Insert menu
+   open over it decides nothing meanwhile: whichever closes last gives the capture back. As on Windows (host/display.c
+   menus_mouse), with no pointing of the game's own: its buttons stay its controls (hos_mouse_screen_buttons) */
+static void game_menu_mouse(int open) {
+    if (open == game_menu_open) return;
+    game_menu_open = open;
+    if (!menu_open) {
+        if (open) {
+            captured_before_menu = __atomic_load_n(&mouse_captured, __ATOMIC_RELAXED);
+            mouse_capture(0);
+            gm_shown = 0;   /* (hidden till the mouse is used, at once, as on Windows: a pad's player sees no cursor) */
+        } else {
+            if (captured_before_menu && hos_posix_window[0]) mouse_capture(1);
+            captured_before_menu = 0;
+        }
+    }
+    screen_buttons_tell();
+}
+/* (game-core's menus.rs, the game's thread) one of the game's screens ran this frame; frames go on with none of them in
+   front: told to the window's thread at its next turn (game_menu_asked), once a change */
+static volatile int game_menu_asked = -1;
+static volatile int64_t game_menu_seen_ns;
+void hos_mouse_game_menu(void) {
+    const int64_t before = __atomic_exchange_n(&game_menu_seen_ns, hos_now_ns(), __ATOMIC_ACQ_REL);
+    if (!before) __atomic_store_n(&game_menu_asked, 1, __ATOMIC_RELEASE);
+}
+void hos_mouse_game_menu_gone(void) {
+    int64_t seen = __atomic_load_n(&game_menu_seen_ns, __ATOMIC_ACQUIRE);
+    if (seen && __atomic_compare_exchange_n(&game_menu_seen_ns, &seen, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&game_menu_asked, 0, __ATOMIC_RELEASE);
+}
+/* (the window's thread, each turn) a screen opened or the screens closed, as the game's thread told it */
+static void game_menu_take(void) {
+    const int asked = __atomic_exchange_n(&game_menu_asked, -1, __ATOMIC_ACQ_REL);
+    if (asked >= 0) game_menu_mouse(asked);
 }
 static int sdl_ready;
 int hos_display_owns_sdl(void) { return sdl_ready; }   /* (controllers stay on this thread while it runs SDL) */
@@ -1242,6 +1303,9 @@ void hos_display_loop(void) {
                         ui_held |= bit;
                         ui_press_ns = hos_now_ns();
                         pointer_publish_at(e.x, e.y, bit, 0);
+                    } else if (game_menu_open) {   /* (a game screen: the press its control, never the camera's capture) */
+                        screen_down |= bit;
+                        screen_buttons_tell();
                     } else if (renderer && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) mouse_capture(1);
                     break;
                 }
@@ -1252,6 +1316,7 @@ void hos_display_loop(void) {
                     /* (the release of a press the UI took, latched: a tap's press and release between two frames) */
                     if (menu_open || (ui_held & bit)) pointer_publish_with(e.x, e.y, 0, bit, 0);
                     ui_held &= ~bit;
+                    if (screen_down & bit) screen_down &= ~bit, screen_buttons_tell();
                     break;
                 }
                 case HOS_SDL_EV_MOUSE_WHEEL:   /* (the UI's over one of its windows, at the point it turned: the event's
@@ -1297,6 +1362,7 @@ void hos_display_loop(void) {
         if (asked >= 0) set_fullscreen(asked);
         const int menu = __atomic_exchange_n(&menu_asked, -1, __ATOMIC_ACQ_REL);
         if (menu >= 0) menu_mouse(menu);
+        game_menu_take();
         if (__atomic_load_n(&restart_asked, __ATOMIC_ACQUIRE)) {
             hos_restart_ask();
             rx_close_asked();

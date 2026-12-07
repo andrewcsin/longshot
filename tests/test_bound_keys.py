@@ -143,6 +143,30 @@ int main(void) {
     release(), mouse_buttons_arm(0, 1), held[VK_XBUTTON1] = 1, mouse_buttons_arm(1, 0), mouse_buttons_arm(0, 1);
     CHECK(bound_down(HOS_SW_B, 1));    /* from the menu into play and back, held: one press */
     release(), mouse_buttons_arm(0, 0);
+    /* a game screen on Linux, the mouse let go and no pointing of the game's: every button is its control there, a press
+       the window's events saw on the screen that the UI did not take (host/posix/display_sdl.c hos_mouse_screen_buttons:
+       1 left, 2 right, 4 middle, 8 and 16 the side buttons) */
+    mouse_buttons_arm_screen(0, 0, 1, 0);
+    held[VK_LBUTTON] = 1, mouse_buttons_arm_screen(0, 0, 1, 1);
+    CHECK(bound_down(HOS_SW_Y, 1));    /* the left button on the screen: its control, Y */
+    release(), mouse_buttons_arm_screen(0, 0, 1, 0);
+    CHECK(!bound_down(HOS_SW_Y, 1));
+    held[VK_LBUTTON] = 1, mouse_buttons_arm_screen(0, 0, 1, 0);
+    CHECK(!bound_down(HOS_SW_Y, 1));   /* held, but the UI's (a click on a mod window): not the game's */
+    release(), mouse_buttons_arm_screen(0, 0, 1, 0);
+    held[VK_RBUTTON] = held[VK_MBUTTON] = held[VK_XBUTTON1] = 1, mouse_buttons_arm_screen(0, 0, 1, 2 | 4 | 8);
+    CHECK(bound_down(HOS_SW_ZL, 1) && bound_down(HOS_SW_R, 1) && bound_down(HOS_SW_B, 1));
+    release(), mouse_buttons_arm_screen(0, 0, 1, 0);
+    CHECK(!bound_down(HOS_SW_ZL, 1) && !bound_down(HOS_SW_R, 1) && !bound_down(HOS_SW_B, 1));
+    /* held in play as a screen opens (the ocarina's song sheet, ZL held, lets the capture go): the same press till let
+       go, though the screen's window never saw it pressed */
+    mouse_buttons_arm(1, 0), held[VK_RBUTTON] = 1, mouse_buttons_arm(1, 0);
+    CHECK(bound_down(HOS_SW_ZL, 1));
+    mouse_buttons_arm_screen(0, 0, 1, 0);
+    CHECK(bound_down(HOS_SW_ZL, 1));
+    release(), mouse_buttons_arm_screen(0, 0, 1, 0);
+    CHECK(!bound_down(HOS_SW_ZL, 1));
+    release(), mouse_buttons_arm(0, 0);
     /* Enter with Alt is fullscreen, not Plus */
     game_bind(HOS_BIND_KEY, HOS_SW_PLUS, 0, VK_RETURN);
     release(), held[VK_RETURN] = held[VK_MENU] = 1;

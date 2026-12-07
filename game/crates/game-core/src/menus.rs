@@ -1780,6 +1780,16 @@ pub fn tick(c: &mut impl Caller, screen: u64) {
         host_sys::mouse::item_choice_shown();
     }
     if !MOUSE_MENUS {
+        // (no pointing in the game's menus here, but the host hears a screen in front or none, as `mouse_tick` and the
+        //  gone below tell it on Windows: a mouse the camera holds is let go on a screen, so a mod window there takes
+        //  its clicks, and given back after; the item carousel, L or R held in play, is no such screen)
+        let (mine, gone, _) = lock(&SCREENS).update(screen, host_sys::time::now_ns());
+        if mine && peek64(screen) != layout::ITEM_CHOICE_VTABLE {
+            host_sys::mouse::game_menu();
+        }
+        if gone {
+            host_sys::mouse::game_menu_gone();
+        }
         return;
     }
     let now = host_sys::time::now_ns();

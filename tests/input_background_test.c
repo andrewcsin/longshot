@@ -159,6 +159,8 @@ void binds_load(void) {
 int hos_mouse_native(void) { return controls_case ? (mouse_let_go ? 0 : native_free ? 1 : -1) : -1; }
 /* (host/display.c: one of the game's menus has the mouse, the Insert menu closed) */
 int hos_mouse_in_game_menu(void) { return game_menu_mouse; }
+/* (host/posix/display_sdl.c: a Linux game screen with the mouse let go; none in these cases) */
+int hos_mouse_screen_buttons(uint32_t *down) { *down = 0; return 0; }
 /* (host/nn_hid.c, told by game-core's menus.rs: the item carousel, L or R held, shown in the last moment) */
 static int item_choice_now;
 int hos_mouse_item_choice(void) { return item_choice_now; }

@@ -49,13 +49,17 @@ def main():
     sdl_h = (header_root / "host/hos_sdl.h").read_text(encoding="utf-8")
     waiting = "uint32_t height, uint32_t waiting)" in api   # (MkwVkHost.ui_hits tells the press waiting for its answer)
     wheel_point = "wheel_x, wheel_y" in api   # (MkwVkPointer has the wheel's own point)
-    adapt = ["#define UI_HITS_ARGS(r, n, w, h, wait) " + ("r, n, w, h, wait" if waiting else "r, n, w, h"),
+    adapt = ["#define HAS_GAME_SCREEN 1" if "static void game_menu_mouse(" in sdl else "",
+             "#define UI_HITS_ARGS(r, n, w, h, wait) " + ("r, n, w, h, wait" if waiting else "r, n, w, h"),
              "#define WHEEL_X(o) " + ("(o).wheel_x" if wheel_point else "(o).x"),
              "#define WHEEL_Y(o) " + ("(o).wheel_y" if wheel_point else "(o).y")]
     template = template.replace("/* ACTUAL_SDL_ADAPTER */", function(adapter, "void hos_sdl_mouse_position("))
     for name, source, signatures in (
         ("WINDOWS", win, ("int hos_mouse_pointer(", "static void pointer_publish_to(", "static void pointer_publish_at(", "static void pointer_update_to(", "static void pointer_update(", "static void mouse_capture(", "int hos_mouse_game_pointer(", "static uint32_t button_bit(", "static void game_menu_press(", "static void menu_press(", "static void pointer_release(", "static void menus_mouse(", "static void menu_mouse(")),
-        ("SDL", sdl, ("int hos_mouse_pointer(", "static void pointer_publish_with(", "static void pointer_publish_at(", "static void pointer_update(", "static void drawable_size(", "static uint32_t sdl_button_bit(", "void hos_posix_post_message(", "static void menu_mouse(")),
+        ("SDL", sdl, ("int hos_mouse_pointer(", "static void pointer_publish_with(", "static void pointer_publish_at(", "static void pointer_update(", "static void drawable_size(", "static uint32_t sdl_button_bit(", "void hos_posix_post_message(",
+                      # (a game screen's mouse on Linux: let go and given back, its buttons the game's controls)
+                      "int hos_mouse_screen_buttons(", "static void screen_buttons_tell(", "static void menu_mouse(", "static void game_menu_mouse(",
+                      "void hos_mouse_game_menu(void)", "void hos_mouse_game_menu_gone(void)", "static void game_menu_take(")),
     ):
         # The current baseline lacks pointer_update: retain its actual consumer for the causal comparison.
         functions = [function(source, sig) for sig in signatures if sig in source]

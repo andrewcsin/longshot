@@ -222,6 +222,12 @@ namespace sdl {
 [[maybe_unused]] static volatile uint32_t bridge_ptr_held;
 static int menu_open=1, renderer;
 [[maybe_unused]] static float ptr_ev_x, ptr_ev_y;   // (the point the window's events last gave: display_sdl.c's, for the wheel)
+// (a game screen in front, display_sdl.c's: its state, the cursor's, the game thread's word)
+[[maybe_unused]] static int gm_shown = 1, game_menu_open;
+[[maybe_unused]] static uint32_t screen_down;
+[[maybe_unused]] static volatile uint32_t screen_buttons;
+[[maybe_unused]] static volatile int game_menu_asked = -1;
+[[maybe_unused]] static volatile int64_t game_menu_seen_ns;
 static void mouse_capture(int on){mouse_captured=on;}
 [[maybe_unused]] static void gm_mouse_used() {}   // (a click shows the cursor: tests/test_cursor_hidden_linux.py)
 [[maybe_unused]] static int64_t now_ns = 100000000;
@@ -690,6 +696,52 @@ int main() {
     CHECK(sdl::mouse_captured);
     sdl::ptr_held=0;sdl::down(40,50);   // (the camera has it: the camera's)
     CHECK(!sdl::hos_mouse_pointer(&out) || !out.pressed);
+#ifdef HAS_GAME_SCREEN
+    {   // (Linux's game screens (pause, items): no pointing of the game's, but a mouse the camera holds is let go as one
+        //  opens, so a mod window there takes its clicks, and given back as the screens close; a click elsewhere on one
+        //  is its control (hos_mouse_screen_buttons), never the camera's capture)
+        uint32_t sdown = 99;
+        sdl::hos_display_ui_hits(UI_HITS_ARGS(drawn,1,1280,720,0));hos_pointer_reset(&sdl::pointer);
+        sdl::menu_open=0;sdl::ptr_held=0;sdl::mouse_capture(1);   // (in play: the camera has the mouse)
+        CHECK(!sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        sdl::hos_mouse_game_menu();sdl::game_menu_take();   // (the game's thread: a screen ran; the window's turn)
+        CHECK(!sdl::mouse_captured && sdl::hos_mouse_screen_buttons(&sdown) && sdown==0 && sdl::gm_shown==0);
+        sdl::hos_mouse_game_menu();sdl::game_menu_take();   // (each frame it runs: no change)
+        CHECK(!sdl::mouse_captured);
+        sdl::down(400,300);   // (the left button on the screen, away from the window: its control)
+        CHECK(!sdl::mouse_captured && sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_LEFT);
+        CHECK(!sdl::hos_mouse_pointer(&out) || !out.pressed);   // (not the UI's)
+        sdl::up(400,300);
+        CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        sdl::down(400,300,4);   // (a side button too)
+        CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_X1);
+        sdl::up(400,300,4);
+        sdl::down(40,50);   // (on the mod window: the UI's click, no control)
+        CHECK(sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && !sdl::mouse_captured);
+        CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        sdl::up(40,50);sdl::hos_display_ui_hits(UI_HITS_ARGS(drawn,1,1280,720,0));   // (answered)
+        sdl::menu_mouse(1);   // (the Insert menu over the screen: the mouse its; no screen controls)
+        CHECK(!sdl::hos_mouse_screen_buttons(&sdown));
+        sdl::menu_mouse(0);   // (closed with the screen still up: the mouse stays let go)
+        CHECK(!sdl::mouse_captured && sdl::hos_mouse_screen_buttons(&sdown));
+        sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();   // (the screens closed: the capture back)
+        CHECK(sdl::mouse_captured && !sdl::hos_mouse_screen_buttons(&sdown));
+        sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();   // (again: nothing)
+        CHECK(sdl::mouse_captured);
+        sdl::mouse_capture(0);   // (the mouse free as a screen opens: free after it too)
+        sdl::hos_mouse_game_menu();sdl::game_menu_take();sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();
+        CHECK(!sdl::mouse_captured);
+        sdl::mouse_capture(1);sdl::menu_mouse(1);   // (the Insert menu first, a screen under it, the screen gone first)
+        sdl::hos_mouse_game_menu();sdl::game_menu_take();sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();
+        CHECK(!sdl::mouse_captured);
+        sdl::menu_mouse(0);   // (the last to close gives the capture back)
+        CHECK(sdl::mouse_captured);
+        sdl::mouse_capture(1);sdl::hos_mouse_game_menu();sdl::game_menu_take();sdl::menu_mouse(1);   // (a screen, the Insert menu over it, the menu gone first)
+        sdl::menu_mouse(0);CHECK(!sdl::mouse_captured);
+        sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();CHECK(sdl::mouse_captured);
+        hos_pointer_reset(&sdl::pointer);
+    }
+#endif
     sdl::mouse_capture(0);sdl::hos_display_ui_hits(UI_HITS_ARGS(nullptr,0,1280,720,0));sdl::menu_open=1;sdl::ptr_held=0;
     // Concurrent resize/scale samples are never torn. All button edges and wheel steps are drained once.
     HosPointer state = HOS_POINTER_INIT;

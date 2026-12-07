@@ -180,7 +180,7 @@ static void game_menu_input(uint64_t buttons) { (void)buttons; }   /* (the panel
         block(hid, "static int pads_in_background("),
         # (the bound keys' helpers read_input calls: a mouse button counts from a press made while the mouse is captured)
         block(hid, "static int mouse_vk_slot("), re.search(r"^static int mouse_armed\[5\], mouse_counts\[5\];", hid, re.M).group(0),
-        block(hid, "static void mouse_buttons_arm("), block(hid, "static int bound_down("),
+        block(hid, "static void mouse_buttons_arm_screen("), block(hid, "static void mouse_buttons_arm("), block(hid, "static int bound_down("),
         block(hid, "static uint64_t hud_pad_mask("), block(hid, "static void hud_shortcut("),
         block(hid, "static void oc_notes("), block(hid, "static uint64_t oc_pad_word("),
         block(hid, "static int flight_jump_shortcut("), read,

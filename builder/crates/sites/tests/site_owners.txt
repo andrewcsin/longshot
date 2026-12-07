@@ -320,3 +320,10 @@ compute.bindBlock	core
 compute.bindBlockListed	core
 compute.bindBlockShader	core
 compute.bindTexture	core
+compute.f169.s0	core
+compute.f169.s1	core
+compute.f169.s2	core
+compute.f169.s3	core
+compute.f117.s0	core
+compute.f117.s1	core
+compute.f117.s2	core

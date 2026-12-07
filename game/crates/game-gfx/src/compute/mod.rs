@@ -1,6 +1,8 @@
 //! Ported compute recording lifecycle (`life`: `begin`, `end`, `endDeferred`, `submitDeferred`) and list-gated
 //! compute helpers (`helpers`).
 
+pub mod f117;
+pub mod f169;
 pub mod helpers;
 pub mod life;
 
@@ -25,4 +27,11 @@ pub const SITES: &[(&str, SiteFn)] = &[
     ("compute.bindBlockListed", helpers::on_bind_block_listed),
     ("compute.bindBlockShader", helpers::on_bind_block_shader),
     ("compute.bindTexture", helpers::on_bind_texture),
+    ("compute.f169.s0", f169::on_s0),
+    ("compute.f169.s1", f169::on_s1),
+    ("compute.f169.s2", f169::on_s2),
+    ("compute.f169.s3", f169::on_s3),
+    ("compute.f117.s0", f117::on_s0),
+    ("compute.f117.s1", f117::on_s1),
+    ("compute.f117.s2", f117::on_s2),
 ];

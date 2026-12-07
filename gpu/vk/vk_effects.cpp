@@ -134,7 +134,8 @@ struct State {
     VkQueryPool pool = VK_NULL_HANDLE;
     uint64_t ts_mask = 0;
     // (the whole sequence before the upscale, its copy in and out and the barriers with its effects: the pool's last
-    // kRing pairs, after the effects' (kWholeSlot). Its average is logged every 600 presents, beside info()'s draw alone)
+    // kRing pairs, after the effects' (kWholeSlot). Its exponentially weighted average (each new frame's time weighs 10 %,
+    // as an effect's own avg_us) is logged every 600 presents, beside info()'s draw alone: not a mean of those 600)
     Effect::Stamp whole[kRing];
     int whole_at = 0;
     double whole_avg_us = 0;

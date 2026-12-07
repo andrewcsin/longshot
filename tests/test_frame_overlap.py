@@ -48,9 +48,10 @@ def check_source():
     # (the early wait is gone: measured, nothing to gain)
     # (game_wait: wait() itself, through vk_gpu_clock.h gpu_clock_timed, which times it only while the GPU clock adapts;
     # tests/test_gpu_clock.py)
-    game_wait = block(replay, "int game_wait(uint64_t f, uint64_t timeout_ns) {")
-    game_wait_code = re.sub(r"\\\r?\n", "", game_wait)   # (line splices joined, then the comments out, as the compiler reads)
-    game_wait_code = "".join(re.sub(r"/\*.*?\*/|//[^\n]*", " ", game_wait_code, flags=re.S).split())
+    # (read as the compiler does: line splices joined first (a backslash, any spaces after it, the line's end), then
+    # game_wait cut, then its comments out)
+    game_wait = block(re.sub(r"\\[ \t\v\f]*\r?\n", "", replay), "int game_wait(uint64_t f, uint64_t timeout_ns) {")
+    game_wait_code = "".join(re.sub(r"/\*.*?\*/|//[^\n]*", " ", game_wait, flags=re.S).split())
     need("t.nvn_wait = game_wait;" in replay and game_wait_code.count("wait(f,timeout_ns)") == 1
          and "returngpu_clock_timed(timeout_ns,[&]{returnwait(f,timeout_ns);});" in game_wait_code
          and '"RX_VK_FRAME_WAIT_EARLY"' not in replay and "RX_VK_FRAME_WAIT_EARLY" not in table,

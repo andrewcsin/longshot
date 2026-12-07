@@ -145,6 +145,12 @@ def check_source():
     # (gpu_clock_timed, whole: the span's begin, the wait, its end, and nothing else; a count of each wait's own time beside
     # them, by any name, counts nested waits twice, which the timed checks find only where no thread pauses inside the outer
     # call)
+    # (the waits' clock, whole: ns from the process's start; the rule's thread settles, spans and compares in ns, so a
+    # clock in any other unit stretches or shrinks each of its times by as much)
+    need("vk_gpu_clock.h", source("gpu/vk/vk_gpu_clock.h"), [
+        "inline const std::chrono::steady_clock::time_point gpu_clock_origin = std::chrono::steady_clock::now();",
+        "inline int64_t gpu_clock_now() { const auto since = std::chrono::steady_clock::now() - gpu_clock_origin;"
+        " return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(since).count(); }"])
     timed = body(source("gpu/vk/vk_gpu_clock.h"), "int gpu_clock_timed(uint64_t timeout_ns,")
     whole = """{ if (!timeout_ns || !gpu_clock_adapting.load(std::memory_order_relaxed)) return wait();
                   if (gpu_clock_waits.begin(gpu_clock_now()) < 0) return wait();
@@ -249,7 +255,7 @@ def check_source():
     need("vk_gpu_clock.cpp", clock, ["constexpr size_t kLevelPath = 96, kNodePath = 48;",
                                      'static_assert(kLevelPath >= sizeof "/sys/dev/char/4294967295:4294967295/device/'
                                      'power_dpm_force_performance_level" && kNodePath >= sizeof "/dev/dri/renderD4294967295",'])
-    need("DrmIo", io, ["std::array<char, kLevelPath> path;","return gpu_clock_waits.total.load(std::memory_order_relaxed);", "return read_line(path.data(), out, n);",
+    need("DrmIo", io, ["std::array<char, kLevelPath> path;", "static int64_t now() { return gpu_clock_now(); }","return gpu_clock_waits.total.load(std::memory_order_relaxed);", "return read_line(path.data(), out, n);",
                        "q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;",
                        "if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0) return true; err = errno; return false;"])
 

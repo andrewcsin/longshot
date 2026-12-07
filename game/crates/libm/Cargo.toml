@@ -13,6 +13,7 @@ native-hook.workspace = true
 
 [build-dependencies]
 cc.workspace = true
+native-build.workspace = true
 
 [dev-dependencies]
 host-sys = { workspace = true, features = ["fake"] }

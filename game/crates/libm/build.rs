@@ -1,21 +1,14 @@
 //! The dispatcher changes MXCSR. Clang honours FENV_ACCESS and keeps floating operations inside that scope.
+//!
+//! Every unit is built with clang (`native_build::use_clang`, the rule the native areas share: the crate docs of
+//! `native-build` say it in full). The levels are the crate's own, not the game's: the Arm and musl units are built
+//! for `x86-64-v3` under names of their own (`libm_or_*`, `libm_mu_*`), and the dispatch (`maths.c`) for baseline
+//! `x86-64`; the dispatch checks the CPU (`has_v3`) before it calls any of them, and declines the call otherwise.
 use std::{env, fs, path::Path};
 
 fn build(march: &str) -> cc::Build {
     let mut b = cc::Build::new();
-    let target = env::var("TARGET").unwrap();
-    let named = [format!("CC_{target}"), format!("CC_{}", target.replace('-', "_")), "TARGET_CC".into(), "CC".into()];
-    for key in &named {
-        println!("cargo:rerun-if-env-changed={key}");
-    }
-    let explicit = named.iter().any(|key| env::var_os(key).is_some_and(|v| !v.is_empty()));
-    if !b.get_compiler().is_like_clang() && !explicit {
-        b.compiler("clang");
-    }
-    assert!(
-        b.try_get_compiler().is_ok_and(|tool| tool.is_like_clang()),
-        "longshot-libm needs clang for FENV_ACCESS around MXCSR changes. Set CC_<target> to clang or install clang on PATH"
-    );
+    native_build::use_clang(&mut b, "libm");
     b.std("gnu11").opt_level(2).flag(format!("-march={march}")).flag("-ffp-contract=off");
     b
 }

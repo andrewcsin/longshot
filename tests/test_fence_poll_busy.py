@@ -17,23 +17,16 @@ source: value_whole is filled only from the submissions run_submit replayed whol
 import argparse
 import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
+from srccut import block
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def body(source, signature):
-    """the text of the function that starts with signature, up to its closing brace at column 0"""
-    start = source.index(signature)
-    return source[start:source.index("\n}\n", start) + 2]
-
-
-def line(source, signature):
-    start = source.index(signature)
-    return source[start:source.index("\n", start) + 1]
 
 
 FIXTURE = r'''
@@ -173,6 +166,8 @@ int main() {
     check(in_time && r == 0, "a poll for a fence recorded whole, its recording not done, the order lock held: not done");
     in_time = prompt({&sync_order_mu}, [] { return wait_inner(9, 0); }, &r);
     check(in_time && r == 0, "a poll for a fence nobody published, the order lock held: the timeline answers (not reached)");
+    in_time = prompt({&sync_order_mu}, [] { return wait_inner(7, 1000000000ull); }, &r);
+    check(!in_time && r == 1, "a wait with a timeout, the order lock held, still waits for it (not a poll's answer), then signals");
 
     // (a batch held, no recorder part outstanding (settled), a present holding dev.present_mu)
     pend.cbs = {1}, pend_held = true, flushes = 0;
@@ -210,19 +205,19 @@ def check_source(source):
     def need(ok, why):
         if not ok:
             raise SystemExit("FAIL: " + why)
-    run = body(source, "bool run_submit(")
+    run = block(source, "bool run_submit(")
     whole = "if (queue) rec_open_whole.push_back(value);"
     need(source.count("rec_open_whole.push_back(") == 1 and whole in run,
          "a submission is published as replayed whole somewhere else than run_submit")
     finished = "    } else {\n        done_max = std::max(done_max, value);\n        rec_open_values.push_back(value);\n        " + whole
     need(finished in run, "run_submit publishes a submission as whole outside the branch where it finished (not stopped)")
-    submit = body(source, "void submit_recording(")
+    submit = block(source, "void submit_recording(")
     start = submit.index("const auto map_recording = [&] {")
     maps = submit[start:submit.index("\n    };\n", start)]
     need(source.count("value_whole.emplace(") == 1 and "for (uint64_t v : rec_open_whole) value_whole.emplace(v, seq);" in maps
          and "rec_open_whole.clear();" in maps,
          "value_whole is filled somewhere else than map_recording, or from something else than rec_open_whole")
-    wait = body(source, "int wait_inner(uint64_t f, uint64_t timeout_ns) {")
+    wait = block(source, "int wait_inner(uint64_t f, uint64_t timeout_ns) {")
     need("if (busy && wait_recorded_whole(f, 0, &ok)) return ok;" in wait, "a poll that finds the order lock busy no longer "
          "reads its fence's published recording")
 
@@ -233,14 +228,14 @@ def main():
     p.add_argument("--source", type=Path, default=ROOT / "gpu/vk/vk_replay.cpp")
     a = p.parse_args()
     source = a.source.read_text(encoding="utf-8")
-    functions = [line(source, "uint64_t time_left(uint64_t timeout_ns, uint64_t spent) {"),
-                 body(source, "uint64_t queue_flush_for(int why, uint64_t settle_ns = UINT64_MAX) {"),
+    functions = [block(source, "uint64_t time_left(uint64_t timeout_ns, uint64_t spent) {"),
+                 block(source, "uint64_t queue_flush_for(int why, uint64_t settle_ns = UINT64_MAX) {"),
                  "static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok);\n",
-                 body(source, "bool wait_recorded(uint64_t f, uint64_t timeout_ns, int* ok) {")]
+                 block(source, "bool wait_recorded(uint64_t f, uint64_t timeout_ns, int* ok) {")]
     if "bool wait_recorded_whole(" in source:   # (check_source below needs it: missing, the poll is judged without it)
-        functions.append(body(source, "bool wait_recorded_whole(uint64_t f, uint64_t timeout_ns, int* ok) {"))
-    functions += [body(source, "static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {"),
-                  body(source, "int wait_inner(uint64_t f, uint64_t timeout_ns) {")]
+        functions.append(block(source, "bool wait_recorded_whole(uint64_t f, uint64_t timeout_ns, int* ok) {"))
+    functions += [block(source, "static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {"),
+                  block(source, "int wait_inner(uint64_t f, uint64_t timeout_ns) {")]
     code = FIXTURE.replace("FUNCTIONS", "\n".join(functions))
     with tempfile.TemporaryDirectory(prefix="fence-poll-") as tmp:
         cpp, exe = Path(tmp) / "t.cpp", Path(tmp) / "t.exe"

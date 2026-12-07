@@ -95,7 +95,7 @@ void gpu_clock_device_created(bool drm) {
     gpu_clock::Facts f;
     f.amd = p.vendorID == 0x1002;
     f.deck = gpu_clock::steam_deck(p.deviceName, getenv("SteamDeck"), p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
-    f.deck_apu = gpu_clock::deck_apu(p.deviceName);
+    f.auto_adapt = dev.policy.gpu_clock_adapt;
 
 
     f.env = setting_word(settings_start().gpu_clock, {nullptr, "0", "peak", "standard", "adaptive"});
@@ -207,8 +207,8 @@ def check_source():
     # (on by default on the Steam Deck only: elsewhere nothing is opened or read unless RX_VK_GPU_CLOCK asks for it)
     if not held.index("gpu_clock::looked_at(f)") < held.index("vkGetPhysicalDeviceProperties2("):
         raise SystemExit("gpu_clock_device_created: off the Deck and unset, it must return before anything is asked or read")
-    if not held.index("f.deck_apu = gpu_clock::deck_apu(p.deviceName);") < held.index("gpu_clock::looked_at(f)"):
-        raise SystemExit("gpu_clock_device_created: the Deck's APU must be known before the default is chosen")
+    if not held.index("f.auto_adapt = dev.policy.gpu_clock_adapt;") < held.index("gpu_clock::looked_at(f)"):
+        raise SystemExit("gpu_clock_device_created: the device policy's Auto (gpu_clock_adapt) must be read before the default is chosen")
     need("gpu_clock_device_created", held, ["VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU"])
     need("auto_profile", profile, ["hw.integrated"])
     # (its documentation is the gpu_clock setting's help (system/renderer-settings, RX_VK_GPU_CLOCK's SETTING row in

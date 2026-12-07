@@ -99,7 +99,7 @@ int main() {
     expect(deck_apu("AMD Custom GPU 0932 (RADV VANGOGH)") && !deck_apu("AMD Radeon 780M (RADV PHOENIX)") && !deck_apu(nullptr),
            "the Deck's own APU by its name only");
     Facts unset;
-    unset.amd = true, unset.deck = true, unset.deck_apu = true, unset.level = "auto";
+    unset.amd = true, unset.deck = true, unset.auto_adapt = true, unset.level = "auto";
     expect(choose(unset).pstate == STANDARD && choose(unset).adapt && looked_at(unset),
            "unset on the Deck's APU, its level auto: Adapt's rule by default, from the standard");
     unset.render_thread = true;
@@ -114,7 +114,7 @@ int main() {
     unset.level = nullptr;
     expect(choose(unset).pstate == NONE, "unset on the Deck, its level unread: left alone");
     Facts flagged = unset;
-    flagged.deck_apu = false, flagged.level = "auto";
+    flagged.auto_adapt = false, flagged.level = "auto";
     expect(choose(flagged).pstate == NONE && !looked_at(flagged),
            "unset on another handheld with SteamDeck=1: not by default, nothing read");
     flagged.env = "1";
@@ -130,7 +130,7 @@ int main() {
            "asked: only a value other than 0 or off");
 
     Facts deck;
-    deck.amd = true, deck.deck = true, deck.deck_apu = true, deck.level = "auto", deck.env = "1";
+    deck.amd = true, deck.deck = true, deck.auto_adapt = true, deck.level = "auto", deck.env = "1";
     expect(choose(deck).pstate == STANDARD && choose(deck).adapt, "RX_VK_GPU_CLOCK=1, the Deck, its level auto: Adapt's rule");
     deck.render_thread = true;
     expect(choose(deck).pstate == PEAK && !choose(deck).adapt, "RX_VK_GPU_CLOCK=1, the Deck, the render thread: the peak");

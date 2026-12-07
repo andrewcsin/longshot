@@ -6,8 +6,8 @@
 // until the process ends: then the driver frees the context and puts back the level it found (auto), whether the game closed
 // or crashed. Nothing is submitted on the context. The level is read from sysfs first (/sys/dev/char/<major>:<minor>/device/
 // power_dpm_force_performance_level, readable by every user), so that a level someone chose is left alone. On the Steam Deck
-// by default, elsewhere only when RX_VK_GPU_CLOCK asks for it (gpu_clock.h looked_at, choose): there, unset, nothing is
-// opened or read. RX_VK_GPU_CLOCK=adaptive: the same context changes the state as gpu_clock.h's Adapt says, on a thread of
+// by default (the device policy's gpu_clock_adapt), elsewhere only when RX_VK_GPU_CLOCK asks for it (gpu_clock.h looked_at,
+// choose): there, unset, nothing is opened or read. RX_VK_GPU_CLOCK=adaptive: the same context changes the state as gpu_clock.h's Adapt says, on a thread of
 // its own (adapt_start).
 #include "vk_gpu_clock.h"
 
@@ -159,7 +159,7 @@ void gpu_clock_device_created(bool drm) {
     gpu_clock::Facts f;
     f.amd = p.vendorID == 0x1002;
     f.deck = gpu_clock::steam_deck(p.deviceName, getenv("SteamDeck"), p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
-    f.deck_apu = gpu_clock::deck_apu(p.deviceName);
+    f.auto_adapt = dev.policy.gpu_clock_adapt;   // (device_policy.h: the Deck's own APU, on Linux)
     // (the gpu_clock setting, RX_VK_GPU_CLOCK, as the switch's text: Auto none, Off "0", Peak "peak", Standard "standard",
     // Adaptive "adaptive")
     f.env = setting_word(settings_start().gpu_clock, {nullptr, "0", "peak", "standard", "adaptive"});

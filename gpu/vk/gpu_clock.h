@@ -36,7 +36,8 @@ inline bool steam_deck(const char* device_name, const char* steamdeck_env, bool 
 struct Facts {
     bool amd = false;              // (the GPU's vendor is AMD, 0x1002)
     bool deck = false;             // (steam_deck: the Deck's APU, or SteamDeck=1 on an integrated GPU)
-    bool deck_apu = false;         // (deck_apu: the Deck's own APU by its name; the default holds only there, as measured)
+    bool auto_adapt = false;       // (dev.policy.gpu_clock_adapt, device_policy.h's rule: the Deck's own APU, on Linux; Auto's
+                                   // rule holds only there, as measured)
     const char* level = nullptr;   // (the device's power_dpm_force_performance_level, its newline cut; null: not read)
     const char* env = nullptr;     // (RX_VK_GPU_CLOCK)
     bool render_thread = false;    // (the render thread replays the game's frames: vk_internal.h replay_render_thread_on)
@@ -85,7 +86,8 @@ inline Choice choose(const Facts& f) {
                              "RX_VK_GPU_CLOCK=adaptive with the render thread, whose waits are not the GPU's alone: the peak");
     }
     if (e && strcmp(e, "1")) return {NONE, "RX_VK_GPU_CLOCK is not 0, 1, peak, standard or adaptive"};
-    if (!(e ? f.deck : f.deck_apu))   // (unset: the Deck's own APU only; another handheld with SteamDeck=1 was not measured)
+    if (!(e ? f.deck : f.auto_adapt))   // (unset: where the device policy says, the Deck's own APU on Linux; another handheld
+                                        // with SteamDeck=1 was not measured)
         return {NONE, "measured on the Steam Deck only (RX_VK_GPU_CLOCK=1, adaptive or peak asks for it here)"};
     if (!f.level) return {NONE, "the GPU's power level could not be read"};
     if (strcmp(f.level, "auto")) return {NONE, "the GPU's power level was chosen (not auto): it stays"};
@@ -97,10 +99,11 @@ inline Choice choose(const Facts& f) {
                              "the peak");
 }
 
-/// Whether anything is read or opened at all: an AMD GPU, and RX_VK_GPU_CLOCK asking for something, or unset on the Steam
-/// Deck (the default). Elsewhere, unset, nothing is read and no line is logged, as before the switch
+/// Whether anything is read or opened at all: an AMD GPU, and RX_VK_GPU_CLOCK asking for something, or unset where the device
+/// policy holds Auto's rule (the Steam Deck's own APU, on Linux). Elsewhere, unset, nothing is read and no line is logged, as
+/// before the switch
 inline bool looked_at(const Facts& f) {
-    return f.amd && (f.env ? asked(f.env) : f.deck_apu);
+    return f.amd && (f.env ? asked(f.env) : f.auto_adapt);
 }
 
 /// (the Deck's default; RX_VK_GPU_CLOCK=adaptive) The standard state while the frame waits for the CPU, the peak while it

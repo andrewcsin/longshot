@@ -616,6 +616,13 @@ RULES = [
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x731F; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return f.rdna1(); }()", 1),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x1114; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.windows = true; return f.rdna3(); }()", 1),
     ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_id = 0x130F; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.storage_io16 = false; return f.radv_gcn() && f.arch() == GpuArch::AmdGcn; }()", 1),
+    # (GPU clock Auto as Adapt's rule: the Steam Deck's own APU (LCD, OLED) on Linux; not on Windows, where no clock is
+    # asked, nor on another APU Steam runs as a Deck (SteamDeck=1). vk_gpu_clock.cpp reads it, below)
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.device_name = \"AMD Custom GPU 0932 (RADV VANGOGH)\"; return device_policy(f).gpu_clock_adapt; }()", 1),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.device_name = \"AMD Custom GPU 0405 (RADV VANGOGH)\"; return device_policy(f).gpu_clock_adapt; }()", 1),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.device_name = \"AMD Custom GPU 0932\"; f.windows = true; return device_policy(f).gpu_clock_adapt; }()", 0),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; f.driver_id = VK_DRIVER_ID_AMD_PROPRIETARY; f.device_name = \"AMD Custom GPU 0405\"; f.windows = true; return device_policy(f).gpu_clock_adapt; }()", 0),
+    ("(long long)[] { DeviceFacts f{}; f.vendor_id = 0x1002; f.device_type = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; f.driver_id = VK_DRIVER_ID_MESA_RADV; f.device_name = \"AMD Radeon 780M (RADV PHOENIX)\"; f.steam_deck_env = true; return device_policy(f).gpu_clock_adapt; }()", 0),
     # (frame generation at the start: the menu's multiplier, RX_VK_FRAMEGEN=0 keeping it off for the run, and so does a run
     # with no window (the last argument, HOS_HEADLESS); 1 does not turn it on)
     ('(long long)policy_rule::framegen_at_start(3, nullptr, false)', 3),
@@ -1025,6 +1032,7 @@ def check_source():
         ("vk_draw.cpp", "bool prepare_run(", ("std::min(dev.policy.program_workers_in_play, cpus)",)),
         ("vk_coopmat.cpp", "void coopmat_init() {", ("Shader::Backend::SPIRV::position_invariant = dev.policy.position_invariant;",)),
         ("vk_jobs.cpp", "void start() {", ("const unsigned n = dev.policy.workers;",)),
+        ("vk_gpu_clock.cpp", "void gpu_clock_device_created(bool drm) {", ("f.auto_adapt = dev.policy.gpu_clock_adapt;",)),
     ):
         text = sources.setdefault(path, (VK / path).read_text(encoding="utf-8"))
         body = block(text, marker)

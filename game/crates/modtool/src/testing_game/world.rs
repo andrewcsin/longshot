@@ -346,6 +346,8 @@ impl World {
         SPAWN_REFUSE.with_borrow_mut(Vec::clear);
         SPAWN_NEXT.set(0);
         game_core::spawn::fake_reset();
+        // (the game's sound manager: its music playing, no stop counted)
+        game_core::call::music::fake_manager(true);
         // (game-core keeps Link's tokens and pieces of heart in globals: none counted yet in a new world)
         game_core::player::progress(None, None);
         game_core::texts::fake_reset();

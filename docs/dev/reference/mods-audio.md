@@ -68,3 +68,18 @@ What a game run showed (2026-11-30, `HOS_AUDIO_STATS=1`, the first map with its 
 go through splitters, and the splitters send them straight into the mix the final mix takes; the sub mixes below it
 carry next to nothing. The music has no sub mix of its own here, so the groups cannot be told apart, nor scaled, by
 sub mix: they need the voices themselves told apart (a streamed voice is likelier music), which is still to find.
+
+## Stopping the game's music
+
+`audio.stopMusic` is the game's own stop, not a gain: `game_core::call::music` calls what the flows'
+`EventTriggerStopInGameBgm` / `…StartInGameBgm` steps call (the nodes 0x8296dd20 and 0x8296d4e0). The sound manager
+(`[0x84dfa6b0]`) keeps the in-game music suspended while either of two i16 counts is above 0: +0x4c2, the events', and
++0x4c0, the one the mods use. Its stop `f_83375fa0(manager, 2, 0, which, 0, s0, s1)` adds 1 (`which` 0: +0x4c0) and
+suspends the music at the first; its start `f_80468fd0(manager, 2, 0, which, s0, s1)` takes 1 away and lets it play at
+the last. s0 is the fade in seconds, s1 left 0 (measured from the audio: s0 fades out and back in, and the music then
+picks up partway in; s1 2.0, what the nodes pass for FadeType 1, cut it at once and restarted it from its opening); the
+call goes on the main thread with its floats through `CallOpts::floats`. The flows start more often than they stop, so the mods' stops are on the count no event takes down.
+
+The API holds one game stop for every mod's `MusicStop`s together (32 at most): the first calls the stop, the last released (or the mod's
+stop) calls the start. `musicStopped` reads both counts, as `QuerySoundIsInGameBgmSuspend` (0x82b08750) does. The fake
+game keeps the two counts itself (`music::fake_manager`, `fake_event_stop`).

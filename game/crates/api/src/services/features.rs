@@ -299,6 +299,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "camera.override.collide" => state_has(st::MODE) && game_core::rays::features() & game_core::rays::ON != 0,
         "camera.follow" => state_has(st::MODE) && actors_have(Actors::LIST),
         "audio.setGroupVolume" | "audio.duck" => audio_groups,
+        "audio.stopMusic" | "audio.musicStopped" => game_core::call::music::available(),
         "net" | "net.connect" | "net.fetch" => host_sys::net::available(host_sys::net::Kind::WebSocket),
         "ipc" | "ipc.connect" => host_sys::net::available(host_sys::net::Kind::Ipc),
         // (a namespace or a module the lists above do not name: here when one of its members is)

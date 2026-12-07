@@ -142,6 +142,56 @@ changed.on("try", () => log.info(`reset: ${player.resetAirPeak()}`));
 
 /// `game.time` is the game's seconds, each frame's dt added: not the wall clock.
 #[test]
+fn the_music_stops_while_a_stop_stands_and_plays_when_the_mod_stops() {
+    let s = Scratch::new("music");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/m", "name": "M", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "audio.game"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import audio from "longshot/audio";
+import { update } from "longshot/game";
+import log from "longshot/log";
+let n = 0, a = null, b = null;
+update.on(() => {
+  n += 1;
+  if (n === 1) {
+    log.info(`before ${audio.musicStopped()}`);
+    a = audio.stopMusic({ fade: 2 });
+    b = audio.stopMusic();
+    log.info(`two ${audio.musicStopped()}`);
+    a.release();
+    a.release();
+    log.info(`one ${audio.musicStopped()}`);
+    b.release();
+    log.info(`none ${audio.musicStopped()}`);
+    try { audio.stopMusic({ fade: 11 }); } catch (e) { log.info(`bad ${e.name}`); }
+    audio.stopMusic();
+    log.info(`left ${audio.musicStopped()}`);
+  }
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "music": async (game, assert) => {
+    await game.frames(2);
+    const said = game.logs.map((l) => l.text);
+    assert.deepEqual(said, ["before false", "two true", "one true", "none false", "bad ArgumentError", "left true"]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "music").status, Status::Passed, "{r:#?}");
+    // (the stop it left standing was given back when the mod stopped)
+    assert_eq!(game_core::call::music::suspended(), Some(false), "the music still stopped after the mod");
+}
+
+#[test]
 fn the_fake_games_time_is_its_frames_dt() {
     let s = a_mod(
         "time",

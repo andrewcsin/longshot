@@ -21,6 +21,10 @@ pub struct GameCallMore {
     pub s0: *mut f32,
     /// Not null: the callee's s1 after the call.
     pub s1: *mut f32,
+    /// How many of `fin` are the callee's float arguments, s0 up (0 to 4).
+    pub nfloats: c_int,
+    /// The float arguments.
+    pub fin: [f32; 4],
 }
 
 /// One player camera update of an input recording's (`MovieCam` of `host/input_movie.h`).

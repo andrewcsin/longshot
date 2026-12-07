@@ -28,9 +28,10 @@ static void callee(Ctx *c) {
 static void poll_callee(Ctx *c) { c->x[0] = 1, c->poll = 0; }   /* (its loop's poll took the request) */
 static void kicking_callee(Ctx *c) { c->x[0] = 2, __atomic_store_n(&c->poll, 1, __ATOMIC_RELAXED), kicked = 1; }
 static void float_callee(Ctx *c);
+static void float_args_callee(Ctx *c);
 A64Fn hos_game_lookup(uint64_t fn) {
     return fn == 0x80001000 ? callee : fn == 0x80002000 ? poll_callee : fn == 0x80003000 ? kicking_callee :
-           fn == 0x80004000 ? float_callee : NULL;
+           fn == 0x80004000 ? float_callee : fn == 0x80005000 ? float_args_callee : NULL;
 }
 void *hos_self(void) { return guest ? (void *)&ctx : NULL; }
 Ctx *hos_ctx(void) { return guest ? &ctx : NULL; }
@@ -89,6 +90,30 @@ static void float_callee(Ctx *c) {   /* (a position in s0, s1, as the layout's p
     const float x = 1.5f, y = -2.25f;
     memcpy(&c->vreg[0][0], &x, 4), memcpy(&c->vreg[1][0], &y, 4);
     c->x[8] = 0, c->x[0] = 3;
+}
+
+static void float_args_callee(Ctx *c) {   /* (the float arguments it was given, as the context holds them) */
+    memcpy(&seen, c, sizeof seen);
+}
+
+static void float_args_case(void) {
+    fill(&ctx);
+    Ctx before;
+    memcpy(&before, &ctx, sizeof before);
+    held = 1, order[0] = 0;
+    GameCallMore more = {.nfloats = 2, .fin = {2.5f, -0.75f, 9.0f, 9.0f}};
+    CHECK(game_call_more(&ctx, 0x80005000, 0, 0, NULL, NULL, &more) == 1);
+    float s0, s1;
+    memcpy(&s0, &seen.vreg[0][0], 4), memcpy(&s1, &seen.vreg[1][0], 4);
+    CHECK(s0 == 2.5f && s1 == -0.75f);
+    CHECK(seen.vreg[0][0] >> 32 == 0 && seen.vreg[0][1] == 0 && seen.vreg[1][1] == 0);   /* (the rest of v0, v1 zeroed) */
+    CHECK(seen.vreg[2][0] == before.vreg[2][0] && seen.vreg[2][1] == before.vreg[2][1]);   /* (s2 not asked: as it was) */
+    CHECK(!memcmp(&ctx, &before, sizeof ctx));   /* (put back afterwards) */
+    GameCallMore five = {.nfloats = 5};
+    callee_runs = 0;
+    CHECK(!game_call_more(&ctx, 0x80005000, 0, 0, NULL, NULL, &five));   /* (more than 4: refused) */
+    puts("PASS: game_call_more gives the callee its float arguments in s0 up (the rest of each v register zeroed), "
+         "refuses more than 4, and puts the context back whole");
 }
 
 static void more_case(void) {
@@ -166,6 +191,7 @@ int main(void) {
     poll_case();
     refusal_case();
     more_case();   /* (after refusal_case: game.c logs its first refusal only) */
+    float_args_case();
     vcore_case();
     return 0;
 }

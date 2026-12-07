@@ -10,7 +10,8 @@ use std::sync::Arc;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    AudioApi, DuckApi, DuckOptions, GroupVolumeOptions, HandleType, PadRouteOptions, PlayOptions, SoundApi,
+    AudioApi, DuckApi, DuckOptions, GroupVolumeOptions, HandleType, MusicStopApi, MusicStopOptions, PadRouteOptions,
+    PlayOptions, SoundApi,
     SoundEffects, SoundGroup, SoundLoadOptions, SoundState, Vec3, VoiceApi,
 };
 use crate::call::{CallCx, ModId};
@@ -44,6 +45,9 @@ pub(crate) struct AudioService {
     sounds: Slots<(u64, LiveKey)>,
     voices: Slots<u64>,
     ducks: Slots<(u32, LiveKey)>,
+    /// The mods' stops of the game's music (`stopMusic`): each one's fade and live entry. The game counts one stop for
+    /// them all (made at the first, taken back after the last).
+    music_stops: Slots<(f32, LiveKey)>,
     placed: BTreeMap<u64, Placed>,
     groups_holder: Option<ModId>,
     view: Option<([f64; 3], [f64; 3])>,
@@ -111,12 +115,16 @@ impl Default for AudioService {
             sounds: Slots::new(HandleType::Sound, audio_mix::SOUNDS_PER_MOD * 8),
             voices: Slots::new(HandleType::Voice, audio_mix::VOICES * 4),
             ducks: Slots::new(HandleType::Duck, audio_mix::DUCKS),
+            music_stops: Slots::new(HandleType::MusicStop, MUSIC_STOPS),
             placed: BTreeMap::new(),
             groups_holder: None,
             view: None,
         }
     }
 }
+
+/// The most stops of the game's music standing at once, every mod's together.
+const MUSIC_STOPS: usize = 32;
 
 /// A sound's path: a `.wav` or `.ogg` file of the mod's folder, 1 to 255 bytes.
 fn sound_path(p: &str) -> ApiResult<bool> {
@@ -302,6 +310,24 @@ impl Services {
         Some(live)
     }
 
+    /// A mod's stop of the music given back: after the last, the game's music plays again, over that stop's fade.
+    fn music_give(&self, id: &ModId, h: Handle) -> Option<LiveKey> {
+        let mut a = self.audio.borrow_mut();
+        let (fade, live) = a.music_stops.remove(id, h)?;
+        if a.music_stops.len() == 0 {
+            drop(a);
+            if !game_core::call::music::start(&mut game_core::call::OwnThread, fade).unwrap_or(false) {
+                host_sys::log::warn("mods: the game's music could not be let play again (no sound manager)");
+            } else {
+                let after = game_core::call::music::suspended();
+                host_sys::log::info(&format!(
+                    "mods: {id}: the last stop of the game's music released (stopped after: {after:?})"
+                ));
+            }
+        }
+        Some(live)
+    }
+
     fn duck_drop(&self, id: &ModId, h: Handle) -> Option<LiveKey> {
         let mut a = self.audio.borrow_mut();
         let (d, live) = a.ducks.remove(id, h)?;
@@ -396,6 +422,47 @@ impl AudioApi for Services {
             self.claims.borrow_mut().release(main, cx.mod_id.as_str(), "audio.groups");
         }
         Ok(())
+    }
+
+    fn stop_music(&self, cx: &mut CallCx<'_>, options: &MusicStopOptions) -> ApiResult<Handle> {
+        let main = cx.main()?;
+        let fade = options.fade.unwrap_or(0.0);
+        let max = f64::from(game_core::call::music::FADE_MAX);
+        if !(0.0..=max).contains(&fade) {
+            return Err(ApiError::argument(format!("options.fade is from 0 to {max} seconds, given {fade}")));
+        }
+        #[allow(clippy::cast_possible_truncation, reason = "checked: 0 to 10 seconds, the game's f32")]
+        let fade = fade as f32;
+        let id = cx.mod_id.clone();
+        let h = {
+            let mut a = self.audio.borrow_mut();
+            let first = a.music_stops.len() == 0;
+            let Some(h) = a.music_stops.insert(&id, (fade, LiveKey::default())) else {
+                return Err(ApiError::limit(format!(
+                    "{MUSIC_STOPS} stops of the music stand at once, all mods together: release one first"
+                )));
+            };
+            if first {
+                drop(a);
+                if !game_core::call::music::stop(&mut game_core::call::OwnThread, fade).unwrap_or(false) {
+                    self.audio.borrow_mut().music_stops.remove(&id, h);
+                    return Err(ApiError::context("the game's music cannot be stopped now (its sound is not up yet)"));
+                }
+            }
+            h
+        };
+        let owner = id.clone();
+        let live = self.live_add(main, &id, "a stop of the game's music (audio.stopMusic)".into(), move |s, _| {
+            s.music_give(&owner, h);
+        });
+        if let Some(x) = self.audio.borrow_mut().music_stops.get_mut(&id, h) {
+            x.1 = live;
+        }
+        Ok(h)
+    }
+
+    fn music_stopped(&self, _cx: &mut CallCx<'_>) -> ApiResult<bool> {
+        Ok(game_core::call::music::suspended().unwrap_or(false))
     }
 
     fn duck(&self, cx: &mut CallCx<'_>, options: &DuckOptions) -> ApiResult<Handle> {
@@ -565,6 +632,15 @@ impl VoiceApi for Services {
             self.audio_place(main);
         }
         Ok(true)
+    }
+}
+
+impl MusicStopApi for Services {
+    fn release(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<()> {
+        if let Some(k) = self.music_give(cx.mod_id, this) {
+            self.live_end(k);
+        }
+        Ok(())
     }
 }
 

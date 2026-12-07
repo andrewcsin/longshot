@@ -293,6 +293,9 @@ impl ApiServices for Services {
     fn duck(&self) -> &dyn bindings::DuckApi {
         self
     }
+    fn music_stop(&self) -> &dyn bindings::MusicStopApi {
+        self
+    }
     fn settings_host(&self) -> &dyn bindings::SettingsHostApi {
         self
     }

@@ -24,7 +24,8 @@ int game_call_more(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *
        the context (mir HostArg::Ctx) synced; a host call without it leaves the guest state in the caller's slots, so
        the context is stale) */
     const char *const why = !c ? "no context given" : !own ? "not on a guest thread" : c != own ? "not the calling thread's context" :
-        nargs < 0 ? "a negative argument count" : nargs > 8 ? "more than 8 arguments" : nargs && !args ? "no arguments given" : NULL;
+        nargs < 0 ? "a negative argument count" : nargs > 8 ? "more than 8 arguments" : nargs && !args ? "no arguments given" :
+        more && (more->nfloats < 0 || more->nfloats > 4) ? "more than 4 float arguments" : NULL;
     if (!f || why) {
         static volatile int told;
         if (f && !__atomic_exchange_n(&told, 1, __ATOMIC_RELAXED))
@@ -40,6 +41,10 @@ int game_call_more(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *
     memcpy(&saved, c, sizeof saved);
     if (sp) c->x[31] = sp & ~0xfULL;
     for (int i = 0; i < nargs; i++) c->x[i] = args[i];
+    for (int i = 0; more && i < more->nfloats; i++) {
+        c->vreg[i][0] = 0, c->vreg[i][1] = 0;
+        memcpy(&c->vreg[i][0], &more->fin[i], 4);
+    }
     if (more && more->set_x8) c->x[8] = more->x8;
     c->x[30] = more && more->set_lr ? more->lr : 0;
     f(c);

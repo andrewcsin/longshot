@@ -29,6 +29,7 @@ pub mod debug;
 pub mod fixes;
 pub mod items;
 pub mod menus;
+pub mod music;
 pub mod nav;
 pub mod pad;
 pub mod pause;

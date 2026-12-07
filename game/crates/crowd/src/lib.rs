@@ -30,6 +30,10 @@
 //!   writes nothing; x0, the callee-saved registers, FPSR), the loop at its way out (v21, v28, the registers that live
 //!   through it, FPSR). The lifted result is the one kept. Slow: for a look in the game.
 //!
+//! Patched code runs translated ([`STOCK`]): a hook answers only when no ExeFS patch of the build writes its piece's
+//! routine (`host_sys::info::exefs_overlaps`, asked once a piece); patched, or a host that cannot tell, every call runs
+//! lifted, declined as "patched or unknown code", in check mode too.
+//!
 //! The float status, as the cloth's ([`gate_open`], [`FPSR_IN`]): the kernels run with flush to zero as the guest thread
 //! has it (FPCR.FZ), behind the float-mode gate (FPCR at its default but FZ). The lift raises none of FPSR's cumulative
 //! flags, so a kernel is told every one of them is set already and reports none; FPSR is left as it was, and check mode
@@ -49,6 +53,7 @@ use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 use game_sites::{SiteCx, SiteFn, SiteId};
 use host_sys::ctx::Ctx;
+use native_hook::Stock;
 
 /// How the crowd runs (`HOS_NATIVE_CROWD`).
 pub use native_hook::Mode;
@@ -141,6 +146,12 @@ fn end_placed() -> bool {
     SiteId::by_name("crowd.chooseEnd").is_some() && game_sites::placed_in_build("crowd.chooseEnd") == Some(true)
 }
 
+/// Whether each piece's code is the game's own, by piece ([`stats::Piece`]'s order; layout.rs's spans): a hook asks
+/// first, before any guest read, and a piece a patch of the build may write (or a host that cannot tell) runs every
+/// call translated, declined as "patched or unknown code" (native-hook's README, "Patched code runs translated").
+pub(crate) static STOCK: [Stock; stats::PIECES] =
+    [Stock::new(&layout::CAPSULE_CODE), Stock::new(&layout::AGENT_CODE), Stock::new(&layout::CHOOSE_CODE)];
+
 /// The hooks, on from the start.
 const ENGINE: &[(&str, SiteFn)] =
     &[("crowd.capsule", whole::on_capsule), ("crowd.agent", whole::on_agent), ("crowd.choose", choose::on_choose)];
@@ -217,6 +228,11 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     let g = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     host_sys::fake::reset();
     host_sys::fake::set_build("test", layout::BUILD);
+    // (no patch: every piece stock, asked again)
+    host_sys::info::set_exefs_writes(Some(vec![]));
+    for s in &STOCK {
+        s.forget();
+    }
     MODE.store(m as u8, Relaxed);
     stats::reset();
     choose::PENDING.set(None);

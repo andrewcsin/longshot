@@ -8,6 +8,9 @@
 //! the penalty table, the score table), marks them for the renderer's write watch, sets x0 and answers non-zero: the
 //! routine returns at once. A call the kernel declines is answered 0, nothing written: the lifted routine runs.
 //!
+//! Either hook answers only when the routine is the game's own, no ExeFS patch of the build writing it
+//! ([`crate::STOCK`], asked first); otherwise the call runs lifted, in check mode too.
+//!
 //! What a caller can see of either routine is the memory it writes, its return value and the callee-saved registers
 //! (which it leaves as they were, as the hook does). Everything else it leaves (its scratch registers, the flags) is
 //! dead at its return: its one caller (`f_820e2350` for the capsule, which returns at once to `f_820def60`;
@@ -331,6 +334,12 @@ fn hook(cx: &mut SiteCx<'_, '_>, k: Piece, at: u64, inside: &'static LocalKey<Ce
     }
     let c = crate::ctx(cx);
     stats::count(k, S::Calls, 1);
+    // (patched code runs translated: asked before any guest read)
+    if !crate::STOCK[k as usize].is_stock() {
+        stats::lifted(k, Reason::Patched);
+        stats::call_done();
+        return 0;
+    }
     let mut o = MaybeUninit::<Out>::uninit();
     if mode == Mode::Check {
         return check(k, at, inside, kernel, c, &mut o);

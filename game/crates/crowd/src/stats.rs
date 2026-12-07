@@ -74,13 +74,15 @@ pub(crate) enum Reason {
     Zero,
     /// The choice loop: a frame word it reads is not in the window.
     Frame,
+    /// A patch of the build may write the piece's code, or the host cannot tell ([`crate::STOCK`]).
+    Patched,
     /// The kernel's reason, by its code.
     Kernel(i32),
 }
 
 const NAMED: usize = 7;
 /// The hook's reasons, then one a kernel code, then the codes outside [`ffi::WHY`].
-const REASONS: usize = 5 + ffi::WHY.len() + 1;
+const REASONS: usize = 6 + ffi::WHY.len() + 1;
 const COUNTS: usize = NAMED + REASONS;
 
 impl Reason {
@@ -92,8 +94,9 @@ impl Reason {
                 Reason::Output => 2,
                 Reason::Zero => 3,
                 Reason::Frame => 4,
+                Reason::Patched => 5,
                 Reason::Kernel(k) => {
-                    5 + usize::try_from(k).ok().filter(|&k| k < ffi::WHY.len()).unwrap_or(ffi::WHY.len())
+                    6 + usize::try_from(k).ok().filter(|&k| k < ffi::WHY.len()).unwrap_or(ffi::WHY.len())
                 }
             }
     }
@@ -105,7 +108,8 @@ impl Reason {
             2 => ("memory: an output outside the window", Class::Call),
             3 => ("value: the loop's zero register not zero", Class::Call),
             4 => ("memory: the loop's frame words", Class::Call),
-            k if k - 5 < ffi::WHY.len() => (ffi::WHY[k - 5], Class::Kernel),
+            5 => ("patched or unknown code", Class::Call),
+            k if k - 6 < ffi::WHY.len() => (ffi::WHY[k - 6], Class::Kernel),
             _ => (ffi::NO_REASON, Class::Kernel),
         };
         Why { what, cls }

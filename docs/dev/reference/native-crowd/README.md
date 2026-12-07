@@ -73,7 +73,8 @@ it is in the supported build.
   offset kept and the register loaded masked (but in the first word: a guard keeps one whole word, which the check
   starts from), and the way out's reads of v21 and v28, the registers the hook hands back (one whole word each). What
   the vector registers of the set-up hold is not checked by the site: it is the supported build's, as `layout.rs`
-  binds it. A code mod and these sites: the crate's README.
+  binds it. A code mod and these sites: the crate's README (a patch of any word of a piece's routine runs that piece
+  translated).
 - `crowd.chooseEnd`, a `before` site at the way out, is check mode's compare. Its callback is installed only with
   `HOS_NATIVE_CROWD=check`. With `HOS_NATIVE_CROWD=0` no crowd callback is installed: every site costs a flag's load.
 
@@ -139,7 +140,4 @@ The offline check (1 and 2) is not in this repository: it needs a dump of the ga
 
 ## Open points
 
-- A code mod that changes these routines away from the words the sites check is not seen at run time: the kernels
-  would still answer for them. The host's `host_sys::info::exefs_overlaps` can tell the hooks; asking it needs the
-  routines' code spans (the crate's README, "Code mods").
 - Not yet run on Linux.

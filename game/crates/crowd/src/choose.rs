@@ -11,6 +11,9 @@
 //! is read, or is a callee-saved one the routine restores at its return (the leaf preserves them): so the hook hands
 //! back v21 and v28 and answers non-zero, and the lifted code goes on at the way out.
 //!
+//! The hook answers only when `f_820e3140` is the game's own, no ExeFS patch of the build writing any of it
+//! ([`crate::STOCK`], asked first); otherwise the loop runs lifted, in check mode too.
+//!
 //! Check mode: the answer waits ([`PENDING`]), the lifted loop runs, and at the way out (`crowd.chooseEnd`, a `before`
 //! site installed only in check mode) everything the rest of the routine reads is compared with it: v21 and v28, the
 //! integer registers that live through the loop unchanged (x19, x29, SP), and FPSR. An answer whose way out never
@@ -154,6 +157,12 @@ pub(crate) fn on_choose(cx: &mut SiteCx<'_, '_>) -> i32 {
     }
     let c = crate::ctx(cx);
     stats::count(Piece::Choose, S::Calls, 1);
+    // (patched code runs translated: the whole routine asked before any guest read; nothing is left pending)
+    if !crate::STOCK[Piece::Choose as usize].is_stock() {
+        stats::lifted(Piece::Choose, Reason::Patched);
+        stats::call_done();
+        return 0;
+    }
     if mode == Mode::Check {
         if PENDING.take().is_some() {
             // (an answer left by a loop that did not reach its way out: not compared)

@@ -6,6 +6,25 @@ pub(crate) const CAPSULE_FN: u64 = 0x820e_2520;
 /// The neighbour routine: `crowd.agent`'s function (check mode).
 pub(crate) const AGENT_FN: u64 = 0x820e_1d60;
 
+/// The routine whose loop `crowd.choose` does.
+pub(crate) const CHOOSE_FN: u64 = 0x820e_3140;
+
+// ---- the code each piece stands in for: patched code runs translated (native_hook::Stock, lib.rs's STOCK) ----
+//
+// Each piece's spans are its routine, whole: the kernels inline no other guest routine (the kit's PORT.md names these
+// three routines as the code a patch makes the sites stand aside for, and the choice loop's whole routine for its
+// loop). The lengths are the lift's function table (`functions.txt` of the lift of main 7bc53f84, build e0f3ccfa: each
+// function's start and its count of 4-byte instructions); each routine ends where the next function begins or a few
+// bytes before it (alignment padding), which is how the count was read as instructions.
+
+/// `f_820e2520`: 455 instructions (0x71c bytes, to 0x820e2c3c; the next function starts at 0x820e2c40).
+pub(crate) const CAPSULE_CODE: [(u64, u64); 1] = [(CAPSULE_FN, 455 * 4)];
+/// `f_820e1d60`: 378 instructions (0x5e8 bytes, to 0x820e2348; the next function starts at 0x820e2350).
+pub(crate) const AGENT_CODE: [(u64, u64); 1] = [(AGENT_FN, 378 * 4)];
+/// `f_820e3140`, the loop's whole routine: 353 instructions (0x584 bytes, to 0x820e36c4, where the next function
+/// starts).
+pub(crate) const CHOOSE_CODE: [(u64, u64); 1] = [(CHOOSE_FN, 353 * 4)];
+
 /// The cell holding the solver's constant table's address (the kernels read it themselves: `kernels/crowd_kernels.h`'s
 /// `CROWD_CONSTANTS_CELL`, which `ffi`'s test holds to this).
 #[cfg_attr(not(test), allow(dead_code))]

@@ -64,12 +64,12 @@ patch mods"), and at run time:
   refused whole: the build leaves that patch file out (the Mods tab says "cannot be applied"), whatever
   `HOS_NATIVE_CROWD` is. Several files that only together stop a site stop the lift.
 - A patch that writes any other word of the capsule or neighbour routine, or of `f_820e3140` (its loop included), goes
-  in. The hooks do not see it yet: with `HOS_NATIVE_CROWD` on, the kernel answers for the routine as shipped, not as
-  patched; `HOS_NATIVE_CROWD=0` runs the patched code. Check mode would report its differences as mismatches.
-- The host can tell them: `host_sys::info::exefs_overlaps` says whether the build's ExeFS patches may write any byte
-  of the spans it is given (`None` when it cannot tell). The crowd does not ask it yet; doing so needs each routine's
-  code span in `layout.rs` (the two whole functions, and `f_820e3140` from its loop's set-up to its end), the answer
-  asked once and kept in an atomic, and a decline of its own for a span a patch may write or a host that cannot tell.
+  in, and the piece runs translated: patched code runs translated (native-hook's README). Each hook asks first,
+  before any guest read, whether its piece's code is the game's own (`native_hook::Stock` over the routine's span in
+  `layout.rs`, whole: the capsule routine, the neighbour routine, and all of `f_820e3140` for the loop; the lengths
+  from the lift's function table), asked once and kept. Patched, or a build that published no patch ranges, every
+  call of that piece runs lifted, check mode included, counted in its `crowd declines` line as "patched or unknown
+  code".
 
 ## Used by / uses
 

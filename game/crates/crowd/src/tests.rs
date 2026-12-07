@@ -35,6 +35,12 @@ const ACC: u64 = HEAP + 0x3000;
 const CELLS: u64 = HEAP + 0x3100;
 const AGENTS: u64 = HEAP + 0x4000;
 
+/// A worker thread's own stand-in host: the build, and no patch (the pieces' answers are shared, the hosts not).
+fn worker_host() {
+    fake::set_build("test", crate::layout::BUILD);
+    host_sys::info::set_exefs_writes(Some(vec![]));
+}
+
 /// The site's callback run on `c`, as the hook would.
 fn run(site: &str, c: &mut Ctx) -> i32 {
     let f = crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1;
@@ -655,7 +661,7 @@ fn a_workers_last_calls_reach_the_close() {
     let _g = test_start(Mode::On);
     // another thread, its own stand-in host: three calls (far fewer than a flush's 256), then it ends
     std::thread::spawn(|| {
-        host_sys::fake::set_build("test", crate::layout::BUILD);
+        worker_host();
         let mut c = capsule(0.2);
         for _ in 0..3 {
             run("crowd.capsule", &mut c);
@@ -900,7 +906,7 @@ fn short_lived_workers_leave_exact_totals_and_no_table() {
     let before = stats::live_tables();
     for _ in 0..40 {
         std::thread::spawn(|| {
-            host_sys::fake::set_build("test", crate::layout::BUILD);
+            worker_host();
             let mut c = capsule(0.2);
             for _ in 0..2 {
                 run("crowd.capsule", &mut c);
@@ -929,7 +935,7 @@ impl Workers {
                 let (stop, live) = (stop.clone(), live.clone());
                 live.fetch_add(1, Relaxed);
                 std::thread::spawn(move || {
-                    host_sys::fake::set_build("test", crate::layout::BUILD);
+                    worker_host();
                     let mut c = capsule(0.2);
                     let mut n = 0u32;
                     while !stop.load(Relaxed) {
@@ -991,4 +997,86 @@ fn a_failed_snapshot_test_leaves_no_worker_running() {
     }));
     assert!(failed.is_err());
     assert_eq!(live.load(Relaxed), 0, "every worker stopped and joined while the failure unwound");
+}
+
+/// A wired piece: its site, its spans, and a fresh call of it that the kernel answers.
+type Wired = (Piece, &'static str, &'static [(u64, u64)], fn() -> Ctx);
+
+/// Each wired piece.
+fn wired() -> [Wired; 3] {
+    [
+        (Piece::Capsule, "crowd.capsule", &crate::layout::CAPSULE_CODE, || capsule(0.2)),
+        (Piece::Agent, "crowd.agent", &crate::layout::AGENT_CODE, || agents(5.0)),
+        (Piece::Choose, "crowd.choose", &crate::layout::CHOOSE_CODE, choice),
+    ]
+}
+
+#[test]
+fn patched_code_runs_translated() {
+    for mode in [Mode::On, Mode::Check] {
+        let _g = test_start(mode);
+        for (k, site, code, call) in wired() {
+            let &(at, n) = code.last().expect("a span");
+            let last = at + n - 1;
+            // (a patch of the last byte of its last span, no ranges at all (an older build), no patch)
+            let cases = [
+                ("patched", Some(vec![(last, last + 1)]), false),
+                ("unknown", None, false),
+                ("stock", Some(vec![]), true),
+            ];
+            for (what, writes, stock) in cases {
+                host_sys::info::set_exefs_writes(writes);
+                crate::STOCK[k as usize].forget();
+                let mut c = call();
+                let entry = snap(&c);
+                let (table, pen, acc, marks) =
+                    (fake::read(TABLE, 512), fake::read(PEN, 512), fake::read(ACC, 16), fake::marks().len());
+                let why = stats::total_why(k, Reason::Patched);
+                let answered = run(site, &mut c);
+                if stock {
+                    assert_eq!(why, stats::total_why(k, Reason::Patched), "{mode:?} {site} {what}: not declined");
+                    if mode == Mode::On {
+                        assert_eq!(answered, 1, "{site} {what}: answered");
+                    }
+                    continue;
+                }
+                assert_eq!(answered, 0, "{mode:?} {site} {what}: left to the translation");
+                assert_eq!(
+                    stats::total_why(k, Reason::Patched),
+                    why + 1,
+                    "{mode:?} {site} {what}: declined, its reason"
+                );
+                assert_eq!(
+                    (fake::read(TABLE, 512), fake::read(PEN, 512), fake::read(ACC, 16), fake::marks().len()),
+                    (table, pen, acc, marks),
+                    "{mode:?} {site} {what}: nothing written"
+                );
+                assert_eq!(
+                    (c.x, c.vreg, c.fpsr),
+                    (entry.x, entry.vreg, entry.fpsr),
+                    "{mode:?} {site} {what}: nothing handed back"
+                );
+                assert!(choose::PENDING.with_borrow(Option::is_none), "{mode:?} {site} {what}: nothing waits");
+            }
+        }
+        stats::flush_now();
+        for k in Piece::ALL {
+            assert_eq!(stats::total(k, S::Lifted), 2, "{mode:?} {}: the two declines alone", k.name());
+        }
+    }
+}
+
+#[test]
+fn a_patch_beside_a_pieces_code_leaves_it_answered() {
+    let _g = test_start(Mode::On);
+    for (k, site, code, call) in wired() {
+        let &(at, n) = code.last().expect("a span");
+        let (first, end) = (code[0].0, at + n);
+        // (the byte before its first span and the byte after its last: not its code)
+        host_sys::info::set_exefs_writes(Some(vec![(first - 1, first), (end, end + 1)]));
+        crate::STOCK[k as usize].forget();
+        let mut c = call();
+        assert_eq!(run(site, &mut c), 1, "{site}");
+        assert_eq!(stats::total_why(k, Reason::Patched), 0, "{site}");
+    }
 }

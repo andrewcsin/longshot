@@ -1038,7 +1038,7 @@ def check_source():
         body = block(text, marker)
         code = "".join(re.sub(r"/\*.*?\*/|//[^\n]*", " ", body, flags=re.S).split())   # (comments and spaces out)
         for need in needs:
-            if need not in body and "".join(need.split()) not in code:   # (as written, or as code)
+            if "".join(need.split()) not in code:   # (as code: a row commented out is not there)
                 raise SystemExit("FAIL: %s: %s no longer has %s" % (path, marker.split("(")[0].split()[-1], need))
     for path, need in (("vk_fsr4.cpp", "static const bool v = dev.policy.fsr4_tune;"),
                        ("vk_fsr4.cpp", "dev.policy.fsr4_arrays_to_buffer"),

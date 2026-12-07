@@ -1,8 +1,10 @@
 # animation
 
-The skeletal animation hooks run by default under `HOS_NATIVE_ANIMATION`. Each wired kernel gives
-the game's result bit for bit. A declined call runs lifted. The
-[animation reference](../../../docs/dev/reference/native-animation/README.md) describes the seven kernels and their proofs.
+The skeletal animation hooks run by default under `HOS_NATIVE_ANIMATION`, and a model's whole animation pass under its
+own switch, `HOS_NATIVE_ANIMATION_PASS` ([The model pass](#the-model-pass)). Each wired kernel gives the game's result
+bit for bit. A declined call runs lifted. The
+[animation reference](../../../docs/dev/reference/native-animation/README.md) describes the eight kernels and their
+proofs.
 
 ## Production hook timings
 
@@ -72,6 +74,65 @@ audit counted one pose-pointer read and one weight-span read per call, down from
 individual weights; batching reduced hook-on time from 2,397.3 ns to 1,652.6 ns. The bones and rotRows timings above
 predate the reads taken before the kernel and the copy of the result.
 
+## The model pass
+
+`src/pass.rs` hooks `f_802c7420`, a model's whole skeletal animation pass (the `animation.pass` site, an entry that can
+return), on `kernels/anim_pass.c`. The kernel samples the model's clips, blends its layers, builds or scatters its bones
+and clears the secondary and material records' flags. It does the curves and the bone matrices itself, and the blends
+and the rotation rows too where its own paths cover the values, calling the crate's blend and rotation-row kernels for
+the rest. When it answers, the leaf hooks inside the pass are not reached; when it declines, the lifted pass runs
+and they apply as `HOS_NATIVE_ANIMATION` says. `HOS_NATIVE_ANIMATION_PASS=0` installs no callback for it, `check`
+compares it, and `HOS_AB` may flip it, apart from the leaf pieces.
+
+The kernel fetches guest memory in bulk, computes on its own copy and hands back a list; nothing it does before it
+returns reaches the game. For the call the hook gives it:
+
+- **view**: the guest's own bytes of a span the kernel asks for, in place and read only, as they are when the call
+  begins. One check of the whole span (inside the window, outside the pass's stack frames: the 64 KiB below the stack
+  pointer) and one pointer, with no copy. The kernel asks for whole spans (a page, an array), a few a pass. A span the
+  hook cannot give makes the kernel decline.
+- **the image**: the game's loaded image, readable in place without asking (the method tables and the coefficient
+  tables are there).
+- **a store** of 1 MiB, the thread's, where the kernel keeps its own copy of what the pass changes, so that later
+  layers and the bones see the pass's earlier writes.
+- **a list** of up to 8,192 runs. On an answer the kernel fills it with exactly the bytes the pass writes: for each
+  run a guest address, a length and the bytes, which lie in the store.
+
+When the kernel answers, the hook checks the whole list before it stores anything: each run at least a byte, its bytes
+inside the store, its guest range inside the window (no wrap), outside the game's image and the pass's stack frames.
+(Most runs follow one another on a page: a page that passes whole is remembered and the next runs inside it take their
+pointers from it.) A list with a run that fails publishes nothing and the lifted pass runs from its entry, counted as
+a decline. Then each run is stored and each page's span of runs is marked for the renderer's write watch. A decline
+publishes nothing: the lifted pass runs on memory as it was.
+
+A decline found by the kernel comes after the kernel's work up to that point, so the hook remembers it: a model (with
+its bindings' source and passes) whose pass declined runs lifted at once, without the kernel, for its next seven
+calls, and the eighth tries the kernel again (`again` in the declines line). An answer forgets the model. Reasons that
+may pass with the call (a layer to bind again, which the lifted pass does; the class guard's first initialisation; a
+value of that frame outside the kernel's class) are tried again at the next call. Check mode runs the kernel on every
+call. The memory is 64 models a thread, by address.
+
+**Reads.** On a call it answers, the hook reads guest memory only on pages the game's routine also reads on that call
+(or in the game image, which is always committed). A view may cover bytes the routine skips, but never a page the
+routine neither reads nor writes on that call, so the hook cannot commit memory or fault where the routine would not.
+The views are the kernel's (its interface keeps them on the pass's pages); the hook itself reads no guest
+memory to answer (check mode reads the regions it compares). Writes match the routine's byte for byte. The offline
+proof compared, on every answered call, the bytes the hook published with the bytes the routine stored and the pages
+of every view with the pages the routine read (seeds 11 and 31, the data at 64 GB and just below 2^39, FZ off and on,
+20,000 cases each).
+
+Check mode compares every byte the pass may write, found from the model's graph at entry (the selection fields, the
+pose header, every layer's flags, clip clock, curve cache records and results, each bound object's status, its
+skeleton's output bones' header words and bodies, the accumulators, the pending count, the secondary and material
+records' flags), against the kernel's answer laid over the entry bytes. A published byte outside those is a mismatch in
+itself.
+
+The pass is not yet timed in the game. Offline, through this hook, on the bench's models (48 to 80 bones), a pass
+took 7,881 ns with every curve to evaluate and 2,608 ns with the curves cached, against main's 17,904 and 9,324 and
+the leaf hooks' 16,583 and 5,143 (one trial of 7 rounds, the PC not quiet: the full-rule timing is owed). Of the
+7,881 ns the kernel is 6,238, the list's check 502, storing it 904. An answered pass there asks about 8 views and
+publishes about 217 runs; on the kit's models (one to eight bones) about 2 views and 23 runs.
+
 ## Main parts
 
 - `kernels/`: the kernels, C written from the specs, one file a kit (`anim_rotations.c`: the two blends and the
@@ -87,6 +148,8 @@ predate the reads taken before the kernel and the copy of the result.
   the rotation rows), `src/curves.rs`, `src/world.rs` and `src/bones.rs` are each piece's own: its arguments, its
   writes, the regions it may write.
 - `src/palette.rs`: the palette's loops (a jump site) and check mode's compare at their way out.
+- `src/pass.rs`: the model pass: the kernel's views, its store and run list, the list's check and its publishing, the
+  models declined lately, the regions check mode compares.
 - `src/stats.rs`: the counts (a call's published whole into its thread's table; a thread's table merged into the
   retired totals when it ends; one coherent snapshot for every line), the `animation` lines and the
   `animation declines` lines, over `native-hook`'s clock, lines and tables.
@@ -97,7 +160,8 @@ predate the reads taken before the kernel and the copy of the result.
 
 To unwire a piece, remove its entry in `lib.rs`'s `ENGINE` and its rows in `game/sites/sites.toml`
 and `builder/crates/sites/tests/site_owners.txt`. Removing the site also removes its flag check from the lift.
-Kernel and hook tests can still call the implementation directly.
+Kernel and hook tests can still call the implementation directly. The model pass is pushed by `callbacks()` apart
+from `ENGINE`: to take it out, remove that line, its row and owner line, and `kernels/anim_pass.c` from `build.rs`.
 
 ## The compiler
 
@@ -108,8 +172,9 @@ and they keep each product apart from its sum by what clang honours (`-ffp-contr
 the game's level.
 
 What each kernel needs to answer: the rotations, the curves and the palette SSE4.1 and FMA (their specs round each
-fused step once); a build without them declines every one of their calls and the lifted code runs. The world and
-bone kernels answer in any x86-64 build (their fused steps computed exactly without the instruction). A release's
+fused step once); a build without them declines every one of their calls and the lifted code runs. The model pass
+answers in such a build only where it needs none of them (a model with nothing to sample, blend or scatter). The world
+and bone kernels answer in any x86-64 build (their fused steps computed exactly without the instruction). A release's
 x86-64-v3 has both. The tests check either: built at x86-64-v3 the answers, at the baseline (a plain `cargo test`) the
 declines.
 
@@ -137,18 +202,24 @@ ExeFS patch of the build writes a byte of its routine, or of the routines its ke
 (the curves' key searches and evaluators, the bone matrices' import stub for the SDK's `sqrtf`), or of the callers the
 kits name (the world matrices' caller `f_81500960`, the bone matrices' thunk `f_802c8380`), as the build's
 `exefs_ranges.txt` says. The palette's span is all of `f_81500200`, the code around its loops included, as the hook's
-answer rests on what that code leaves and reads. Each span runs from the routine's entry to the next function's in the
-lift's function table (`layout.rs`). A piece asks once, on its first call, and keeps the answer; patched, or a build
-without the list, every call of it runs lifted and the `animation declines` line counts it as "code: patched or unknown
-code". What a patch meets, file by file, when the build collects it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS
-patch mods"):
+answer rests on what that code leaves and reads. The model pass's spans are the pass and every routine of main its
+kernel stands in for, 41 in all: the routines the game's pass ran on the returning cases of its kit (80,000 generated
+models in the emulator, a hook on every block) and the curve evaluators those models did not reach. Each span runs from
+the routine's entry to the next function's in the lift's function table (`layout.rs`). A piece asks once, on its first
+call, and keeps the answer; patched, or a build without the list, every call of it runs lifted and the `animation
+declines` line counts it as "code: patched or unknown code". What a patch meets, file by file, when the build collects
+it (`build-driver`'s `clashes::refuse`, hooks.md "ExeFS patch mods"):
 
 - A patch that writes any word an `animation.*` site is found or placed by (its signature words, its guard words, the
   entry of a whole function, the palette site's point at +0x30 and its way out at +0x330 in `f_81500200`), or that
   makes a signature match a second place, is refused whole: the build leaves that patch file out (the Mods tab says
   "cannot be applied"), whatever `HOS_NATIVE_ANIMATION` is.
-- A patch that writes any other word of the wired routines, or of what their kernels absorb, goes in, and the pieces
-  whose code it writes run lifted: the patched code runs, as with `HOS_NATIVE_ANIMATION=0`.
+- A patch that writes any other word of the wired routines, or of what their kernels absorb (for the model pass,
+  every routine it reaches: the clip samplers, the blends, the rotation rows, the bone matrices and what they
+  call), goes in, and the pieces whose code it writes run lifted: the patched code runs, as with
+  `HOS_NATIVE_ANIMATION=0`. The model pass also compares the method entries it reads from the game's tables
+  (samplers, blends, rows) with the ones it knows, and declines any other: a mod that swaps a table entry runs
+  lifted.
 
 ## Used by / uses
 
@@ -162,9 +233,10 @@ area's hooks share: the registers, checked guest memory, check mode's compares, 
 cargo test -p animation
 ```
 
-On the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back against its
-kernel on the same bytes (guest memory at 64 GB and just below 2^39), the declines and their reasons, each wired
+On the stand-in host, game-free: which callbacks the switches install, what each hook writes and hands back against
+its kernel on the same bytes (guest memory at 64 GB and just below 2^39), the declines and their reasons, each wired
 piece run lifted when a patch writes the last byte of its code or the build gives no patch list, `HOS_AB`,
 flush-to-zero, check mode's compare catching planted faults (a wrong byte, a write left out, a write added, a wrong
-x10), the counts' lines, and the interfaces' layout against the C compiler's. Exactness against the game's own
-routines is held offline in an Arm emulator: it needs the game.
+x10), the model pass's published bytes and views on a made-up model, a run list it cannot publish refused whole, the
+counts' lines, and the interfaces' layout against the C compiler's. Exactness against the game's own routines is held
+offline in an Arm emulator: it needs the game.

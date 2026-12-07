@@ -78,8 +78,8 @@ pub(crate) static BONES_CODE: native_hook::Stock =
 
 /// Every wired piece's code (the tests forget each answer between cases).
 #[cfg(test)]
-pub(crate) static CODE: [&native_hook::Stock; 5] =
-    [&ROT_ROWS_CODE, &CURVES_CODE, &PALETTE_CODE, &WORLD_CODE, &BONES_CODE];
+pub(crate) static CODE: [&native_hook::Stock; 6] =
+    [&ROT_ROWS_CODE, &CURVES_CODE, &PALETTE_CODE, &WORLD_CODE, &BONES_CODE, &PASS_CODE];
 
 // ---- the library's data cells (each holds the guest address of a table the game owns) ----
 
@@ -91,7 +91,10 @@ pub(crate) const COS_COEF_CELL: u64 = 0x84ca_2bf0;
 
 /// The curves' evaluator dispatch: the four table words, and the twelve evaluators' entries (the kernel compares the
 /// function words it reads with them).
-pub(crate) static CURVE_LIB: crate::ffi::CurveLib = crate::ffi::CurveLib {
+pub(crate) static CURVE_LIB: crate::ffi::CurveLib = CURVE_DISPATCH;
+
+/// [`CURVE_LIB`]'s value (the pass's library holds it too).
+const CURVE_DISPATCH: crate::ffi::CurveLib = crate::ffi::CurveLib {
     search_table: 0x84cb_4db0,
     cubic_table: 0x84cb_4da8,
     linear_table: 0x84cb_4d98,
@@ -202,3 +205,146 @@ pub(crate) const OUT_BODY: usize = 0x10;
 /// (each row's lane 3; bones SPEC.md 3.14 and 4); a record the two-row way stops at its zero tests keeps its old rows.
 pub(crate) const OUT_ROWS: usize = 0x20;
 pub(crate) const OUT_TRANSLATION: usize = 0x50;
+
+// ---- the whole model pass (f_802c7420) ----
+
+/// A model's whole skeletal animation pass: `animation.pass`' function.
+pub(crate) const PASS_FN: u64 = 0x802c_7420;
+/// The model, the source of its object bindings, the passes asked for (the low 32 bits: bit 0 the skeletal groups,
+/// bit 1 the secondary bindings, bit 2 the material records).
+pub(crate) const MODEL_X: usize = 0;
+pub(crate) const BINDINGS_X: usize = 1;
+pub(crate) const PASSES_X: usize = 2;
+
+/// The library the pass kernel is told of (`AnimPassLibrary`): the curves' dispatch, the cells it reads (the class
+/// guard's ready byte's cell, the primary class's method cell, the sampling, rotation-row and blend method tables'
+/// cells, the sine table's and the two polynomials' cells) and the method entries it recognises (sample if changed,
+/// the cached sampler, the rotation rows, the angle and quaternion blends).
+pub(crate) static PASS_LIBRARY: crate::ffi::PassLibrary = crate::ffi::PassLibrary {
+    curves: CURVE_DISPATCH,
+    ready_cell: 0x84ca_3058,
+    primary_class_cell: 0x84ca_3010,
+    sample_table_cell: 0x84cb_4e58,
+    rotation_cells: [0x84cb_4e60, 0x84cb_4e68, 0x84cb_4e70],
+    blend_table_cell: 0x84cb_4e78,
+    sine_table_cell: SINCOS_CELL,
+    sine_polynomial_cell: SIN_COEF_CELL,
+    cosine_polynomial_cell: COS_COEF_CELL,
+    sample_if_changed: 0x802c_73c0,
+    sample_cached: 0x814f_3500,
+    rotation_rows: ROT_ROWS_FN,
+    blend_angles: 0x814f_59a0,
+    blend_quaternions: 0x814f_5a60,
+};
+
+/// `f_802c7420` (982 instructions), then every routine of main the kernel stands in for: the routines the game's pass
+/// ran, by the lift's function table, on the cases of its kit that returned (80,000 generated models, the kit's
+/// oracle with a hook on every block; 33 routines of main with the pass itself), and the eight routines of
+/// [`CURVE_LIB`] those models' curves did not reach (the kernel evaluates all twelve). They are the pass's own
+/// helpers, the samplers, the curves and their evaluators, the blends, the rotation rows, the bone matrices and their
+/// thunk (every span of [`ROT_ROWS_CODE`], [`CURVES_CODE`] and [`BONES_CODE`] is here), the method entries
+/// [`PASS_LIBRARY`] names, and four of main's import stubs (`sqrtf`'s among them). The SDK's routines they reach are
+/// not main's: no patch can write them ([`BONES_CODE`]). Some of these run only on a pass the kernel declines (a
+/// layer bound again): a patch there runs the pass lifted too, which is the routine's own.
+pub(crate) static PASS_CODE: native_hook::Stock = native_hook::Stock::new(&[
+    (PASS_FN, 0xf60),
+    (0x802c_7350, 0x70),
+    (0x802c_73c0, 0x60),
+    (0x802c_8380, 0x10),
+    (0x802c_8390, 0x30),
+    (0x802c_83c0, 0xc0),
+    (0x802c_8480, 0xa0),
+    (0x802c_8520, 0x120),
+    (0x8051_32f0, 0x110),
+    (0x8075_3ee0, 0xf0),
+    (0x809b_cef0, 0x430),
+    (0x814e_e4a0, 0x120),
+    (0x814e_f080, 0x180),
+    (0x814e_f200, 0x180),
+    (0x814e_f380, 0x180),
+    (0x814e_f870, 0xb0),
+    (0x814e_f920, 0xe0),
+    (0x814e_fa00, 0xe0),
+    (0x814e_fae0, 0x70),
+    (0x814e_fb50, 0x90),
+    (0x814e_fbe0, 0x90),
+    (0x814e_fc70, 0x30),
+    (0x814e_fca0, 0x40),
+    (0x814e_fce0, 0x40),
+    (0x814e_fd20, 0x120),
+    (0x814e_fe40, 0x1b0),
+    (0x814f_0620, 0xe0),
+    (0x814f_3500, 0x120),
+    (0x814f_5430, 0x310),
+    (0x814f_59a0, 0xc0),
+    (0x814f_5a60, 0xc0),
+    (0x814f_6c60, 0x240),
+    (0x814f_7080, 0x2c0),
+    (0x814f_9460, 0x430),
+    (0x814f_c680, 0x140),
+    (0x814f_c7c0, 0x2a0),
+    (0x83ad_d930, 0x10),
+    (0x83c6_1ca0, 0x10),
+    (0x83c6_1cb0, 0x10),
+    (0x83c6_1d40, 0x10),
+    (0x83c6_2360, 0x10),
+]);
+
+/// The stack the pass and what it calls may use below the stack pointer at its entry: data there is declined (the
+/// routine's own frames would be written over it).
+pub(crate) const PASS_FRAME: u64 = 0x1_0000;
+
+/// The guest fields check mode follows to find what the pass may write (SPEC.md, "Objects and masks"). The model's
+/// animation state; the binding source's object cell array.
+pub(crate) const MODEL_STATE: u64 = 64;
+pub(crate) const BIND_CELLS: u64 = 40;
+/// The state's group count, its embedded pose header, its layers (count, array), its secondary records
+/// (count, array), its material records (count, array).
+pub(crate) const STATE_GROUPS: u64 = 8;
+pub(crate) const STATE_POSE: u64 = 24;
+pub(crate) const STATE_LAYERS: u64 = 56;
+pub(crate) const STATE_LAYER_ARRAY: u64 = 64;
+pub(crate) const STATE_SECONDARY: u64 = 72;
+pub(crate) const STATE_SECONDARY_ARRAY: u64 = 80;
+pub(crate) const STATE_MATERIAL: u64 = 104;
+pub(crate) const STATE_MATERIAL_ARRAY: u64 = 112;
+/// The state's selection fields the pass sets: the selected object (8 bytes), group (2), layer (2), and the pending
+/// count byte the secondary pass clears.
+pub(crate) const STATE_SELECTED_OBJECT: u64 = 232;
+pub(crate) const STATE_SELECTED_GROUP: u64 = 244;
+pub(crate) const STATE_SELECTED_LAYER: u64 = 252;
+pub(crate) const STATE_PENDING: u64 = 255;
+/// The pose header's accumulator records' address, count (u16) and flags (u32); one accumulator's bytes.
+pub(crate) const POSE_RECORDS: u64 = 0;
+pub(crate) const POSE_COUNT: u64 = 10;
+pub(crate) const POSE_FLAGS: u64 = 12;
+pub(crate) const ACCUMULATOR: u64 = 80;
+/// A layer's bytes, its flags (u16), its embedded clip.
+pub(crate) const LAYER: u64 = 176;
+pub(crate) const LAYER_FLAGS: u64 = 172;
+pub(crate) const LAYER_CLIP: u64 = 24;
+/// A clip's curve cache records, its last sampled clock (a float), its results (48 bytes a bone), its result count
+/// (u16), its per-bone headers (56 bytes a bone; the curve count a u8 at +46 of each).
+pub(crate) const CLIP_CACHE: u64 = 48;
+pub(crate) const CLIP_CLOCK: u64 = 64;
+pub(crate) const CLIP_RESULTS: u64 = 72;
+pub(crate) const CLIP_RESULT_COUNT: u64 = 100;
+pub(crate) const CLIP_HEADERS: u64 = 112;
+pub(crate) const CLIP_RESULT: u64 = 48;
+pub(crate) const CLIP_HEADER: u64 = 56;
+pub(crate) const HEADER_CURVE_COUNT: u64 = 46;
+/// A curve's cache record (bytes).
+pub(crate) const CACHE_BYTES: u64 = 32;
+/// An object's status (u16), its skeleton; the skeleton's output records and bone count (u16); one output record's
+/// bytes, its header word and its body (+16 to its end), the only bytes of it the pass writes.
+pub(crate) const OBJ_STATUS: u64 = 18;
+pub(crate) const OBJ_SKELETON: u64 = 248;
+pub(crate) const SKEL_OUTPUT: u64 = 24;
+pub(crate) const SKEL_BONES: u64 = 72;
+pub(crate) const OUTPUT: u64 = 96;
+pub(crate) const OUTPUT_BODY: u64 = 16;
+/// A secondary record's bytes and flags (u16); a material record's bytes and flags (u16).
+pub(crate) const SECONDARY: u64 = 32;
+pub(crate) const SECONDARY_FLAGS: u64 = 24;
+pub(crate) const MATERIAL: u64 = 168;
+pub(crate) const MATERIAL_FLAGS: u64 = 160;

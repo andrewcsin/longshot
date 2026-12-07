@@ -301,6 +301,7 @@ fn the_switch_decides_the_callbacks() {
     assert!(!on.contains(&"animation.paletteEnd"), "the way out only in check mode");
     assert_eq!(on.len(), 5);
     crate::MODE.store(Mode::Check as u8, Relaxed);
+    crate::PASS_MODE.store(Mode::Check as u8, Relaxed);
     let mut check: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
     // every animation site of the table has its callback, and every callback names a site of the table
     let mut table: Vec<&str> = SiteId::all().map(SiteId::name).filter(|n| n.starts_with("animation.")).collect();

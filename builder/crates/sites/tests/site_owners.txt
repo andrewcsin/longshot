@@ -9,7 +9,7 @@
 # the sound job's module sites (#2983) after sound.jobStep, 2026-12-02; event.skip (Debug > Skip cinematics, #3029) after
 # opening.skipQuery, 2026-12-03; the native mouse's other camera nodes (camera.aim to camera.lockOnPitch) after
 # camera.update, 2026-12-04; the animation kernels' animation.* sites (HOS_NATIVE_ANIMATION) after occ.rasterEnd,
-# 2026-12-05.
+# 2026-12-05; animation.pass (HOS_NATIVE_ANIMATION_PASS) after animation.bones, 2026-12-06.
 
 text.letterStep	system/text
 opening.request	core
@@ -77,6 +77,7 @@ animation.palette	core
 animation.paletteEnd	core
 animation.world	core
 animation.bones	core
+animation.pass	core
 movie.frameCount	core
 render.sceneFormat	core
 rules.lifeHit	core

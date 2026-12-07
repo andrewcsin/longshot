@@ -147,6 +147,78 @@ pub const BONES_WHY: [&str; 7] = [
     "no fused multiply-add in this build",
 ];
 
+// ---- anim_pass.h: a model's whole animation pass ----
+
+/// `AnimPassLibrary`: the library the pass is told of: the curves' dispatch, the guest cells it reads (each holds one
+/// current 64-bit value: an address or a method entry) and the method entries it recognises (compared, never called).
+#[repr(C)]
+pub struct PassLibrary {
+    pub curves: CurveLib,
+    pub ready_cell: u64,
+    pub primary_class_cell: u64,
+    pub sample_table_cell: u64,
+    pub rotation_cells: [u64; 3],
+    pub blend_table_cell: u64,
+    pub sine_table_cell: u64,
+    pub sine_polynomial_cell: u64,
+    pub cosine_polynomial_cell: u64,
+    pub sample_if_changed: u64,
+    pub sample_cached: u64,
+    pub rotation_rows: u64,
+    pub blend_angles: u64,
+    pub blend_quaternions: u64,
+}
+
+/// `AnimPassView`: the guest bytes `[a, a + n)` as they were when the call began, to read, or null.
+pub type PassView = extern "C" fn(a: u64, n: u64) -> *const c_void;
+
+/// `AnimPassRun`: one run of bytes an answer writes: guest bytes `[at, at + n)` receive `bytes[0, n)` (in the call's
+/// store).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PassRun {
+    pub at: u64,
+    pub bytes: *const u8,
+    pub n: u32,
+}
+
+/// `ANIM_PASS_STORE_BYTES`: the private storage a call lends its kernel.
+pub const PASS_STORE_BYTES: usize = 1 << 20;
+/// `ANIM_PASS_MAX_RUNS`: the room of a call's run list.
+pub const PASS_MAX_RUNS: usize = 8192;
+
+/// `AnimPassCall`: the pass's arguments; the hook's one service, `view` (a guest range's entry bytes to read, in
+/// place); the game's image, readable in place; the private storage and the run list the kernel fills (the bytes the
+/// answer writes, which the hook checks and publishes after the return).
+#[repr(C)]
+pub struct PassCall {
+    pub model: u64,
+    pub bindings: u64,
+    pub passes: u32,
+    pub fz: c_int,
+    pub library: *const PassLibrary,
+    pub view: PassView,
+    pub image: *const u8,
+    pub image_base: u64,
+    pub image_bytes: u64,
+    pub store: *mut u8,
+    pub runs: *mut PassRun,
+}
+
+/// The pass kernel's reasons (`ANIM_PASS_*`, by code).
+pub const PASS_WHY: [&str; 10] = [
+    "(none)",
+    "a range it reads not available, or in the stack",
+    "two ranges of the model over each other in different roles",
+    "more than the kernel holds (bones, layers, groups, its storage, its run list)",
+    "a class guard not yet initialised",
+    "game code to call (an observer, a method other than the known ones, pending work, a target)",
+    "a value outside the class it answers",
+    "an operation this build cannot do",
+    "a layer to bind again",
+    "a mode it leaves to the game (rotation selector, paired layers, pose conversion, float control)",
+];
+
 /// The reason of a kernel that gives none (the blends, the rotation rows, the curves, the palette).
 pub const DECLINED: &str = "declined by its spec (a value, a range or an overlap)";
 
@@ -176,6 +248,8 @@ unsafe extern "C" {
     pub fn anim_world(call: *const WorldCall, o: *mut WorldOut, why: *mut c_int) -> c_int;
     /// Bone records to matrices (bones SPEC.md).
     pub fn anim_bone_matrices(call: *const BonesCall, res: *mut BonesResult, why: *mut c_int) -> c_int;
+    /// A model's whole animation pass (pass SPEC.md).
+    pub fn anim_model_pass(call: *const PassCall, run_count: *mut u32, reason: *mut c_int) -> c_int;
 }
 
 #[cfg(test)]
@@ -195,7 +269,7 @@ pub fn kernels_fma() -> bool {
 }
 
 #[cfg(test)]
-const LAYOUT_N: usize = 42;
+const LAYOUT_N: usize = 63;
 
 /// The structs' sizes and offsets and the headers' values, as Rust has them, in `kernels/layout.c`'s order.
 #[cfg(test)]
@@ -247,6 +321,27 @@ fn rust_layout() -> [(&'static str, u64); LAYOUT_N] {
         ("ANIM_BONES_POSE_COUNT", L::BONES_COUNT),
         ("ANIM_BONES_IN_WEIGHT", o(L::IN_WEIGHT)),
         ("ANIM_BONES_OUT_SCALE", o(L::OUT_BODY)),
+        ("sizeof AnimPassLibrary", o(size_of::<PassLibrary>())),
+        ("ready_cell", o(offset_of!(PassLibrary, ready_cell))),
+        ("rotation_cells", o(offset_of!(PassLibrary, rotation_cells))),
+        ("sine_table_cell", o(offset_of!(PassLibrary, sine_table_cell))),
+        ("blend_quaternions", o(offset_of!(PassLibrary, blend_quaternions))),
+        ("sizeof AnimPassCall", o(size_of::<PassCall>())),
+        ("pass passes", o(offset_of!(PassCall, passes))),
+        ("pass fz", o(offset_of!(PassCall, fz))),
+        ("pass library", o(offset_of!(PassCall, library))),
+        ("pass view", o(offset_of!(PassCall, view))),
+        ("pass image", o(offset_of!(PassCall, image))),
+        ("pass image_base", o(offset_of!(PassCall, image_base))),
+        ("pass image_bytes", o(offset_of!(PassCall, image_bytes))),
+        ("pass store", o(offset_of!(PassCall, store))),
+        ("pass runs", o(offset_of!(PassCall, runs))),
+        ("sizeof AnimPassRun", o(size_of::<PassRun>())),
+        ("run bytes", o(offset_of!(PassRun, bytes))),
+        ("run n", o(offset_of!(PassRun, n))),
+        ("ANIM_PASS_STORE_BYTES", o(PASS_STORE_BYTES)),
+        ("ANIM_PASS_MAX_RUNS", o(PASS_MAX_RUNS)),
+        ("ANIM_PASS_MODE + 1", o(PASS_WHY.len())),
     ]
 }
 

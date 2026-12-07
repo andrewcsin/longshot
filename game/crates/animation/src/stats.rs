@@ -32,13 +32,22 @@ pub(crate) enum Piece {
     Palette,
     World,
     Bones,
+    Pass,
 }
 
-pub(crate) const PIECES: usize = 7;
+pub(crate) const PIECES: usize = 8;
 
 impl Piece {
-    pub const ALL: [Piece; PIECES] =
-        [Piece::Blend, Piece::BlendQuat, Piece::RotRows, Piece::Curves, Piece::Palette, Piece::World, Piece::Bones];
+    pub const ALL: [Piece; PIECES] = [
+        Piece::Blend,
+        Piece::BlendQuat,
+        Piece::RotRows,
+        Piece::Curves,
+        Piece::Palette,
+        Piece::World,
+        Piece::Bones,
+        Piece::Pass,
+    ];
 
     /// As the log names it: the piece and its game routine.
     pub fn name(self) -> &'static str {
@@ -50,6 +59,7 @@ impl Piece {
             "palette f_81500200",
             "world f_81501180",
             "bones f_814f9460",
+            "model pass f_802c7420",
         ][self as usize]
     }
 
@@ -58,6 +68,7 @@ impl Piece {
         match self {
             Piece::World => &ffi::WORLD_WHY,
             Piece::Bones => &ffi::BONES_WHY,
+            Piece::Pass => &ffi::PASS_WHY,
             _ => &[ffi::DECLINED],
         }
     }
@@ -103,15 +114,17 @@ pub(crate) enum Reason {
     /// The piece's code is not the game's own: an ExeFS patch of the build writes a byte of it, or the build says
     /// nothing of its patches (`native_hook::Stock`).
     Patched,
+    /// The model pass: the same model's last pass was declined, and this is not the call that tries it again.
+    Again,
     /// The kernel's reason, by its code.
     Kernel(i32),
 }
 
 const NAMED: usize = 7;
 /// The hook's own reasons.
-const HOOK_REASONS: usize = 7;
-/// The most codes a kernel has ([`ffi::WORLD_WHY`], [`ffi::BONES_WHY`]).
-const KERNEL_CODES: usize = 8;
+const HOOK_REASONS: usize = 8;
+/// The most codes a kernel has ([`ffi::PASS_WHY`]).
+const KERNEL_CODES: usize = 10;
 /// The hook's reasons, then one a kernel code, then the codes outside the kernel's list.
 const REASONS: usize = HOOK_REASONS + KERNEL_CODES + 1;
 const COUNTS: usize = NAMED + REASONS;
@@ -127,6 +140,7 @@ impl Reason {
                 Reason::Overlap => 4,
                 Reason::Multiply => 5,
                 Reason::Patched => 6,
+                Reason::Again => 7,
                 Reason::Kernel(k) => {
                     HOOK_REASONS + usize::try_from(k).ok().filter(|&k| k < KERNEL_CODES).unwrap_or(KERNEL_CODES)
                 }
@@ -142,6 +156,7 @@ impl Reason {
             4 => ("memory: the blend's record or result over another of its inputs", Class::Call),
             5 => ("path: the blender's multiplicative scale mode", Class::Call),
             6 => ("code: patched or unknown code", Class::Call),
+            7 => ("again: the model's last pass declined, tried again every 8th call", Class::Call),
             c => {
                 let names = k.kernel_why();
                 (names.get(c - HOOK_REASONS).copied().unwrap_or(ffi::NO_REASON), Class::Kernel)
@@ -355,27 +370,43 @@ pub(crate) fn total_why(k: Piece, r: Reason) -> i64 {
     snapshot()[k as usize][r.slot()]
 }
 
-/// The log's line (or lines: each holds whole pieces and stays under the logger's 1023 characters), from `t`.
+/// Piece `k`'s switch: the model pass's own (`HOS_NATIVE_ANIMATION_PASS`), the leaf pieces' `HOS_NATIVE_ANIMATION`.
+fn mode_of(k: Piece) -> crate::Mode {
+    if k == Piece::Pass { crate::pass_mode() } else { crate::mode() }
+}
+
+/// The log's lines, from `t`: one for the leaf pieces under `HOS_NATIVE_ANIMATION` and one for the model pass under
+/// `HOS_NATIVE_ANIMATION_PASS`, each only while its switch is on (each line holds whole pieces and stays under the
+/// logger's 1023 characters, split if it must).
 fn log_line(t: &Counts) {
-    let check = crate::mode() == crate::Mode::Check;
-    let mut lines = Lines::new(format!("animation (HOS_NATIVE_ANIMATION={})", if check { "check" } else { "1" }));
-    let mut mism = 0;
-    for k in Piece::ALL {
-        let s = |x: S| t[k as usize][x as usize];
-        mism += s(S::Mismatch);
-        let mut part =
-            format!(" {}: calls {}, native {}, lifted {}", k.name(), s(S::Calls), s(S::Native), s(S::Lifted));
-        if check {
-            part += &format!(
-                ", compared {}, not compared {}, MISMATCHES {}",
-                s(S::Checked),
-                s(S::Unchecked) + s(S::Pending),
-                s(S::Mismatch)
-            );
+    for pass in [false, true] {
+        let k0 = if pass { Piece::Pass } else { Piece::Blend };
+        let mode = mode_of(k0);
+        if mode == crate::Mode::Off {
+            continue;
         }
-        lines.push(&part);
+        let check = mode == crate::Mode::Check;
+        let (head, switch) =
+            if pass { ("animation pass", "HOS_NATIVE_ANIMATION_PASS") } else { ("animation", "HOS_NATIVE_ANIMATION") };
+        let mut lines = Lines::new(format!("{head} ({switch}={})", if check { "check" } else { "1" }));
+        let mut mism = 0;
+        for k in Piece::ALL.into_iter().filter(|&k| (k == Piece::Pass) == pass) {
+            let s = |x: S| t[k as usize][x as usize];
+            mism += s(S::Mismatch);
+            let mut part =
+                format!(" {}: calls {}, native {}, lifted {}", k.name(), s(S::Calls), s(S::Native), s(S::Lifted));
+            if check {
+                part += &format!(
+                    ", compared {}, not compared {}, MISMATCHES {}",
+                    s(S::Checked),
+                    s(S::Unchecked) + s(S::Pending),
+                    s(S::Mismatch)
+                );
+            }
+            lines.push(&part);
+        }
+        lines.end(&if check { format!("; MISMATCHES in all {mism}") } else { String::new() });
     }
-    lines.end(&if check { format!("; MISMATCHES in all {mism}") } else { String::new() });
 }
 
 /// Piece `k`'s calls and its reasons, from `t` (a call is one record).
@@ -395,7 +426,7 @@ pub(crate) fn end() {
     commit();
     let t = snapshot();
     log_line(&t);
-    for k in Piece::ALL {
+    for k in Piece::ALL.into_iter().filter(|&k| mode_of(k) != crate::Mode::Off) {
         table(&t, k).log(&format!("animation declines {}", k.name()));
     }
 }

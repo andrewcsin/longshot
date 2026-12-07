@@ -85,6 +85,25 @@ pub(crate) trait Whole {
     }
     /// The regions the routine may write, from its arguments at entry (`entry`), never from the answer.
     fn destinations(entry: &Regs) -> Vec<Region>;
+    /// The plain path's stores: each write's bytes in order, each range marked for the renderer's write watch.
+    fn publish(s: &mut Self::Staged) {
+        Self::writes(s, &mut |at, b| {
+            // (accepted by store before: in the window)
+            if let Some(p) = native_hook::mem::host(at, b.len() as u64) {
+                // SAFETY: `p` is the host pointer of the b.len() guest bytes at `at`; `b` the kernel's answer, apart.
+                unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len()) };
+                mark(at, b.len() as u64);
+            }
+        });
+    }
+    /// The piece's switch at a call (the leaf pieces' `HOS_NATIVE_ANIMATION` by default).
+    fn mode_at_call() -> Mode {
+        crate::mode_at_call()
+    }
+    /// Whether `HOS_AB` runs this call on its switch's off side (plain path only).
+    fn ab_off() -> bool {
+        ab_off()
+    }
 }
 
 /// Every output of the staged answer accepted by [`crate::store`].
@@ -112,16 +131,9 @@ fn answer<W: Whole>(c: &Ctx, s: &mut W::Staged) -> Result<(), Reason> {
     r
 }
 
-/// The plain path's stores: each write's bytes in order and its range marked, then x0.
-fn store<W: Whole>(s: &W::Staged, c: *mut Ctx) {
-    W::writes(s, &mut |at, b| {
-        // (accepted by store above: in the window)
-        if let Some(p) = native_hook::mem::host(at, b.len() as u64) {
-            // SAFETY: `p` is the host pointer of the b.len() guest bytes at `at`; `b` the kernel's answer, apart.
-            unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), p, b.len()) };
-            mark(at, b.len() as u64);
-        }
-    });
+/// The plain path's stores ([`Whole::publish`]), then x0.
+fn store<W: Whole>(s: &mut W::Staged, c: *mut Ctx) {
+    W::publish(s);
     if let Ret::Value(v) = W::RET {
         // SAFETY: the running hook's context: the routine's return value.
         unsafe { (*c).x[0] = v };
@@ -130,7 +142,7 @@ fn store<W: Whole>(s: &W::Staged, c: *mut Ctx) {
 
 /// A whole function's hook (the piece's callback calls it).
 pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
-    let mode = crate::mode_at_call();
+    let mode = W::mode_at_call();
     if mode == Mode::Off {
         return 0;
     }
@@ -143,7 +155,7 @@ pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
         stats::count(k, S::Calls, 1);
         return check::<W>(c);
     }
-    if ab_off() {
+    if W::ab_off() {
         return stats::plain_done(k, Err(Reason::Ab));
     }
     let done = W::staged().with_borrow_mut(|s| {
@@ -153,9 +165,11 @@ pub(crate) fn hook<W: Whole>(cx: &mut SiteCx<'_, '_>) -> i32 {
     stats::plain_done(k, done)
 }
 
-/// Check mode's expected bytes: each destination's entry bytes with the answer's writes laid over them in order.
+/// Check mode's expected bytes: each destination's entry bytes with the answer's writes laid over them in order; and
+/// the first range the answer writes that no destination covers (a mismatch in itself: the routine cannot write it).
 struct Expected {
     regions: Vec<(Region, Vec<u8>)>,
+    outside: Option<(u64, usize)>,
 }
 
 impl Expected {
@@ -167,8 +181,23 @@ impl Expected {
         let mut writes: Vec<(u64, Vec<u8>)> = Vec::new();
         W::writes(s, &mut |at, b| writes.push((at, b.to_vec())));
         let mut all: Vec<(Region, bool)> = W::destinations(entry).into_iter().map(|d| (d, false)).collect();
+        // (the destinations' union, merged, to test each write against: a write may run across two that touch)
+        let mut union: Vec<(u64, u64)> = all.iter().map(|(d, _)| (d.at, d.at.wrapping_add(d.n as u64))).collect();
+        union.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(union.len());
+        for (lo, hi) in union {
+            match merged.last_mut() {
+                Some(m) if lo <= m.1 => m.1 = m.1.max(hi),
+                _ => merged.push((lo, hi)),
+            }
+        }
+        let mut outside = None;
         for (at, b) in &writes {
             let (at, end) = (*at, *at + b.len() as u64);
+            let i = merged.partition_point(|m| m.1 <= at);
+            if !merged.get(i).is_some_and(|m| m.0 <= at && end <= m.1) {
+                outside.get_or_insert((at, b.len()));
+            }
             match all.iter_mut().find(|(d, _)| d.at <= at && end <= d.at + d.n as u64) {
                 Some(d) => d.1 = true,
                 None => all.push((
@@ -195,11 +224,14 @@ impl Expected {
             }
             regions.push((d, b));
         }
-        Some(Self { regions })
+        Some(Self { regions, outside })
     }
 
     /// The first destination byte left otherwise, in words.
     fn diff(&self) -> Option<String> {
+        if let Some((at, n)) = self.outside {
+            return Some(format!("the host wrote {n} bytes at {at:#x}, outside every region the routine may write"));
+        }
         for (d, want) in &self.regions {
             let mut got = vec![0u8; d.n];
             if !host_sys::mem::copy_out(d.at, &mut got) {

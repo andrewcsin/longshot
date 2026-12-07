@@ -7,6 +7,7 @@
 #include "anim_palette.h"
 #include "anim_world.h"
 #include "anim_bones.h"
+#include "anim_pass.h"
 #include "anim_layout.h"
 
 #define F(t, f) (uint64_t)offsetof(t, f)
@@ -24,6 +25,12 @@ const uint64_t animation_layout[] = {
     ANIM_BONES_NREASONS,
     ANIM_PAL_OBJ_RESOURCE, ANIM_PAL_RES_SMOOTH, ANIM_PAL_RES_RIGID, ANIM_PAL_ENTRY, ANIM_BONES_POSE_COUNT,
     ANIM_BONES_IN_WEIGHT, ANIM_BONES_OUT_SCALE,
+    sizeof(AnimPassLibrary), F(AnimPassLibrary, ready_cell), F(AnimPassLibrary, rotation_cells),
+    F(AnimPassLibrary, sine_table_cell), F(AnimPassLibrary, blend_quaternions),
+    sizeof(AnimPassCall), F(AnimPassCall, passes), F(AnimPassCall, fz), F(AnimPassCall, library),
+    F(AnimPassCall, view), F(AnimPassCall, image), F(AnimPassCall, image_base), F(AnimPassCall, image_bytes),
+    F(AnimPassCall, store), F(AnimPassCall, runs), sizeof(AnimPassRun), F(AnimPassRun, bytes), F(AnimPassRun, n),
+    ANIM_PASS_STORE_BYTES, ANIM_PASS_MAX_RUNS, ANIM_PASS_MODE + 1,
 };
 
 /* Whether this build of the kernels has the instructions the rotations, curves and palette kernels need to answer

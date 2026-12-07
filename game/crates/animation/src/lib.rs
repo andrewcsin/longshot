@@ -1,5 +1,7 @@
 //! `HOS_NATIVE_ANIMATION`: the game's skeletal animation maths (NintendoWare g3d's, under every animated model) on host
-//! code, bit for bit. On by default; `HOS_NATIVE_ANIMATION=0` runs all of it lifted.
+//! code, bit for bit. On by default; `HOS_NATIVE_ANIMATION=0` runs all of it lifted. `HOS_NATIVE_ANIMATION_PASS`, its
+//! own switch, does the same for a model's whole animation pass, which calls the pieces below itself ([`pass`]): on by
+//! default, `=0` runs the pass lifted (its pieces then as `HOS_NATIVE_ANIMATION` says).
 //!
 //! The pieces (the kernels are `kernels/anim_*.c`, each written from a behavioural spec:
 //! docs/dev/reference/native-animation/):
@@ -13,6 +15,7 @@
 //! | palette | the two loops of `f_81500200` | a model's skinning matrix palette | a jump over the loops ([`palette`]) |
 //! | world | `f_81501180` | the bones' world matrices from their parents | entry, can return ([`world`]) |
 //! | bones | `f_814f9460` | the bones' blended records to their local matrices | entry, can return ([`bones`]) |
+//! | model pass | `f_802c7420` | a model's whole skeletal animation pass (its clips sampled, layers blended, bones built or scattered) | entry, can return ([`pass`]) |
 //!
 //! What a hook hands back: what is read after it, and nothing else. A whole function: the memory it writes and its
 //! return value (the rotation rows' 1 in x0; the others return nothing); everything else it leaves (its scratch
@@ -29,9 +32,10 @@
 //! first call; the spans are [`layout`]'s). Patched, or a build that says nothing of its patches: every call runs
 //! lifted, counted with the reason.
 //!
-//! - `HOS_NATIVE_ANIMATION=0`: no callback is installed: every call runs lifted, as without this.
-//! - unset or `1`: a call on the host when its kernel can give the game's bits, else lifted. `HOS_AB` may flip it to
-//!   lifted within a run ([`ab_off`]).
+//! - `HOS_NATIVE_ANIMATION=0`: no callback of the pieces above the model pass is installed: every call runs lifted, as
+//!   without this (`HOS_NATIVE_ANIMATION_PASS=0` the same for the model pass).
+//! - unset or `1`: a call on the host when its kernel can give the game's bits, else lifted. `HOS_AB` may flip either
+//!   switch to lifted within a run ([`ab_off`], [`pass_ab_off`]).
 //! - `check`: the kernel's answer kept aside, the lifted code run for real, and both compared: a whole function at its
 //!   return (every byte of every destination the routine may write, found from its arguments, against the kernel's
 //!   answer laid over the entry bytes; x0 where the routine sets or keeps it, the callee-saved registers, FPSR), the
@@ -54,6 +58,7 @@ mod curves;
 mod ffi;
 mod layout;
 mod palette;
+mod pass;
 mod rotations;
 mod stats;
 mod whole;
@@ -69,28 +74,37 @@ pub use native_hook::Mode;
 
 /// The switch.
 const SWITCH: &str = "HOS_NATIVE_ANIMATION";
+/// The model pass's own switch.
+const PASS_SWITCH: &str = "HOS_NATIVE_ANIMATION_PASS";
 
 /// `HOS_NATIVE_ANIMATION` as read (bit 7: its start line not yet logged; 0xff: not read).
 static MODE: AtomicU8 = AtomicU8::new(0xff);
+/// `HOS_NATIVE_ANIMATION_PASS` as read, the same way.
+static PASS_MODE: AtomicU8 = AtomicU8::new(0xff);
 const UNLOGGED: u8 = 0x80;
 
 /// Whether check mode's compare at the palette loops' way out has no site in this build (said in the start line).
 static END_MISSING: AtomicU8 = AtomicU8::new(0);
 
+#[cfg(test)]
 fn read_mode() -> Mode {
     native_hook::read_mode(SWITCH)
 }
 
-fn mode_bits() -> u8 {
-    let m = MODE.load(Relaxed);
+fn bits_of(cell: &AtomicU8, name: &str) -> u8 {
+    let m = cell.load(Relaxed);
     if m != 0xff {
         return m;
     }
-    let read = read_mode() as u8 | UNLOGGED;
-    match MODE.compare_exchange(0xff, read, Relaxed, Relaxed) {
+    let read = native_hook::read_mode(name) as u8 | UNLOGGED;
+    match cell.compare_exchange(0xff, read, Relaxed, Relaxed) {
         Ok(_) => read,
         Err(now) => now,
     }
+}
+
+fn mode_bits() -> u8 {
+    bits_of(&MODE, SWITCH)
 }
 
 fn mode_of(bits: u8) -> Mode {
@@ -107,11 +121,22 @@ pub fn mode() -> Mode {
     mode_of(mode_bits())
 }
 
+/// `HOS_NATIVE_ANIMATION_PASS`, read once: the whole model pass, apart from the leaf pieces.
+#[must_use]
+pub fn pass_mode() -> Mode {
+    mode_of(bits_of(&PASS_MODE, PASS_SWITCH))
+}
+
+/// Whether `cell`'s first call is this one (its start line not yet logged): the flag cleared.
+fn first_call(cell: &AtomicU8, bits: u8) -> bool {
+    bits & UNLOGGED != 0 && cell.compare_exchange(bits, bits & !UNLOGGED, Relaxed, Relaxed).is_ok()
+}
+
 /// The mode at a hook's call: the first call says it in the log (the start line; the callbacks are installed before
 /// the log is open).
 fn mode_at_call() -> Mode {
     let m = mode_bits();
-    if m & UNLOGGED != 0 && MODE.compare_exchange(m, m & !UNLOGGED, Relaxed, Relaxed).is_ok() {
+    if first_call(&MODE, m) {
         let mode = mode_of(m);
         if mode != Mode::Off {
             host_sys::log::info(&format!(
@@ -132,15 +157,32 @@ fn mode_at_call() -> Mode {
     mode_of(m)
 }
 
-/// The animation's engine callbacks, by site: none with `HOS_NATIVE_ANIMATION=0`, and none in a game build other than
-/// the one whose addresses `layout.rs` names (the site rows may find these routines in another build; the hooks'
-/// table cells, evaluators and entries are e0f3ccfa's); the palette loops' way out (check mode's compare) only in check
-/// mode. Called once at start (`game_core::engine::install`).
+/// The model pass's mode at a call, its first call saying it in the log.
+fn pass_mode_at_call() -> Mode {
+    let m = bits_of(&PASS_MODE, PASS_SWITCH);
+    if first_call(&PASS_MODE, m) && mode_of(m) != Mode::Off {
+        host_sys::log::info(&format!(
+            "animation: a model's whole animation pass on the host ({PASS_SWITCH}{})",
+            if mode_of(m) == Mode::Check {
+                "=check: each call compared with the lifted code, which is kept"
+            } else {
+                ", on by default; =0 runs it lifted"
+            }
+        ));
+    }
+    mode_of(m)
+}
+
+/// The animation's engine callbacks, by site: the leaf pieces' unless `HOS_NATIVE_ANIMATION=0` (the palette loops'
+/// way out, check mode's compare, only in check mode), the model pass's unless `HOS_NATIVE_ANIMATION_PASS=0`, and none
+/// in a game build other than the one whose addresses `layout.rs` names (the site rows may find these routines in
+/// another build; the hooks' table cells, evaluators and entries are e0f3ccfa's). Called once at start
+/// (`game_core::engine::install`).
 #[must_use]
 pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
-    let m = mode();
+    let (m, p) = (mode(), pass_mode());
     let mut v = Vec::new();
-    if m == Mode::Off {
+    if m == Mode::Off && p == Mode::Off {
         return v;
     }
     if host_sys::info::build_id() != layout::BUILD {
@@ -150,10 +192,15 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
         ));
         return v;
     }
-    v.extend_from_slice(ENGINE);
-    if m == Mode::Check {
-        END_MISSING.store(u8::from(!end_placed()), Relaxed);
-        v.push(("animation.paletteEnd", palette::on_palette_end as SiteFn));
+    if m != Mode::Off {
+        v.extend_from_slice(ENGINE);
+        if m == Mode::Check {
+            END_MISSING.store(u8::from(!end_placed()), Relaxed);
+            v.push(("animation.paletteEnd", palette::on_palette_end as SiteFn));
+        }
+    }
+    if p != Mode::Off {
+        v.push(("animation.pass", pass::on_pass as SiteFn));
     }
     v
 }
@@ -176,7 +223,7 @@ const ENGINE: &[(&str, SiteFn)] = &[
 
 /// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
 pub fn end() {
-    if mode() != Mode::Off {
+    if mode() != Mode::Off || pass_mode() != Mode::Off {
         stats::end();
     }
 }
@@ -186,6 +233,42 @@ pub fn end() {
 /// so a flip between any two calls is safe. One relaxed load when no A/B runs.
 fn ab_off() -> bool {
     host_sys::paths::ab_value(c"HOS_NATIVE_ANIMATION", 1) == 0
+}
+
+/// `HOS_AB`'s side that runs the model pass's switch off (`HOS_AB=HOS_NATIVE_ANIMATION_PASS=0`): this pass runs
+/// lifted (its leaf pieces then as `HOS_NATIVE_ANIMATION` says). Asked once a call, on the plain path only: each pass
+/// is answered alone, nothing kept between two, so a flip between any two calls is safe.
+fn pass_ab_off() -> bool {
+    host_sys::paths::ab_value(c"HOS_NATIVE_ANIMATION_PASS", 1) == 0
+}
+
+/// The guest ranges the last model pass on this thread viewed, in order (the offline proof's look at the pages the
+/// hook read).
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn pass_reads() -> Vec<(u64, u64)> {
+    pass::last_reads()
+}
+
+/// The guest ranges the last model pass on this thread published (none when it declined), in order (the offline
+/// proof's look at the bytes the hook wrote).
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn pass_writes() -> Vec<(u64, u64)> {
+    pass::last_writes()
+}
+
+/// The models whose pass declined lately on this thread, forgotten (the offline proof's: each case runs the kernel).
+#[cfg(feature = "fake")]
+pub fn pass_forget_declined() {
+    pass::forget_declined();
+}
+
+/// The last model pass on this thread's views and the runs its answer listed: (views, runs).
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn pass_requests() -> (usize, usize) {
+    pass::last_requests()
 }
 
 /// The kernels' float-mode gate. The lift computes the game's floats by the host's model
@@ -294,6 +377,7 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
         code.forget();
     }
     MODE.store(m as u8, Relaxed);
+    PASS_MODE.store(Mode::Off as u8, Relaxed);
     stats::reset();
     palette::PENDING.set(None);
     rotations::KERNELS.set(rotations::Kernels::REAL);
@@ -301,8 +385,20 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
     palette::KERNEL.set(palette::real_kernel);
     world::KERNEL.set(world::real_kernel);
     bones::KERNEL.set(bones::real_kernel);
+    pass::KERNEL.set(pass::real_kernel);
+    pass::forget_declined();
     g
 }
 
+/// A model pass test's start: as [`test_start`], the leaf pieces' switch off and the pass's `m`.
+#[cfg(test)]
+pub(crate) fn test_start_pass(m: Mode) -> std::sync::MutexGuard<'static, ()> {
+    let g = test_start(Mode::Off);
+    PASS_MODE.store(m as u8, Relaxed);
+    g
+}
+
+#[cfg(test)]
+mod pass_tests;
 #[cfg(test)]
 mod tests;

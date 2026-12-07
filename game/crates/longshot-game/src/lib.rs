@@ -194,7 +194,8 @@ pub extern "C" fn game_shutdown() {
     cloth::end();
     // (HOS_NATIVE_OCC_RASTER=check: the compares' last counts in the log)
     occ_raster::end();
-    // (HOS_NATIVE_ANIMATION: the animation's last counts and the reasons calls ran lifted, in the log)
+    // (HOS_NATIVE_ANIMATION, HOS_NATIVE_ANIMATION_PASS: the animation's last counts and the reasons calls ran lifted, in
+    // the log)
     animation::end();
 }
 

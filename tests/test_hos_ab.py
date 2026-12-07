@@ -351,6 +351,9 @@ WIRED = {
     # (read at each call of the animation's hooks on the plain path; a call is answered alone, the host kernel giving the
     # lifted routine's exact bytes, and nothing is kept between two calls)
     "HOS_NATIVE_ANIMATION": "game/crates/animation/src/lib.rs",
+    # (read at each call of the model pass's hook on the plain path; a pass is answered alone, the host kernel giving the
+    # lifted pass's exact bytes, and nothing is kept between two passes)
+    "HOS_NATIVE_ANIMATION_PASS": "game/crates/animation/src/lib.rs",
     # (read at each f_808226e0 call's first entry (x9, the row, 0); the host kernel writes the exact same heightfield
     # tiles and Hi-Z pyramid bits as the lifted loop and keeps no state across calls)
     "HOS_NATIVE_OCC_RASTER": "game/crates/occ-raster/src/lib.rs",

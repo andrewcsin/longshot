@@ -866,6 +866,27 @@ guards = [
 ]
 builds.e0f3ccfa = { fn = "f_814f9460" }
 
+# HOS_NATIVE_ANIMATION_PASS (its own switch, game/crates/animation/src/pass.rs): a model's whole animation pass on one
+# kernel (kernels/anim_pass.c), which does the curves, blends, rows and bone matrices of the sites above itself. When
+# it answers, those sites inside the pass are not reached; when it declines, the lifted pass runs and they apply.
+[[site]]
+name = "animation.pass"
+engine = "hos_site_animation_pass"
+doc = "A model's skeletal animation pass is about to run (x0 the model, x1 its bindings' source, w2 the passes); a callback that answers non-zero has done it"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:model", "x1:ptr:bindings", "w2:u32:passes"]
+# e0f3ccfa: g3d's model animation pass, f_802c7420 (21 direct calls in 20 routines). The signature is its keeping of
+# the model, its read of the bindings' source and its keeping of the passes; the guard, its read of the model's
+# animation state and the test that ends a model with none.
+signature_offset = 0x34
+signature = "aa0003f9 f9402420 2a0203fb"   # (the model kept; the source read; the passes kept)
+guards = [
+    { offset = 0x0, signature = "f9402008 b4000008/ff00001f" },   # (the state read and its null test)
+]
+builds.e0f3ccfa = { fn = "f_802c7420" }
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"

@@ -14,8 +14,9 @@ game-sites.workspace = true
 native-hook.workspace = true
 
 [build-dependencies]
-# (the kernels' C, kernels/*.c, with the compiler cargo is given for the target)
+# (the kernels' C, kernels/*.c: clang, at the game's CPU level, as native-build gives every native area)
 cc.workspace = true
+native-build.workspace = true
 
 [features]
 # Game-free tests of the crates above: the stand-in host.

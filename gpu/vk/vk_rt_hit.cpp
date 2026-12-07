@@ -37,6 +37,13 @@
 #include "shaders/rt_scene_debug_alpha_rgba_comp_spv.h"
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
+namespace mkwvk {
+// (longshot, a stutter: built through the pipeline cache kept across runs, with the turn and Intel's gate the game's
+// compute pipelines take. Made with none, each pass was compiled again at every start, on the render thread, inside the
+// first frame that wanted it)
+VkResult shared_compute_pipeline(const VkComputePipelineCreateInfo* ci, VkPipeline* out);   // (vk_draw.cpp)
+} // namespace mkwvk
+
 namespace mkwvk::rt::hit {
 namespace {
 
@@ -212,7 +219,7 @@ bool make_pipeline(State& S) {
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
     ci.layout = S.layout;
-    const VkResult r = vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &S.pipeline);
+    const VkResult r = shared_compute_pipeline(&ci, &S.pipeline);
     vkDestroyShaderModule(dev.device, m, nullptr);
     if (r != VK_SUCCESS || !S.pipeline) return false;
     // (the mesh draws' cards: rt_scene_omm.comp, and its outline-only build, in a layout of their own for their push constants)
@@ -241,7 +248,7 @@ bool make_pipeline(State& S) {
             VkComputePipelineCreateInfo hc{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
             hc.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, hs, "main", nullptr};
             hc.layout = S.hash_layout;
-            if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &hc, nullptr, &S.hash_pipe) != VK_SUCCESS) S.hash_pipe = VK_NULL_HANDLE;
+            if (shared_compute_pipeline(&hc, &S.hash_pipe) != VK_SUCCESS) S.hash_pipe = VK_NULL_HANDLE;
             S.state_map = static_cast<uint32_t*>(map), S.state_address = address_of(S.state);
             std::memset(map, 0, static_cast<size_t>(kStateSlots) * kStateBytes);
             flush_mapped(S.state_memory, static_cast<uint64_t>(kStateSlots) * kStateBytes);
@@ -259,7 +266,7 @@ bool make_pipeline(State& S) {
         if (vkCreateShaderModule(dev.device, &mi, nullptr, &m) != VK_SUCCESS) continue;
         ci.stage.module = m;
         VkPipeline& out = shape ? S.mesh_shape : S.mesh_card;
-        if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &out) != VK_SUCCESS) out = VK_NULL_HANDLE;
+        if (shared_compute_pipeline(&ci, &out) != VK_SUCCESS) out = VK_NULL_HANDLE;
         vkDestroyShaderModule(dev.device, m, nullptr);
     }
     return true;
@@ -505,6 +512,7 @@ Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t 
         const HashPush hp{b.records, S.state_address + static_cast<uint64_t>(m.slot) * kStateBytes, b.words, b.prims, b.uv, 8, force ? 1u : 0u, 0};
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.hash_pipe);
         vkCmdPushConstants(cmd, S.hash_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof hp, &hp);
+        rt_mark(cmd, "rt alpha: a mesh draw's cards hashed");   // (RX_VK_CHECKPOINTS: named in a lost device's report)
         vkCmdDispatch(cmd, (b.prims + 63) / 64, 1, 1);
         full_barrier(cmd, "barrier (rt alpha: a mesh draw's cards' coordinates hashed)");
     }
@@ -516,8 +524,13 @@ Region mesh_bake(VkCommandBuffer cmd, uint64_t key, const MeshBake& b, uint64_t 
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.mesh_layout, 0, 1, &w);
     }
     vkCmdPushConstants(cmd, S.mesh_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof mp, &mp);
-    if (gate) vkCmdDispatchIndirect(cmd, S.state, static_cast<uint64_t>(m.slot) * kStateBytes + kStateGroups * 4);
-    else vkCmdDispatch(cmd, (b.prims + 63) / 64, 1, 1);
+    if (gate) {
+        checkpoint_mark(cmd, key, 'A');   // (RX_VK_CHECKPOINTS: the mesh draw's bits, by its key)
+        vkCmdDispatchIndirect(cmd, S.state, static_cast<uint64_t>(m.slot) * kStateBytes + kStateGroups * 4);
+    } else {
+        checkpoint_mark(cmd, key, 'A');
+        vkCmdDispatch(cmd, (b.prims + 63) / 64, 1, 1);
+    }
     full_barrier(cmd, "barrier (rt alpha: a mesh draw's bits written)");
     descriptors_disturbed();
     S.st_mesh++;
@@ -575,6 +588,7 @@ void flush(VkCommandBuffer cmd, uint32_t instances) {
             w.dstBinding = 0, w.descriptorCount = 1, w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, w.pImageInfo = &ii;
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, S.layout, 0, 1, &w);
             vkCmdPushConstants(cmd, S.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof j.push, &j.push);
+            rt_mark(cmd, "rt alpha: the cut-outs' bits");   // (RX_VK_CHECKPOINTS: named in a lost device's report)
             vkCmdDispatch(cmd, (j.push.count + 63) / 64, 1, 1);
         }
         descriptors_disturbed();   // (the push constants are ours now: the next dispatch pushes all of its own again)

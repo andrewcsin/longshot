@@ -1067,8 +1067,10 @@
       setGameHudShown(on) { call("setGameHudShown", !!on); return self(); },
       get paused() { return call("paused"); },
       get hudHidden() { return call("hudHidden"); },
+      get actionPrompt() { return call("actionPrompt"); },
       allowPause(on = true) { call("allowPause", !!on); return self(); },
       allowHideHud(on = true) { call("allowHideHud", !!on); return self(); },
+      allowActionPrompt(on = true) { call("allowActionPrompt", !!on); return self(); },
       get audio() {
         return {
           get plays() { return call("audio").plays; },
@@ -1259,6 +1261,10 @@
       },
       damage(hit) {
         return call("damage", hit ?? {});
+      },
+      guard(block) {
+        call("guard", block ?? {});
+        return self();
       },
     };
     for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(members)))

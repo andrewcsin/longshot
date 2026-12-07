@@ -203,6 +203,78 @@ fn button_rect(button: u64) -> Option<Rect> {
     Some(r)
 }
 
+/// A pause menu slot's box: its frame as drawn ([`PAUSE_SLOTS`]) about its slot layout's root pane, through that
+/// pane's matrix. `None` for a slot not listed (a mod's), or with no root pane shown: it keeps the box the mouse took
+/// before ([`button_rect`], then [`list_boxes`]).
+fn slot_rect(button: u64) -> Option<Rect> {
+    let bx = layout::BUTTON_BOX.read(button).unwrap_or(0);
+    let name = text_at(layout::PANE_NAME.read(button).unwrap_or(0), 64);
+    let root = layout::LAYOUT_PANES.read(layout::BOX_LAYOUT.read(bx).unwrap_or(0)).unwrap_or(0);
+    let &(_, [x0, x1, y0, y1]) = PAUSE_SLOTS.iter().find(|(names, _)| names.contains(&name.as_str()))?;
+    let m = peek_f32s::<12>(root.wrapping_add(layout::BOX_MATRIX)).filter(|m| m[0] > 1e-3 && m[4] > 1e-3)?;
+    let (sx, sy, tx, ty) = (m[0], m[4], m[9], m[10]);
+    Some(Rect {
+        x0: tx + sx * f32::from(x0),
+        x1: tx + sx * f32::from(x1),
+        y0: ty + sy * f32::from(y0),
+        y1: ty + sy * f32::from(y1),
+    })
+}
+
+/// The pause menu's slots' frames as drawn (an item or its count reaching past its frame is not the slot's: the Deku
+/// sticks, the slingshot, the bow), measured from the menu as shown, each slot's frame hidden in turn (an item an age
+/// can't use: its grey cover; one set to a button: its square): about the slot layout's root pane, over its scale, in
+/// the layout's units (x0, x1, y0, y1). A slot's own hit box is the game's touch box, and many are far from the frame:
+/// Pa_HeadEquip_00's is 800 wide for a hexagon 308 across, Pa_ItemIcon_05's 100 wide on the right of a frame 268 wide,
+/// Pa_SkullSign_00's 280 for a frame 430.
+const PAUSE_SLOTS: &[(&[&str], [i16; 4])] = &[
+    // System
+    (
+        &["Pa_Button_00", "Pa_Button_01", "Pa_Button_02", "Pa_Button_03", "Pa_Button_04", "Pa_Button_05"],
+        [-344, 344, -84, 86],
+    ),
+    // Items
+    (&["Pa_ItemIcon_00"], [-126, 122, -236, 236]),
+    (&["Pa_ItemIcon_01"], [-144, 146, -158, 158]),
+    (&["Pa_ItemIcon_02"], [-138, 134, -178, 178]),
+    (
+        &[
+            "Pa_ItemIcon_04",
+            "Pa_ItemIcon_05",
+            "Pa_ItemIcon_17",
+            "Pa_ItemIcon_18",
+            "Pa_ItemIcon_19",
+            "Pa_ItemIcon_20",
+            "Pa_ItemIcon_21",
+        ],
+        [-134, 134, -124, 124],
+    ),
+    (&["Pa_ItemIcon_06"], [-234, 234, -432, 192]),
+    (&["Pa_ItemIcon_07"], [-198, 202, -168, 168]),
+    (&["Pa_ItemIcon_08"], [-226, 226, -228, 226]),
+    (&["Pa_ItemIcon_09", "Pa_ItemIcon_10", "Pa_ItemIcon_11"], [-228, 224, -70, 70]),
+    (&["Pa_ItemIcon_12"], [-142, 142, -100, 100]),
+    (&["Pa_ItemIcon_14", "Pa_ItemIcon_15", "Pa_ItemIcon_16"], [-148, 148, -170, 170]),
+    (&["Pa_ItemIcon_03", "Pa_ItemIcon_22"], [-136, 136, -106, 106]),
+    (&["Pa_ItemIcon_23"], [-120, 120, -126, 126]),
+    (&["Pa_ItemIcon_24"], [-118, 118, -120, 120]),
+    // Equipment
+    (&["Pa_Epuipment_00", "Pa_Epuipment_01", "Pa_Epuipment_02"], [-130, 130, -266, 266]),
+    (&["Pa_Epuipment_03", "Pa_Epuipment_04", "Pa_Epuipment_05"], [-160, 160, -226, 232]),
+    (&["Pa_Epuipment_06", "Pa_Epuipment_07", "Pa_Epuipment_08"], [-170, 170, -196, 192]),
+    (&["Pa_FootEquip_00", "Pa_FootEquip_01", "Pa_HeadEquip_01", "Pa_HeadEquip_02"], [-172, 172, -192, 192]),
+    (&["Pa_HeadEquip_00"], [-154, 154, -134, 134]),
+    // Collection
+    (&["Pa_Bag_00", "Pa_Bag_01", "Pa_Bag_02", "Pa_Bag_03", "Pa_Bag_04", "Pa_Bag_05"], [-116, 116, -122, 114]),
+    (&["Pa_Fairy_00", "Pa_Fairy_01", "Pa_Fairy_02"], [-230, 230, -154, 156]),
+    (&["Pa_Gauntlet_00", "Pa_Scales_00"], [-166, 166, -168, 168]),
+    (&["Pa_Gauntlet_01"], [-162, 170, -250, 230]),
+    (&["Pa_HeartPiece_00"], [-252, 248, -240, 214]),
+    (&["Pa_Membership_00"], [-166, 166, -178, 172]),
+    (&["Pa_Ocarina_00", "Pa_Ocarina_01"], [-284, 286, -202, 204]),
+    (&["Pa_SkullSign_00"], [-216, 214, -222, 230]),
+];
+
 /// The mouse's place and the buttons shown, with the one under it.
 #[derive(Debug, Clone)]
 struct Hit {
@@ -213,18 +285,29 @@ struct Hit {
     n: usize,
     button: [u64; 128],
     rect: [Rect; 128],
+    /// Boxes taken as they are (the pause menu's slots, as drawn): not widened or grown, and no other's neighbour.
+    fixed: [bool; 128],
 }
 
 impl Hit {
-    const EMPTY: Self = Self { x: 0.0, y: 0.0, hit: 0, area: 0.0, n: 0, button: [0; 128], rect: [Rect::ZERO; 128] };
+    const EMPTY: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        hit: 0,
+        area: 0.0,
+        n: 0,
+        button: [0; 128],
+        rect: [Rect::ZERO; 128],
+        fixed: [false; 128],
+    };
 }
 
 /// The boxes as the mouse takes them, from the game's: a box under 100 x 100 (the title's: 60 x 60, a cursor's mark
 /// at the middle of a line of text) made 1100 wide; then boxes one above the other (centres less than 60 apart across)
 /// grown to meet halfway across a gap under 240, and the column's ends by as much as the gap they have (no dead lines
-/// between the rows of a list, and its first and last rows as tall as the others).
+/// between the rows of a list, and its first and last rows as tall as the others). The fixed boxes stay as they are.
 fn list_boxes(h: &mut Hit) {
-    for r in &mut h.rect[..h.n] {
+    for (r, _) in h.rect[..h.n].iter_mut().zip(h.fixed).filter(|(_, f)| !f) {
         if r.x1 - r.x0 < 100.0 && r.y1 - r.y0 < 100.0 {
             let cx = (r.x0 + r.x1) / 2.0;
             r.x0 = cx - 550.0;
@@ -234,12 +317,16 @@ fn list_boxes(h: &mut Hit) {
     let mut out = [Rect::ZERO; 128];
     let rects = &h.rect[..h.n];
     for (i, (&r, slot)) in rects.iter().zip(out.iter_mut()).enumerate() {
+        *slot = r;
+        if h.fixed[i] {
+            continue;
+        }
         let cx = (r.x0 + r.x1) / 2.0;
         // (the gaps to the nearest box above and below in the column)
         let (mut above, mut below) = (-1.0f32, -1.0f32);
         for (j, o) in rects.iter().enumerate() {
             let ox = (o.x0 + o.x1) / 2.0;
-            if j == i || ox - cx > 60.0 || cx - ox > 60.0 {
+            if j == i || h.fixed[j] || ox - cx > 60.0 || cx - ox > 60.0 {
                 continue;
             }
             let (up, down) = (o.y0 - r.y1, r.y0 - o.y1);
@@ -250,7 +337,6 @@ fn list_boxes(h: &mut Hit) {
                 below = down;
             }
         }
-        *slot = r;
         if above >= 0.0 {
             slot.y1 += above / 2.0;
         }
@@ -423,15 +509,52 @@ pub(crate) fn on_guide_set(cx: &mut SiteCx<'_, '_>) -> i32 {
     0
 }
 
-/// The buttons shown and the smallest under the mouse (a slot inside a panel).
+/// The object a pane is part of: its owner, or with [`layout::PANE_FLAG_INDIRECT`] its owner's holder's.
+fn pane_owner(pane: u64) -> u64 {
+    let flags = layout::PANE_FLAGS.read(pane).unwrap_or(0);
+    let at = if flags & layout::PANE_FLAG_INDIRECT != 0 {
+        peek64(pane.wrapping_add(layout::PANE_OWNER)).wrapping_add(layout::PANE_OWNER_INDIRECT)
+    } else {
+        pane.wrapping_add(layout::PANE_OWNER)
+    };
+    peek64(at)
+}
+
+/// A page object's name (the pause menu's: [`layout::PAGES`]).
+fn page_name(obj: u64) -> String {
+    text_at(layout::PAGE_NAME_WALK.iter().fold(obj, |p, &o| peek64(p.wrapping_add(o))), 96)
+}
+
+/// The pause menu's page a button is on (0 Collection, 1 Equipment, 2 Items, 3 System), if it is on one.
+fn pause_page(button: u64) -> Option<usize> {
+    let name = page_name(pane_owner(button));
+    layout::PAGES.iter().position(|p| *p == name)
+}
+
+/// The buttons shown and the smallest under the mouse (a slot inside a panel). On the pause menu, only the page shown
+/// (the focused button's): a page it has turned away from keeps its buttons' boxes where it was last drawn, partway
+/// through its slide, and a picture wider than 16:9 shows the mouse over them (at 21:9 on Collection, the Items
+/// page's slots at the right, over Collection's own column and past it). A page's slot takes the mouse over its frame
+/// as drawn ([`slot_rect`]), and only there: the slots' gaps are no slot's. A slot the table doesn't list keeps its
+/// box as before.
 fn hit_test(screen: u64, h: &mut Hit) {
     h.n = 0;
     h.hit = 0;
+    let mut shown = None;
     each_entry(screen, 400, |button| {
+        if shown.is_none() && layout::BUTTON_STATE.read(button).is_some_and(|s| s != 0) {
+            shown = pause_page(button);
+        }
+    });
+    each_entry(screen, 400, |button| {
+        let page = pause_page(button);
         if h.n < 128
+            && (shown.is_none() || page.is_none_or(|p| Some(p) == shown))
             && let Some(r) = button_rect(button)
         {
-            h.rect[h.n] = r;
+            let frame = if page.is_some() { slot_rect(button) } else { None };
+            h.rect[h.n] = frame.unwrap_or(r);
+            h.fixed[h.n] = frame.is_some();
             h.button[h.n] = button;
             h.n += 1;
         }
@@ -455,31 +578,70 @@ const TAB_L: i32 = 4;
 /// ... its R sign.
 const TAB_R: i32 = 5;
 
-/// The tab bar across the top (no buttons of the screen's list: the pages' names and the L and R signs), measured from
-/// the menu as shown: the names centred at about -696, -228, 240, 708, L at -1002 and R at 1014; the boxes meet
-/// halfway between. -1: none.
+/// How far the tab bars (the pause menu's and the panel's) are spread across, the bits of an f32: 1 as the game draws
+/// them; the Widescreen mod's factor while it draws each tab and the L and R signs that many times their places across,
+/// about the middle (each present: [`set_tab_spread`]).
+static TAB_SPREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+/// Tells the tabs' clicks how the tab bars are drawn: each tab and the L and R signs at `k` times their places across
+/// (1 as the game draws them).
+pub fn set_tab_spread(k: f32) {
+    let k = if k.is_finite() && k > 0.0 { k } else { 1.0 };
+    TAB_SPREAD.store(k.to_bits(), Ordering::Relaxed);
+}
+
+fn tab_spread() -> f32 {
+    f32::from_bits(TAB_SPREAD.load(Ordering::Relaxed))
+}
+
+/// The tab bar across the top (no buttons of the screen's list: the pages' names and the L and R signs). Each tab's
+/// highlight measured from the menu as shown (21:9 at Centred, 2 units a pixel): Collection -917 to -462, Equipment
+/// -457 to -2, Items 3 to 458, System 463 to 918; the boxes meet in the gaps between, and the L and R signs (at -990
+/// and 990) take the bar past them. A spread bar's places are taken back to these ([`set_tab_spread`]). -1: none.
 fn tab_at(x: f32, y: f32) -> i32 {
     if !(900.0..=1080.0).contains(&y) {
         return -1;
     }
-    if (-1100.0..-926.0).contains(&x) {
+    let x = x / tab_spread();
+    if (-1100.0..-917.0).contains(&x) {
         return TAB_L;
     }
-    if (-926.0..942.0).contains(&x) {
-        return if x < -462.0 {
+    if (-917.0..918.0).contains(&x) {
+        return if x < -460.0 {
             0
-        } else if x < 6.0 {
+        } else if x < 0.0 {
             1
-        } else if x < 474.0 {
+        } else if x < 460.0 {
             2
         } else {
             3
         };
     }
-    if (942.0..=1100.0).contains(&x) {
+    if (918.0..=1100.0).contains(&x) {
         return TAB_R;
     }
     -1
+}
+
+/// The panel's tab bar (Key Items, Threads of Time, Map; L and R) across: its tabs 520 apart, Map's highlight measured
+/// from the panel as shown (as [`tab_at`]'s) 259 to 784, the others as wide; the boxes meet halfway between the tabs,
+/// and the L and R signs (at -990 and 990) take the bar past them. A spread bar's places are taken back as
+/// [`tab_at`]'s: the tab (0 to 2), [`TAB_L`], [`TAB_R`], or -1 (none).
+fn panel_tab_at(x: f32) -> i32 {
+    let x = x / tab_spread();
+    if (-1100.0..-784.0).contains(&x) {
+        TAB_L
+    } else if (784.0..1100.0).contains(&x) {
+        TAB_R
+    } else if (-784.0..-261.0).contains(&x) {
+        0
+    } else if (-261.0..259.0).contains(&x) {
+        1
+    } else if (259.0..784.0).contains(&x) {
+        2
+    } else {
+        -1
+    }
 }
 
 /// Whether a button is focused and shown (a screen with one takes the mouse).
@@ -812,17 +974,10 @@ impl Mouse {
             PAUSE_SCREEN.store(screen, Ordering::Relaxed);
             TICKS.store(0, Ordering::Relaxed);
         }
-        let flags = layout::PANE_FLAGS.read(pane).unwrap_or(0);
-        let at = if flags & layout::PANE_FLAG_INDIRECT != 0 {
-            peek64(pane.wrapping_add(layout::PANE_OWNER)).wrapping_add(layout::PANE_OWNER_INDIRECT)
-        } else {
-            pane.wrapping_add(layout::PANE_OWNER)
-        };
-        let obj = peek64(at);
+        let obj = pane_owner(pane);
         self.focused_button = pane;
         self.asked = 0;
-        let name_at = layout::PAGE_NAME_WALK.iter().fold(obj, |p, &o| peek64(p.wrapping_add(o)));
-        let page = text_at(name_at, 96);
+        let page = page_name(obj);
         if let Some(i) = layout::PAGES.iter().position(|p| *p == page) {
             self.page_now = i as i32;
         }
@@ -1411,25 +1566,15 @@ impl Mouse {
                 }
             }
         } else if y > 900.0 && y < 1080.0 {
-            // (the tabs: Key Items, Threads of Time, Map; L and R)
-            if (-1100.0..-850.0).contains(&x) {
-                tap.push_str("0:L/75");
-            } else if (850.0..1100.0).contains(&x) {
-                tap.push_str("0:R/75");
-            } else {
-                // (L to the left, R to the right: stepped toward it, in the tick)
-                let to = if (-850.0..-300.0).contains(&x) {
-                    0
-                } else if (-300.0..345.0).contains(&x) {
-                    1
-                } else if (345.0..850.0).contains(&x) {
-                    2
-                } else {
-                    page
-                };
-                if to != page {
+            // (the tabs: Key Items, Threads of Time, Map; L and R. Another tab: L to the left, R to the right, stepped
+            // toward it in the tick)
+            match panel_tab_at(x) {
+                TAB_L => tap.push_str("0:L/75"),
+                TAB_R => tap.push_str("0:R/75"),
+                to if to >= 0 && to != page => {
                     (self.tab_goal, self.tab_pages, self.goal_ns, self.tab_from) = (to, 3, now, -9);
                 }
+                _ => {}
             }
         }
         if !tap.is_empty() {
@@ -1814,6 +1959,8 @@ mod tests {
 
     #[test]
     fn the_tabs_are_where_the_menu_shows_them() {
+        let _alone = lock(&MENU_STATE);
+        set_tab_spread(1.0);
         assert_eq!(tab_at(-1000.0, 1000.0), TAB_L);
         assert_eq!(tab_at(-700.0, 1000.0), 0);
         assert_eq!(tab_at(-228.0, 1000.0), 1);
@@ -1823,6 +1970,74 @@ mod tests {
         assert_eq!(tab_at(0.0, 0.0), -1);
         assert!(on_back_prompt(1700.0, -1000.0));
         assert!(!on_back_prompt(1700.0, -900.0));
+    }
+
+    #[test]
+    fn a_click_on_a_tab_bar_spread_wider_finds_the_tab_or_sign_drawn_there() {
+        // (the Widescreen mod's Extended on a 3440 x 1440 screen: each tab and the L and R signs drawn at 43/32 times
+        // their places across, as a run's panes showed them: the pause menu's tabs at -690, -230, 230 and 690, the
+        // panel's at -520, 0 and 520, the signs at -990 and 990)
+        let _alone = lock(&MENU_STATE);
+        let k = (3440.0 / 1440.0) / (16.0 / 9.0);
+        let pause = [(-990.0, TAB_L), (-690.0, 0), (-230.0, 1), (230.0, 2), (690.0, 3), (990.0, TAB_R)];
+        let panel = [(-990.0, TAB_L), (-520.0, 0), (0.0, 1), (520.0, 2), (990.0, TAB_R)];
+        set_tab_spread(1.0);
+        assert_eq!(tab_at(-690.0 * k, 1000.0), TAB_L, "spread, the clicks not told: Collection's click is L's");
+        assert_eq!(tab_at(990.0 * k, 1000.0), -1, "... and R's sign takes none");
+        set_tab_spread(k);
+        for (x, tab) in pause {
+            assert_eq!(tab_at(x * k, 1000.0), tab, "the pause menu's, drawn at {x} times {k}");
+        }
+        for (x, tab) in panel {
+            assert_eq!(panel_tab_at(x * k), tab, "the panel's, drawn at {x} times {k}");
+        }
+        assert_eq!(tab_at(-690.0 * k, 0.0), -1, "below the bar: none");
+        set_tab_spread(f32::NAN);
+        assert_eq!(tab_at(-690.0, 1000.0), 0, "a factor that is no number: the game's places");
+        set_tab_spread(1.0);
+        for (x, tab) in panel {
+            assert_eq!(panel_tab_at(x), tab, "the panel's as the game draws it");
+        }
+    }
+
+    #[test]
+    fn a_click_just_inside_a_tab_s_edge_finds_that_tab() {
+        // (each tab's highlight measured from the menus as shown, 21:9 at Centred, 2 units a pixel: the pause menu's
+        // Collection -917 to -462, Equipment -457 to -2, Items 3 to 458, System 463 to 918; the panel's Map 259 to 784,
+        // its tabs 520 apart; the L and R signs past them. A click 10 inside an edge is that tab's, as drawn and spread.)
+        let _alone = lock(&MENU_STATE);
+        let pause = [
+            (-927.0, TAB_L),
+            (-907.0, 0),
+            (-472.0, 0),
+            (-447.0, 1),
+            (-12.0, 1),
+            (13.0, 2),
+            (448.0, 2),
+            (473.0, 3),
+            (908.0, 3),
+            (928.0, TAB_R),
+        ];
+        let panel = [
+            (-794.0, TAB_L),
+            (-774.0, 0),
+            (-271.0, 0),
+            (-251.0, 1),
+            (249.0, 1),
+            (269.0, 2),
+            (774.0, 2),
+            (794.0, TAB_R),
+        ];
+        for k in [1.0, (3440.0 / 1440.0) / (16.0 / 9.0)] {
+            set_tab_spread(k);
+            for (x, tab) in pause {
+                assert_eq!(tab_at(x * k, 1000.0), tab, "the pause menu's bar at {x}, spread {k}");
+            }
+            for (x, tab) in panel {
+                assert_eq!(panel_tab_at(x * k), tab, "the panel's bar at {x}, spread {k}");
+            }
+        }
+        set_tab_spread(1.0);
     }
 
     #[test]
@@ -1867,6 +2082,160 @@ mod tests {
         assert_eq!(button_rect(button), Some(rect(80.0, -55.0, 120.0, -45.0)));
         host_sys::fake::write_u32(bx + 0x28, 0);
         assert_eq!(button_rect(button), None, "hidden: its matrix is 0");
+    }
+
+    #[test]
+    fn the_mouse_takes_only_the_buttons_of_the_pause_menus_page_shown() {
+        // (A page the pause menu has turned away from keeps its buttons' boxes where it was last drawn, partway
+        // through its slide: at 21:9, on the Collection page, the Items page's slots at the right over Collection's
+        // own column and past it. The mouse found them: the focus asked for a button of a page not shown.)
+        const SCREEN: u64 = 0x5300_0000;
+        host_sys::fake::reset();
+        host_sys::fake::map(SCREEN, 0x8000);
+        // (a page: an object whose name is reached through PAGE_NAME_WALK)
+        let page = |at: u64, name: &str| {
+            let [a, b, c] = layout::PAGE_NAME_WALK;
+            host_sys::fake::write_u64(at + a, at + 0x100);
+            host_sys::fake::write_u64(at + 0x100 + b, at + 0x200);
+            host_sys::fake::write_u64(at + 0x200 + c, at + 0x300);
+            host_sys::fake::write(at + 0x300, name.as_bytes());
+            at
+        };
+        let collection = page(SCREEN + 0x4000, layout::PAGES[0]);
+        let items = page(SCREEN + 0x5000, layout::PAGES[2]);
+        // (a button of a page: its owner the page, its box at that place, its focus state)
+        let button = |at: u64, owner: u64, (x0, y0, x1, y1): (f32, f32, f32, f32), state: u8| {
+            let bx = at + 0x100;
+            host_sys::fake::write_u64(at + layout::PANE_OWNER, owner);
+            host_sys::fake::write(at + 56, &[state]);
+            host_sys::fake::write_u64(at + 0x58, bx);
+            let f = |o: u64, v: f32| host_sys::fake::write_u32(bx + o, v.to_bits());
+            f(layout::BOX_MATRIX, 1.0);
+            f(layout::BOX_MATRIX + 16, 1.0);
+            f(layout::BOX_MATRIX + 36, x0);
+            f(layout::BOX_MATRIX + 40, y0);
+            for (i, v) in [0.0, 0.0, x1 - x0, y1 - y0].into_iter().enumerate() {
+                f(layout::BOX_RECT + 4 * i as u64, v);
+            }
+            at
+        };
+        // (the screen's list, the page left first: Items' slot 17 and a small one inside Collection's heart piece)
+        let left = button(SCREEN + 0x1000, items, (2237.0, -1060.0, 2497.0, -744.0), 0);
+        let small = button(SCREEN + 0x1400, items, (700.0, 300.0, 800.0, 400.0), 0);
+        let bag = button(SCREEN + 0x1800, collection, (2196.0, -923.0, 2416.0, -657.0), 3);
+        let heart = button(SCREEN + 0x1c00, collection, (536.0, 136.0, 1036.0, 764.0), 0);
+        let list = [left, small, bag, heart];
+        for (i, b) in list.iter().enumerate() {
+            let node = SCREEN + 0x200 + 0x40 * i as u64;
+            if i == 0 {
+                host_sys::fake::write_u64(SCREEN + 144, node);
+            }
+            host_sys::fake::write_u64(node + 24, *b);
+            let next = if i + 1 < list.len() { node + 0x40 } else { 0 };
+            host_sys::fake::write_u64(node + 8, next);
+        }
+        let at = |x: f32, y: f32| {
+            let mut h = Hit { x, y, ..Hit::EMPTY };
+            hit_test(SCREEN, &mut h);
+            h.hit
+        };
+        assert_eq!(at(2300.0, -800.0), bag, "Collection's own slot");
+        assert_eq!(at(2370.0, -1000.0), 0, "below Collection's column: Items' slot left there is not shown");
+        assert_eq!(at(750.0, 350.0), heart, "the heart piece, not a smaller box of a page not shown");
+        // (the Items page shown: its own buttons, not Collection's)
+        host_sys::fake::write(bag + 56, &[0]);
+        host_sys::fake::write(left + 56, &[3]);
+        assert_eq!(at(2370.0, -1000.0), left);
+        assert_eq!(at(750.0, 350.0), small);
+        assert_eq!(at(900.0, 600.0), 0, "Collection's heart piece, its page not shown");
+    }
+
+    #[test]
+    fn the_pause_menus_slots_take_the_mouse_over_their_frames_only() {
+        // (A pause menu slot's hit box is the game's touch box: Pa_HeadEquip_00's is 800 wide for a hexagon about 300
+        // across, and mirrored about the slot it was 1200; boxes one above the other were grown to meet over the gap
+        // between them. The mouse took a slot from far off its frame. Now each slot takes it over its frame as drawn,
+        // through its slot layout's root pane, centred on the slot.)
+        const SCREEN: u64 = 0x5400_0000;
+        host_sys::fake::reset();
+        host_sys::fake::map(SCREEN, 0x10000);
+        let page = |at: u64, name: &str| {
+            let [a, b, c] = layout::PAGE_NAME_WALK;
+            host_sys::fake::write_u64(at + a, at + 0x100);
+            host_sys::fake::write_u64(at + 0x100 + b, at + 0x200);
+            host_sys::fake::write_u64(at + 0x200 + c, at + 0x300);
+            host_sys::fake::write(at + 0x300, name.as_bytes());
+            at
+        };
+        let equipment = page(SCREEN + 0xc000, layout::PAGES[1]);
+        let items = page(SCREEN + 0xd000, layout::PAGES[2]);
+        let f = |a: u64, v: f32| host_sys::fake::write_u32(a, v.to_bits());
+        // (a slot: its button (owner, focus state, name), its hit box (B_Hit_00, about the slot's centre) in its slot
+        // layout, whose first pane (the root) is at the slot's centre at a scale, and the next pane the picture's)
+        let slot = |at: u64, owner: u64, name: &str, (cx, cy, s): (f32, f32, f32), hit: (f32, f32, f32, f32)| {
+            let (bx, lay, root) = (at + 0x100, at + 0x300, at + 0x500);
+            host_sys::fake::write_u64(at + layout::PANE_OWNER, owner);
+            host_sys::fake::write_u64(at + 0x18, at + 0x280);
+            host_sys::fake::write(at + 0x280, format!("{name}\0").as_bytes());
+            host_sys::fake::write_u64(at + 0x58, bx);
+            host_sys::fake::write_u64(bx + 0x18, lay);
+            host_sys::fake::write_u64(lay + 0x100, root);
+            for (pane, sc) in [(bx, 1.0), (bx + 0xb0, s), (root, s)] {
+                f(pane + layout::BOX_MATRIX, sc);
+                f(pane + layout::BOX_MATRIX + 16, sc);
+                f(pane + layout::BOX_MATRIX + 36, cx);
+                f(pane + layout::BOX_MATRIX + 40, cy);
+            }
+            let (x0, x1, y0, y1) = hit;
+            for (i, v) in [x0 * s, y0 * s, (x1 - x0) * s, (y1 - y0) * s].into_iter().enumerate() {
+                f(bx + layout::BOX_RECT + 4 * i as u64, v);
+            }
+            at
+        };
+        // (Equipment: the hexagon under the tunics, its hit box 800 wide; Items: a slot whose hit box covers only the
+        // right of its frame, at a scale of 0.9, and two squares one above the other 300 apart)
+        let head =
+            slot(SCREEN + 0x1000, equipment, "Pa_HeadEquip_00", (-1500.0, -700.0, 1.0), (-194.0, 606.0, -160.0, 160.0));
+        let five = slot(SCREEN + 0x1800, items, "Pa_ItemIcon_05", (-1886.0, -278.0, 0.9), (30.0, 130.0, -110.0, 110.0));
+        let upper = slot(SCREEN + 0x2000, items, "Pa_ItemIcon_17", (-1000.0, 0.0, 1.0), (-130.0, 130.0, -110.0, 110.0));
+        let lower =
+            slot(SCREEN + 0x2800, items, "Pa_ItemIcon_18", (-1000.0, -300.0, 1.0), (-130.0, 130.0, -110.0, 110.0));
+        // (two slots not in the table, as a mod's: one whose hit box covers only the right of its picture, and one
+        // 300 below it)
+        let odd = slot(SCREEN + 0x3000, items, "Pa_ModIcon_00", (1000.0, 500.0, 1.0), (30.0, 130.0, -110.0, 110.0));
+        let odd_below =
+            slot(SCREEN + 0x3800, items, "Pa_ModIcon_01", (1000.0, 200.0, 1.0), (-130.0, 130.0, -110.0, 110.0));
+        let list = [head, five, upper, lower, odd, odd_below];
+        for (i, b) in list.iter().enumerate() {
+            let node = SCREEN + 0x200 + 0x40 * i as u64;
+            if i == 0 {
+                host_sys::fake::write_u64(SCREEN + 144, node);
+            }
+            host_sys::fake::write_u64(node + 24, *b);
+            let next = if i + 1 < list.len() { node + 0x40 } else { 0 };
+            host_sys::fake::write_u64(node + 8, next);
+        }
+        let at = |x: f32, y: f32| {
+            let mut h = Hit { x, y, ..Hit::EMPTY };
+            hit_test(SCREEN, &mut h);
+            h.hit
+        };
+        host_sys::fake::write(head + 56, &[3]);
+        assert_eq!(at(-1500.0 - 150.0, -700.0 + 130.0), head, "the hexagon's corner");
+        assert_eq!(at(-1500.0 + 400.0, -700.0), 0, "right of the hexagon, inside its hit box");
+        assert_eq!(at(-1500.0 - 400.0, -700.0), 0, "left of it, inside the hit box mirrored");
+        host_sys::fake::write(head + 56, &[0]);
+        host_sys::fake::write(upper + 56, &[3]);
+        assert_eq!(at(-1886.0 - 0.9 * 125.0, -278.0), five, "the left of its frame, off its hit box");
+        assert_eq!(at(-1886.0 + 0.9 * 140.0, -278.0), 0, "past its frame's right");
+        assert_eq!(at(-1000.0, -120.0), upper, "the upper square's frame, below its hit box");
+        assert_eq!(at(-1000.0, -150.0), 0, "between the two squares: neither");
+        assert_eq!(at(-1000.0, -180.0), lower);
+        // (a slot not in the table keeps the box the mouse took before: its hit box mirrored about its picture, and
+        // grown to meet the one below over the gap)
+        assert_eq!(at(1000.0 - 100.0, 500.0), odd, "an unlisted slot's hit box mirrored, as before");
+        assert_eq!(at(1000.0, 360.0), odd, "grown down over the gap, as before");
+        assert_eq!(at(1000.0, 340.0), odd_below, "... and the one below grown up to meet it");
     }
 
     /// The tests that read or write the process's menu state ([`MAP_PAGE`]) run one at a time.

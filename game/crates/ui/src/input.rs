@@ -429,6 +429,9 @@ pub struct Input {
     /// kept aside by that focus, in order: given back if a present merged later has that focus again, else never
     /// delivered. The UI reads only `nav`, `keys` and `text`.
     pub parked: Vec<Typed>,
+    /// Typing of presents merged into this one ([`Input::absorb`]) that came before this present's own press: the UI
+    /// takes it first, so it reaches the field being typed into, not one this present's click moves the editing to.
+    pub early: Typed,
 }
 
 /// Keys, text and navigation typed while one system window had the focus (`focus_in`).
@@ -444,6 +447,20 @@ pub struct Typed {
     pub text: String,
 }
 
+impl Typed {
+    /// Nothing typed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.nav == 0 && self.keys.is_empty() && self.text.is_empty()
+    }
+
+    fn take(&mut self, g: Typed) {
+        self.nav |= g.nav;
+        self.keys.extend(g.keys);
+        self.text.push_str(&g.text);
+    }
+}
+
 impl Input {
     /// This present's input over `earlier`, a present the UI did not take yet: what happened in that one (its presses,
     /// its moves, its keys and text, its wheel, its time) is kept in this one, never lost because the UI's thread was
@@ -454,6 +471,8 @@ impl Input {
     /// over another pointer target (`pointer_in`) are left out (its releases are kept, so a press held ends). So an Esc
     /// pressed in a popped-out window as its mod brings it back is never a Back in the game's picture.
     pub fn absorb(&mut self, earlier: Input) {
+        // (this present's own press: typing before it is taken before it, `early`)
+        let pressed_here = self.pressed;
         // (a release is kept wherever it was: a press held must still end)
         self.released |= earlier.released;
         if earlier.pointer_in == self.pointer_in {
@@ -464,32 +483,35 @@ impl Input {
         if self.taken.is_none() {
             self.taken = earlier.taken;
         }
-        // (the earlier present's own typing after what it had parked: oldest first)
-        let mut groups = earlier.parked;
-        groups.push(Typed { focus_in: earlier.focus_in, nav: earlier.nav, keys: earlier.keys, text: earlier.text });
+        // (the earlier present's own typing after what it had parked and what came before its own press: oldest first; no
+        //  list made for it, as this runs under the UI handoff's lock)
+        let before = Typed { focus_in: earlier.focus_in, ..earlier.early };
+        let own = Typed { focus_in: earlier.focus_in, nav: earlier.nav, keys: earlier.keys, text: earlier.text };
         let mut mine = Typed::default();
-        for g in groups {
-            if g.nav == 0 && g.keys.is_empty() && g.text.is_empty() {
+        for g in earlier.parked.into_iter().chain([before, own]) {
+            if g.is_empty() {
                 continue;
             }
-            let to = if g.focus_in == self.focus_in {
-                &mut mine
-            } else if let Some(i) = self.parked.iter().position(|p| p.focus_in == g.focus_in) {
-                &mut self.parked[i]
+            if g.focus_in == self.focus_in {
+                mine.take(g);
+            } else if let Some(p) = self.parked.iter_mut().find(|p| p.focus_in == g.focus_in) {
+                p.take(g);
             } else {
-                self.parked.push(Typed { focus_in: g.focus_in, ..Typed::default() });
-                self.parked.last_mut().expect("just pushed")
-            };
-            to.nav |= g.nav;
-            to.keys.extend(g.keys);
-            to.text.push_str(&g.text);
+                self.parked.push(g);
+            }
         }
-        self.nav |= mine.nav;
-        if !mine.keys.is_empty() {
+        if mine.is_empty() {
+            return;
+        }
+        if pressed_here != 0 {
+            // (typed before this present's click, which may move the editing to another field: taken first)
+            let mut early = mine;
+            early.take(std::mem::take(&mut self.early));
+            self.early = early;
+        } else {
+            self.nav |= mine.nav;
             mine.keys.append(&mut self.keys);
             self.keys = mine.keys;
-        }
-        if !mine.text.is_empty() {
             self.text.insert_str(0, &mine.text);
         }
     }
@@ -503,6 +525,7 @@ impl Input {
             && self.wheel == [0.0, 0.0]
             && self.keys.is_empty()
             && self.text.is_empty()
+            && self.early.is_empty()
             && self.compose == last.compose
             && self.pointer == last.pointer
             && self.buttons == last.buttons

@@ -1432,16 +1432,33 @@ impl Core {
                 s.text.clear();
                 s.compose.clear();
                 s.compose_caret = None;
+                s.early = crate::input::Typed::default();
             }
             stray = s;
             &stray
         } else {
             input
         };
+        // (typing merged from presents before this one's press: taken first, where the pointer and the buttons were, so it
+        //  reaches the field being typed into before the press may move the editing to another)
+        let early = (!input.early.is_empty()).then(|| Input {
+            nav: input.early.nav,
+            keys: input.early.keys.clone(),
+            text: input.early.text.clone(),
+            pressed: 0,
+            released: 0,
+            buttons: self.last.buttons,
+            wheel: [0.0; 2],
+            pointer: self.last.pointer,
+            early: crate::input::Typed::default(),
+            ..input.clone()
+        });
         if !input.has(flag::MENU_OPEN) || (hosted.is_some() && input.has(flag::HOSTED)) {
-            match self.menu_keys(input, hosted) {
-                Some(moved) => self.input(&moved),
-                None => self.input(input),
+            for inp in early.iter().chain(std::iter::once(input)) {
+                match self.menu_keys(inp, hosted) {
+                    Some(moved) => self.input(&moved),
+                    None => self.input(inp),
+                }
             }
         }
         self.caret_t += input.dt.max(0.0);

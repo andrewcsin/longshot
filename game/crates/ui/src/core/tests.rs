@@ -3178,6 +3178,51 @@ fn text_typed_in_a_popped_out_window_survives_its_focus_going_away_and_back_whil
 }
 
 #[test]
+fn text_typed_before_a_click_on_another_field_in_merged_presents_reaches_the_field_it_was_typed_into() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 600}],
+        ["style", 1, {"size": {"width": 400, "height": 60}, "flexShrink": 0}],
+        ["create", 2, "TextInput", {"value": "", "onChange": true, "style": 1}],
+        ["create", 3, "TextInput", {"value": "", "onChange": true, "style": 1}],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "window", {"focus": true}]]));
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    u.tick(&can);
+    pop_box_pressed(&mut u, &can);
+    let shown = Input { popouts: vec![Popout { key: POPPED, scale: 1.0, close: false }], ..can.clone() };
+    u.tick(&shown);
+    let mid = |u: &Ui, id: u32| {
+        let r = u.core.hit((1, id)).unwrap().visible;
+        [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5]
+    };
+    let (a, b) = (mid(&u, 2), mid(&u, 3));
+    let at = |p: [f32; 2]| Input {
+        pointer_in: POPPED,
+        focus_in: POPPED,
+        pointer: p,
+        flags: flag::POPOUTS | flag::POINTER_IN,
+        ..shown.clone()
+    };
+    // (field A clicked: typed into)
+    u.tick(&Input { pressed: button::LEFT, buttons: button::LEFT, ..at(a) });
+    u.tick(&Input { released: button::LEFT, ..at(a) });
+    u.core.take_events();
+    // ("x" typed in A; the focus away to the game and back; then a click on B: one merged present for the UI)
+    let mut away = Input { focus_in: 0, ..at(a) };
+    away.absorb(Input { text: "x".into(), ..at(a) });
+    let mut click_b = Input { pressed: button::LEFT, buttons: button::LEFT, ..at(b) };
+    click_b.absorb(away);
+    assert_eq!((click_b.early.text.as_str(), click_b.text.as_str()), ("x", ""), "taken before the click");
+    u.tick(&click_b);
+    u.tick(&Input { released: button::LEFT, ..at(b) });
+    let evs = u.core.take_events();
+    assert!(
+        evs.iter().any(|e| e.node == 2 && e.kind == Ev::Change && e.payload == Payload::Text("x".into())),
+        "A has the x: {evs:?}"
+    );
+    assert!(!evs.iter().any(|e| e.node == 3 && e.kind == Ev::Change), "B has nothing: {evs:?}");
+}
+
+#[test]
 fn a_slider_dragged_in_a_desktop_window_brought_back_shows_the_mods_value_again_with_no_change_told() {
     let mut u = Ui::new();
     window(&mut u);

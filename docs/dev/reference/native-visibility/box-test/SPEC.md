@@ -142,9 +142,14 @@ raises its status bits.
 - The status word includes IOC and IDC from the comparisons in sections 2 and 3.1, plus IOC, OFC, UFC and IDC from
   the arithmetic in 3.2, whenever the performed operations raise them. Bit 4 is clear. The quiet comparison in 3.3
   raises nothing.
-- Which memory the routine reads, for the range rule of `INTERFACE.md`: the box word (+0xe4, 4 bytes); when it is
-  nonzero `Vmin` and `Vmax` (+0x00, 32 bytes) and the model's box; the count (+0xe0, 4 bytes); and, when the planes are
-  tested, the model's box and, for each plane `i` it computes, the 20 bytes from +0x20 + 32 i (`P_i` and `d_i`).
+- Which memory the routine reads, in its order, for the range rule of `INTERFACE.md`: the box word (+0xe4, 4 bytes);
+  when it is nonzero, the two corners step 1 of section 2 compares, `Vmin` (+0x00, 16 bytes) and the model's `Bmax`
+  (+0x10, 16 bytes), and then, only when step 1 keeps the box, the two step 2 compares, the model's `Bmin` (+0x00,
+  16 bytes) and `Vmax` (+0x10, 16 bytes); the count (+0xe0, 4 bytes), only when the box word is zero or section 2 keeps
+  the box; when the count is 1 or more, the model's box (32 bytes); and, for each plane `i` it computes (the first, and
+  each one after a plane with `t <= 0`), the 20 bytes from +0x20 + 32 i (`P_i` and `d_i`). Nothing else: a culled
+  step reads no later corner and not the count, and a count below 1 reads no plane and nothing of the model's box in
+  section 3.
 
 **Worked example** (`fz` = 0, box word 0, `n` = 1). `P_0 = (0.6, -0.8, 0, 0)`, `d_0 = -10`, `Bmin = (1, 2, 3, 0)`,
 `Bmax = (4, 5, 6, 0)`. The selected corner is `(1, 5, 3, 0)`. The two pair sums are the binary32 value of `0.6` and

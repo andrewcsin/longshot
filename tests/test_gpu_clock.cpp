@@ -835,6 +835,22 @@ int main() {
         start(asked, peak);
         expect(asked.calls == "nlrfcsh" && asked.asked == PEAK && asked.held_level == "manual",
                "start, RX_VK_GPU_CLOCK=peak: the peak whatever the level, held");
+        Facts standard = deck;
+        standard.env = "standard";
+        FakeStart held_standard;
+        start(held_standard, standard);
+        expect(held_standard.calls == "nlrfcsh" && held_standard.asked == STANDARD && held_standard.adapted == NONE,
+               "start, RX_VK_GPU_CLOCK=standard: the standard held, no rule's thread to raise it");
+        Facts off = deck;
+        off.env = "0";
+        FakeStart deck_off;
+        start(deck_off, off);
+        expect(deck_off.calls.empty(), "start, RX_VK_GPU_CLOCK=0 on the Deck: nothing asked of the device");
+        Facts desk_auto;
+        desk_auto.amd = true;   // (Auto, unset, on an AMD GPU where the device policy does not hold Auto's rule)
+        FakeStart desk_unset;
+        start(desk_unset, desk_auto);
+        expect(desk_unset.calls.empty(), "start, Auto on another AMD GPU: nothing asked of the device");
         // (asked by name on an AMD GPU that is not the Deck's, Auto's rule not held there: the state asked all the same)
         Facts desk;
         desk.amd = true;

@@ -49,7 +49,7 @@ def check_source():
     # tests/test_gpu_clock.py)
     game_wait = block(replay, "int game_wait(uint64_t f, uint64_t timeout_ns) {")
     need("t.nvn_wait = game_wait;" in replay and game_wait.count("wait(f, timeout_ns)") == 1
-         and "return gpu_clock_timed(timeout_ns, [&] { return wait(f, timeout_ns); });" in game_wait
+         and "returngpu_clock_timed(timeout_ns,[&]{returnwait(f,timeout_ns);});" in "".join(game_wait.split())
          and '"RX_VK_FRAME_WAIT_EARLY"' not in replay and "RX_VK_FRAME_WAIT_EARLY" not in table,
          "the game's waits are not wait(), or the removed early wait is back")
     need("\n## The frame pipeline\n" in page and "vk: frame overlap (600 presents)" in page and "Answering the frame wait early" in page,

@@ -430,13 +430,26 @@ pub struct Input {
 impl Input {
     /// This present's input over `earlier`, a present the UI did not take yet: what happened in that one (its presses,
     /// its moves, its keys and text, its wheel, its time) is kept in this one, never lost because the UI's thread was
-    /// behind; the state (the pointer, the buttons held, the flags, the host) is this one's.
+    /// behind; the state (the pointer, the buttons held, the flags, the host) is this one's. What went to another place
+    /// than this one's is left out, as this one's would reach the wrong window: keys, text and navigation typed while
+    /// another system window had the focus (`focus_in`: a popped-out window's, or the game's), and presses and the wheel
+    /// over another (`pointer_in`; its releases are kept, so a press held ends): an Esc pressed in a popped-out window as
+    /// its mod brings it back is that window's pop-in, never a Back in the game's picture once the focus is back there.
     pub fn absorb(&mut self, earlier: Input) {
-        self.pressed |= earlier.pressed;
+        // (a release is kept wherever it was: a press held must still end)
         self.released |= earlier.released;
-        self.nav |= earlier.nav;
-        self.wheel = [self.wheel[0] + earlier.wheel[0], self.wheel[1] + earlier.wheel[1]];
+        if earlier.pointer_in == self.pointer_in {
+            self.pressed |= earlier.pressed;
+            self.wheel = [self.wheel[0] + earlier.wheel[0], self.wheel[1] + earlier.wheel[1]];
+        }
         self.dt += earlier.dt;
+        if earlier.focus_in != self.focus_in {
+            if self.taken.is_none() {
+                self.taken = earlier.taken;
+            }
+            return;
+        }
+        self.nav |= earlier.nav;
         if !earlier.keys.is_empty() {
             let mut keys = earlier.keys;
             keys.append(&mut self.keys);

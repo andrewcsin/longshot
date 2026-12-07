@@ -3128,6 +3128,34 @@ fn back_in_a_desktop_window_brought_back_that_tick_brings_it_back_open_and_a_lat
 }
 
 #[test]
+fn an_esc_in_a_desktop_window_merged_into_a_later_present_with_the_game_focused_closes_nothing() {
+    let mut u = Ui::new();
+    window(&mut u);
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    u.tick(&can);
+    pop_box_pressed(&mut u, &can);
+    let shown = Input { popouts: vec![Popout { key: POPPED, scale: 1.0, close: false }], ..can.clone() };
+    u.tick(&Input { focus_in: POPPED, ..shown.clone() });
+    u.core.take_events();
+    // (Esc in its system window as its mod takes the box away; the UI thread takes that present only with the next,
+    //  the system's focus back in the game's window by then)
+    u.commit(json!([["set", 1, {"title": "W", "onClose": true, "popOut": false}]]));
+    let esc = Input { nav: navb::BACK, focus_in: POPPED, keys: vec![0x1B], ..shown.clone() };
+    let mut later = Input { focus_in: 0, ..shown.clone() };
+    later.absorb(esc);
+    assert_eq!((later.nav, later.keys.len()), (0, 0), "the desktop window's Esc not carried into the game's present");
+    u.tick(&later);
+    assert!(!u.core.take_events().iter().any(|e| e.kind == Ev::Close), "brought back, not closed");
+    assert!(!u.core.widgets.closed.get(&(1, 1)).copied().unwrap_or(false));
+    // (a Back of the game's own, merged the same way, still reaches it)
+    let back = Input { nav: navb::BACK, ..can.clone() };
+    let mut next = can.clone();
+    next.absorb(back);
+    u.tick(&next);
+    assert!(u.core.take_events().iter().any(|e| e.node == 1 && e.kind == Ev::Close), "the game's Back closes it");
+}
+
+#[test]
 fn a_slider_dragged_in_a_desktop_window_brought_back_shows_the_mods_value_again_with_no_change_told() {
     let mut u = Ui::new();
     window(&mut u);

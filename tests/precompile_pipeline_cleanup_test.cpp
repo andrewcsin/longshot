@@ -58,6 +58,15 @@ void vkDestroyPipeline(unsigned device, VkPipeline pipeline, const void* allocat
     CHECK(live.erase(pipeline) == 1);
     CHECK(++destroyed[pipeline] == 1);
 }
+// (vk_draw.cpp's: a made pipeline waits there for its key's first draw; one already waiting keeps its place)
+static std::unordered_map<uint64_t, VkPipeline> kept_ready;
+static bool pipeline_keep_ready(uint64_t key, VkPipeline pl) {
+    CHECK(pl != VK_NULL_HANDLE);
+    auto [it, inserted] = kept_ready.try_emplace(key, pl);
+    if (inserted || !it->second) return it->second = pl, true;
+    vkDestroyPipeline(dev.device, pl, nullptr);
+    return false;
+}
 static void run(Pre* pre, const Program* p, PipeNote& n) {
 #include "precompile_graphics.inc"
 }
@@ -84,8 +93,12 @@ int main(int argc, char** argv) {
     if (mode == "insert" || mode == "null-insert") {
         if (mode == "null-insert") next_pipeline = 0;
         run(&pre, &program, note);
-        CHECK(pipelines.size() == 1 && pipelines.at(42)->ready.load());
-        CHECK(pipelines.at(42)->pipeline.load() == next_pipeline);
+        if (next_pipeline) {   // (made: it waits in kept_ready for the first draw of its key, the table left to play)
+            CHECK(pipelines.empty() && kept_ready.size() == 1 && kept_ready.at(42) == next_pipeline);
+        } else {   // (not made: the table's, its draws left out, as before)
+            CHECK(pipelines.size() == 1 && pipelines.at(42)->ready.load());
+            CHECK(pipelines.at(42)->pipeline.load() == next_pipeline && kept_ready.empty());
+        }
         CHECK(destroyed.empty());
         CHECK(live.size() == (next_pipeline ? 1u : 0u));
     } else if (mode == "delayed-worker") {

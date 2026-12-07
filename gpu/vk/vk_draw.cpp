@@ -1798,6 +1798,11 @@ std::unordered_map<uint64_t, std::unique_ptr<PipeEntry>> pipelines;   // (the re
 std::mutex kept_ready_mu;
 std::unordered_map<uint64_t, VkPipeline> kept_ready;
 std::atomic<size_t> kept_ready_n{0};
+// (longshot) The keys whose pipeline pipelines_undrawn_tick_at let go with no draw having taken it (kept_ready_mu): their
+// entry is left deferred, and the draw that comes for one makes it again from the caches, and counts it here, not as a
+// pipeline the caches lacked at a load (programs_frames_note writes the start marker from that count)
+std::unordered_set<uint64_t> kept_released;
+std::atomic<int64_t> kept_rebuilt{0}, kept_rebuilt_cold{0};
 int64_t st_draws, st_skipped, st_dispatches, st_passes, st_mesh, st_pending_skips, st_waits;
 // (longshot) skips by the line that made them, reported with the frame statistics (draw_skip_report)
 namespace {
@@ -3794,12 +3799,13 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
     PipeEntry* e = pipelines.emplace(key, std::make_unique<PipeEntry>()).first->second.get();
     if (kept_ready_n.load(std::memory_order_acquire)) {   // (made at its program's create call: ready, as one the precompile built)
         VkPipeline kept = VK_NULL_HANDLE;
-        bool deferred = false;
+        bool deferred = false, released = false;
         {
             std::lock_guard kl(kept_ready_mu);
             if (const auto k = kept_ready.find(key); k != kept_ready.end()) {
                 kept = k->second;
                 deferred = !kept;
+                released = kept_released.erase(key) && deferred;
                 kept_ready.erase(k);
                 kept_ready_n.store(kept_ready.size(), std::memory_order_release);
             }
@@ -3814,12 +3820,17 @@ PipeEntry* graphics_pipeline(const Program& p, const NvnState& s, const Targets&
         if (deferred && dev.vk13.pipelineCreationCacheControl) {
             bool cold = false;
             const quick_pipe::Raise asking(ask_start_first);
+            // (one let go undrawn: its program's modules may have gone since it was made (load_work), made again here first, as
+            // the library link below does on this thread)
+            if (released && program_modules_dropped(p)) program_cache_complete_graphics(p);
             if (const VkPipeline pl = build_graphics(p, s, at, topo, -1, &cold)) {
                 e->pipeline = pl;
                 e->ready.store(true, std::memory_order_release);
+                kept_rebuilt += released;
                 return remember(e);
             }
-            census.load_pipes_cold++;
+            if (released) kept_rebuilt_cold++;
+            else census.load_pipes_cold++;
         }
     }
     use_counters.pipes_new++, census.play_pipes_new++;
@@ -8309,8 +8320,10 @@ static void sim_turf_prepare_readback(RecordingRes& r) {
     }
 }
 
+void pipelines_undrawn_tick();   // (below, with pipeline_keep_ready)
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     rec_cmd = cmd;
+    pipelines_undrawn_tick();   // (the pipelines made ahead that no draw took, let go after a while)
     cmd_fast_begin_recording();      // (RX_VK_CMD_FAST read for the recording; HOS_AB flips between recordings)
     mesh_conv_begin_recording();   // (RX_VK_MESH_CONV read for the recording; the last batch let go)
     desc_span_fast_begin_recording();  // (RX_VK_DESC_SPAN_FAST read for the recording; HOS_AB flips between recordings)
@@ -14394,9 +14407,14 @@ void precompile_run(void (*progress)(size_t done, size_t total)) {
                     const VkPipeline made = build_graphics(*p, n.s, note_targets(n), (VkPrimitiveTopology)n.topo);
                     pre->graphics_begun = true;
                     if (first.owns_lock()) first.unlock();
+                    // (longshot) one made waits in kept_ready for the first draw of its key, which takes it, as a load's at a
+                    // create call, and goes if none comes (pipelines_undrawn_tick_at). One not made is the table's, as before:
+                    // its draws left out for the session
                     std::lock_guard lk(note_mu);
                     auto it = pipelines.find(n.key);
-                    if (it == pipelines.end()) {
+                    if (it == pipelines.end() && made) {
+                        pipeline_keep_ready(n.key, made);
+                    } else if (it == pipelines.end()) {
                         auto e = std::make_unique<PipeEntry>();
                         e->pipeline = made;
                         e->ready.store(true, std::memory_order_release);
@@ -15868,6 +15886,73 @@ bool pipeline_keep_ready(uint64_t key, VkPipeline pl) {
     vkDestroyPipeline(dev.device, pl, nullptr);
     return false;
 }
+/// (longshot) The pipelines made ahead of their first draw that no draw takes, let go: kept_ready holds the precompile's at a
+/// start (RX_VK_LOAD=start) and a load's at a create call, and about three in four of them are never drawn in a session
+/// (RTX 5080: ~10000 after a tour of eight areas, ~60 KB of the driver's memory each). Every RX_VK_UNDRAWN_RELEASE_S seconds
+/// (60; 0 keeps them for the session, as before) a pass destroys each that has waited since the pass before with the same
+/// handle, and leaves its key deferred, as pipeline_defer does: a draw that comes for it later makes it from the caches, as
+/// at a create call (graphics_pipeline, kept_released). None of them was ever given to a draw (a draw takes its entry out
+/// under kept_ready_mu before it records with it), so no recording holds one and the GPU never read one: destroyed with no
+/// wait. On the recording thread (draw_begin_recording), the clock starting at the first recording: a --prepare-shaders run
+/// records none, and lets none go besides. The destroys are spread over the recordings, kUndrawnDestroyUs at a time
+namespace {
+constexpr int64_t kUndrawnDestroyUs = 250;
+struct Undrawn {
+    std::unordered_map<uint64_t, VkPipeline> seen;   // (what waited made at the pass before)
+    std::vector<VkPipeline> going;   // (let go from kept_ready, to destroy)
+    std::chrono::steady_clock::time_point next{};
+    int64_t let_go = 0, destroy_us = 0;
+} undrawn;
+}   // namespace
+void pipelines_undrawn_tick_at(std::chrono::steady_clock::time_point now) {
+    static const int period_s = env_on("LONGSHOT_PREPARE_ONLY") ? 0 : std::max(0, env_int("RX_VK_UNDRAWN_RELEASE_S", 60));
+    if (period_s <= 0) return;
+    if (!undrawn.going.empty()) {
+        const auto t0 = std::chrono::steady_clock::now();
+        int64_t us = 0;
+        while (!undrawn.going.empty() && us < kUndrawnDestroyUs) {
+            vkDestroyPipeline(dev.device, undrawn.going.back(), nullptr);
+            undrawn.going.pop_back();
+            us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+        }
+        undrawn.destroy_us += us;
+        if (undrawn.going.empty())
+            logf("vk: pipelines made ahead and never drawn: %lld let go in all, destroyed in %.1f ms; %lld drawn later, made "
+                 "again from the caches (%lld in none of them: left to play's build)", (long long)undrawn.let_go,
+                 undrawn.destroy_us / 1e3, (long long)kept_rebuilt.load(), (long long)kept_rebuilt_cold.load());
+    }
+    if (undrawn.next == std::chrono::steady_clock::time_point{}) {
+        undrawn.next = now + std::chrono::seconds(period_s);
+        return;
+    }
+    if (now < undrawn.next) return;
+    undrawn.next = now + std::chrono::seconds(period_s);
+    size_t going = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::unordered_map<uint64_t, VkPipeline> waiting;   // (what waits made now, for the next pass)
+    {
+        std::lock_guard lk(kept_ready_mu);
+        waiting.reserve(kept_ready.size());
+        for (auto& [key, pl] : kept_ready) {
+            if (!pl) continue;
+            if (const auto s = undrawn.seen.find(key); s != undrawn.seen.end() && s->second == pl) {
+                undrawn.going.push_back(pl);
+                kept_released.insert(key);
+                pl = VK_NULL_HANDLE;
+                going++;
+            } else {
+                waiting.emplace(key, pl);
+            }
+        }
+    }
+    undrawn.seen.swap(waiting);
+    undrawn.let_go += (int64_t)going;
+    if (going)
+        logf("vk: pipelines made ahead and never drawn: %zu not drawn in %d s, let go (%zu waiting; the pass %.2f ms)", going,
+             period_s, undrawn.seen.size(),
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+}
+void pipelines_undrawn_tick() { pipelines_undrawn_tick_at(std::chrono::steady_clock::now()); }
 std::string load_fallback_path() {
     const std::string notes = pipe_notes_path();
     return notes.substr(0, notes.find_last_of("\\/") + 1) + "longshot_load_start.txt";

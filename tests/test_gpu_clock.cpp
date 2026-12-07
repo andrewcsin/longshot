@@ -840,6 +840,19 @@ int main() {
         start(fd0, deck);
         expect(fd0.calls == "nlrfcsha" && fd0.state_fd == 0 && fd0.adapt_fd == 0,
                "start, the render node opened on descriptor 0: a file like any other");
+        FakeStart fd0_no_ctx;
+        fd0_no_ctx.fd = 0, fd0_no_ctx.ctx_ok = false;
+        start(fd0_no_ctx, deck);
+        expect(fd0_no_ctx.calls == "nlrfcx" && fd0_no_ctx.closed == 0, "start on descriptor 0, no context: descriptor 0 closed");
+        FakeStart fd0_refused;
+        fd0_refused.fd = 0, fd0_refused.state_ok = false;
+        start(fd0_refused, deck);
+        expect(fd0_refused.calls == "nlrfcsx" && fd0_refused.closed == 0, "start on descriptor 0, the state refused: descriptor 0 closed");
+        FakeStart peak_unread;
+        peak_unread.lvl = nullptr;
+        start(peak_unread, peak);
+        expect(peak_unread.calls == "nlrfcsh" && peak_unread.asked == PEAK && peak_unread.held_level == "(null)",
+               "start, RX_VK_GPU_CLOCK=peak with the level unread: the peak asked all the same");
         Facts standard = deck;
         standard.env = "standard";
         FakeStart held_standard;

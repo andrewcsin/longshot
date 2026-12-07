@@ -46,28 +46,6 @@ def strip_comments(text):
     return "".join(out)
 
 
-def drop_logs(code):
-    """Code (comments out: source) without its logf(...) statements, logf as a name with any spaces before its parenthesis
-    (the parentheses matched, literals skipped)"""
-    out, i = [], 0
-    while True:
-        found = re.compile(r"(?<![\w])logf\s*\(").search(code, i)
-        if not found:
-            return "".join(out) + code[i:]
-        at = found.start()
-        out.append(code[i:at])
-        j, depth = found.end(), 1
-        while depth:
-            m = LITERAL.match(code, j) if code[j] in "\"'" else None
-            if m:
-                j = m.end()
-                continue
-            depth += (code[j] == "(") - (code[j] == ")")
-            j += 1
-        while code[j] in " \t\n":
-            j += 1
-        assert code[j] == ";", code[at:j + 1]
-        i = j + 1
 
 
 def source(path):
@@ -167,143 +145,68 @@ def check_source():
     if squash("struct CtxIn { uint32_t op, flags, ctx_id; int32_t priority; };") not in squash(clock):
         raise SystemExit("vk_gpu_clock.cpp: CtxIn is no longer op, flags, ctx_id, priority, the kernel's order")
 
-    # (the start: gpu_clock::start, which tests/test_gpu_clock.cpp runs with a made-up device, given the device's facts, the
-    # device policy's Auto among them, and DrmStart, the device as the system has it)
+    # (the start: gpu_clock::start, which tests/test_gpu_clock.cpp runs with a made-up device, decides and orders what is
+    # asked of the device. What no made-up device can check is checked here, call by call with its arguments: the device's
+    # facts handed to it, and the system's calls DrmStart, adapt_start and DrmIo make; their logic is the made-up device's
+    # to test, or a reviewer's. f.auto_adapt's line is tests/test_device_policy.py's, with the policy's other sites)
     created = body(clock, "void gpu_clock_device_created(bool drm) {")
-    wiring = """void gpu_clock_device_created(bool drm) {
-        const VkPhysicalDeviceProperties& p = dev.props;
-        gpu_clock::Facts f;
-        f.amd = p.vendorID == 0x1002;
-        f.deck = gpu_clock::steam_deck(p.deviceName, getenv("SteamDeck"), p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
-        f.auto_adapt = dev.policy.gpu_clock_adapt;
-        f.env = setting_word(settings_start().gpu_clock, {nullptr, "0", "peak", "standard", "adaptive"});
-        DrmStart io{drm};
-        gpu_clock::start(io, f); }"""
-    if squash(created) != squash(wiring):
-        raise SystemExit("gpu_clock_device_created: no longer the device's facts handed to gpu_clock::start with DrmStart: " + created)
-    # (DrmStart: the system's calls, which no test here can make, as written but for what they log: the render node from
-    # VK_EXT_physical_device_drm and both paths made from it, the level's read, the node's file checked to be that node,
-    # closed where it is not, amdgpu's context made and the state asked on it)
-    calls = drop_logs(body(clock, "struct DrmStart {"))
-    system = """struct DrmStart {
-        bool drm;
-        VkPhysicalDeviceDrmPropertiesEXT props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
-        char path[kLevelPath] = "", node_path[kNodePath] = "";
-        bool node() {
-            if (drm) {
-                VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-                p2.pNext = &props;
-                vkGetPhysicalDeviceProperties2(dev.physical, &p2);
-            }
-            if (!props.hasRender) { return false; }
-            snprintf(path, sizeof path, "/sys/dev/char/%lld:%lld/device/power_dpm_force_performance_level", (long long)props.renderMajor,
-                     (long long)props.renderMinor);
-            snprintf(node_path, sizeof node_path, "/dev/dri/renderD%lld", (long long)props.renderMinor);
-            return true;
-        }
-        bool level(char* out, size_t n) const { return read_line(path, out, n); }
-        static bool render_thread() { return replay_render_thread_on(); }
-        static void own(const gpu_clock::Choice& c, const char* level) { }
-        int open() const {
-            const int fd = ::open(node_path, O_RDWR | O_CLOEXEC);
-            struct stat st{};
-            if (fd < 0 || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode) ||
-                st.st_rdev != makedev((unsigned)props.renderMajor, (unsigned)props.renderMinor)) {
-                if (fd >= 0) ::close(fd);
-                return -1;
-            }
-            return fd;
-        }
-        bool context(int fd, uint32_t& id) const {
-            Ctx a{};
-            a.in.op = kOpAllocCtx;
-            if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) { return false; }
-            id = a.out.alloc.ctx_id;
-            return true;
-        }
-        static bool state(int fd, uint32_t id, unsigned pstate) {
-            Ctx a{};
-            a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = pstate;
-            if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) { return false; }
-            return true;
-        }
-        static void close(int fd) { ::close(fd); }
-        void held(const gpu_clock::Choice& c, const char* level) const {
-            char now[48] = "";
-            read_line(path, now, sizeof now);
-        }
-        void adapt(int fd, uint32_t id, unsigned pstate) const { adapt_start(fd, id, path, pstate); }
-    }"""
-    if squash(calls) != squash(system):
-        mine, theirs = squash(calls), squash(system)
-        at = next((k for k, (x, y) in enumerate(zip(mine, theirs)) if x != y), min(len(mine), len(theirs)))
-        raise SystemExit("DrmStart: no longer the system's calls as reviewed, from: " + mine[max(0, at - 60):at + 60])
-
+    need("gpu_clock_device_created", created, [
+        "const VkPhysicalDeviceProperties& p = dev.props;", "f.amd = p.vendorID == 0x1002;",
+        'f.deck = gpu_clock::steam_deck(p.deviceName, getenv("SteamDeck"), p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);',
+        'f.env = setting_word(settings_start().gpu_clock, {nullptr, "0", "peak", "standard", "adaptive"});'])
+    in_order("gpu_clock_device_created", created, "DrmStart io{drm};", "gpu_clock::start(io, f);")
+    # (DrmStart: the render node from VK_EXT_physical_device_drm and both paths made from it, the level read, the node's file
+    # opened and checked to be that node, amdgpu's context made and the state asked on it, the file closed)
+    drm = body(clock, "struct DrmStart {")
+    need("DrmStart", drm, ["VkPhysicalDeviceDrmPropertiesEXT props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};",
+                           "char path[kLevelPath]", "node_path[kNodePath]"])
+    in_order("DrmStart::node", body(drm, "bool node() {"), "if (drm) {", "p2.pNext = &props;",
+             "vkGetPhysicalDeviceProperties2(dev.physical, &p2);", "if (!props.hasRender)",
+             'snprintf(path, sizeof path, "/sys/dev/char/%lld:%lld/device/power_dpm_force_performance_level", '
+             "(long long)props.renderMajor, (long long)props.renderMinor);",
+             'snprintf(node_path, sizeof node_path, "/dev/dri/renderD%lld", (long long)props.renderMinor);')
+    need("DrmStart::level", body(drm, "bool level(char* out, size_t n) const {"), ["return read_line(path, out, n);"])
+    need("DrmStart::render_thread", body(drm, "static bool render_thread() {"), ["return replay_render_thread_on();"])
+    in_order("DrmStart::open", body(drm, "int open() const {"), "::open(node_path, O_RDWR | O_CLOEXEC)", "fstat(fd, &st)",
+             "S_ISCHR(st.st_mode)", "st.st_rdev", "makedev((unsigned)props.renderMajor, (unsigned)props.renderMinor)",
+             "::close(fd);")
+    # (each request's answer heeded: a refusal answers false, before the answer that it was made)
+    in_order("DrmStart::context", body(drm, "bool context(int fd, uint32_t& id) const {"), "a.in.op = kOpAllocCtx;",
+             "ioctl(fd, kIoctlAmdgpuCtx, &a)", "return false;", "id = a.out.alloc.ctx_id;", "return true;")
+    in_order("DrmStart::state", body(drm, "static bool state(int fd, uint32_t id, unsigned pstate) {"),
+             "a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = pstate;", "ioctl(fd, kIoctlAmdgpuCtx, &a)",
+             "return false;", "return true;")
+    need("DrmStart::close", body(drm, "static void close(int fd) {"), ["::close(fd);"])
+    need("DrmStart::adapt", body(drm, "void adapt(int fd, uint32_t id, unsigned pstate) const {"),
+         ["adapt_start(fd, id, path, pstate);"])
     # (the rule's thread: gpu_clock::Worker ticked every half second until it ends, the waits timed from before it starts
-    # until it ends; no thread: gpu_clock::no_worker, the waits no longer timed)
-    # (whole, its logs out, as reviewed: the level's path handed to the thread's Io by value before the thread (an empty
-    # one would read no level, ever); the file and the context left open for the thread (closed, the clock goes back to
-    # the driver and the thread asks on nothing); no thread: gpu_clock::no_worker)
-    adapt = drop_logs(body(clock, "void adapt_start("))
-    whole_adapt = """void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {
-        gpu_clock_adapting.store(true, std::memory_order_relaxed);
-        DrmIo io{fd, id, {}};
-        snprintf(io.path.data(), io.path.size(), "%s", path);
-        try {
-            std::thread([io, start]() mutable {
-                gpu_clock::Worker<DrmIo> w(io, start);
-                do std::this_thread::sleep_for(std::chrono::milliseconds(500));
-                while (w.tick());
-                gpu_clock_adapting.store(false, std::memory_order_relaxed);
-            }).detach();
-        } catch (const std::exception& e) {
-            gpu_clock_adapting.store(false, std::memory_order_relaxed);
-            switch (gpu_clock::no_worker(io, start)) {
-            case gpu_clock::NoWorker::peak: break;
-            case gpu_clock::NoWorker::unread: break;
-            case gpu_clock::NoWorker::theirs: break;
-            case gpu_clock::NoWorker::refused: break;
-            }
-        }
-    }"""
-    if squash(adapt) != squash(whole_adapt):
-        mine, theirs = squash(adapt), squash(whole_adapt)
-        at = next((k for k, (x, y) in enumerate(zip(mine, theirs)) if x != y), min(len(mine), len(theirs)))
-        raise SystemExit("adapt_start: no longer as reviewed, from: " + mine[max(0, at - 60):at + 60])
-    io = body(clock, "struct DrmIo {")
+    # until it ends; the level's path handed to the thread's Io by value (an empty one would read no level, ever); no
+    # thread: gpu_clock::no_worker, the waits no longer timed)
+    adapt = body(clock, "void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {")
+    if "close(" in squash(adapt):   # (the file and the context stay open for the thread: closed, the clock goes back)
+        raise SystemExit("adapt_start: closes the file the thread asks on")
+    in_order("adapt_start", adapt,
+             "gpu_clock_adapting.store(true, std::memory_order_relaxed);", "DrmIo io{fd, id, {}};",
+             'snprintf(io.path.data(), io.path.size(), "%s", path);', "std::thread([io, start]() mutable {",
+             "gpu_clock::Worker<DrmIo> w(io, start);", "std::this_thread::sleep_for(std::chrono::milliseconds(500));",
+             "while (w.tick());", "gpu_clock_adapting.store(false, std::memory_order_relaxed);", "}).detach();", "catch (",
+             "gpu_clock_adapting.store(false, std::memory_order_relaxed);", "gpu_clock::no_worker(io, start)")
     # (the paths' room, for any render node's numbers: a level's path cut short in the thread's copy reads no level, ever)
     need("vk_gpu_clock.cpp", clock, ["constexpr size_t kLevelPath = 96, kNodePath = 48;",
                                      'static_assert(kLevelPath >= sizeof "/sys/dev/char/4294967295:4294967295/device/'
                                      'power_dpm_force_performance_level" && kNodePath >= sizeof "/dev/dri/renderD4294967295",'])
-    # (whole, its logs out, as reviewed: the thread's clock and the waits' total in ns, 64 bits; the level read from the
-    # thread's own copy of its path; the state asked whole, on the file and context start left open, nothing before
-    # the ioctl; its errno kept for the log)
-    whole_io = """struct DrmIo {
-        int fd;
-        uint32_t id;
-        std::array<char, kLevelPath> path;
-        int err = 0;
-        static int64_t now() { return gpu_clock_now(); }
-        static int64_t waited() { return gpu_clock_waits.total.load(std::memory_order_relaxed); }
-        bool level(char* out, size_t n) const { return read_line(path.data(), out, n); }
-        bool set(unsigned state) {
-            Ctx q{};
-            q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;
-            if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0) return true;
-            err = errno;
-            return false;
-        }
-        static void unread(unsigned held) {}
-        static void theirs(const char* level, unsigned held) {}
-        void refused(unsigned want, unsigned held) const {}
-        static void changed(unsigned want, const gpu_clock::Adapt& a, int changes) {
-            if (want == gpu_clock::PEAK) else
-        }
-    }"""
-    if squash(drop_logs(io)) != squash(whole_io):
-        mine, theirs = squash(drop_logs(io)), squash(whole_io)
-        at = next((k for k, (x, y) in enumerate(zip(mine, theirs)) if x != y), min(len(mine), len(theirs)))
-        raise SystemExit("DrmIo: no longer as reviewed, from: " + mine[max(0, at - 60):at + 60])
+    # (DrmIo, the thread's: its clock and the waits' total in ns, 64 bits; the level read from its own copy of the path; the
+    # state asked on the file and context start left open, its errno kept)
+    io = body(clock, "struct DrmIo {")
+    need("DrmIo", io, ["std::array<char, kLevelPath> path;", "static int64_t now() { return gpu_clock_now(); }",
+                       "static int64_t waited() { return gpu_clock_waits.total.load(std::memory_order_relaxed); }",
+                       "return read_line(path.data(), out, n);"])
+    asks = body(io, "bool set(unsigned state) {")
+    in_order("DrmIo::set", asks, "q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;",
+             "ioctl(fd, kIoctlAmdgpuCtx, &q) == 0", "err = errno;")
+    # (the descriptor as the ioctl's argument alone: start's, 0 among them, is valid; nothing in set() decides on it)
+    if len(re.findall(r"\bfd\b", asks)) != 1:
+        raise SystemExit("DrmIo::set: the descriptor used other than as the ioctl's: " + asks)
 
     # (its documentation is the gpu_clock setting's help (system/renderer-settings, RX_VK_GPU_CLOCK's SETTING row in
     # gpu/vk/switches.def), which names the values that hold a clock, and its switch values map to them)

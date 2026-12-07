@@ -863,7 +863,8 @@ mod tests {
     }
 
     /// Every file the renderer names in its shader cache folder (`cache_path("longshot_...")` in gpu/vk) is one a
-    /// runtime shares ([`SHARED`]) or one it never does ([`OWN`]): a new cache file is a choice made here.
+    /// runtime shares ([`SHARED`]) or one it never does ([`OWN`]): a new cache file is a choice made here. An upscaler's
+    /// own pipeline cache is named by its `kOwnCacheFile` (`own_pipeline_cache(kOwnCacheFile, ...)`): read there too.
     #[test]
     fn every_file_the_renderer_keeps_in_its_cache_folder_is_shared_or_its_own() {
         let vk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../gpu/vk");
@@ -879,8 +880,12 @@ mod tests {
                     named.insert(lit.to_string());
                 }
             }
+            for line in text.lines().filter(|l| l.contains("kOwnCacheFile = \"")) {
+                named.extend(line.split('"').nth(1).map(str::to_string));
+            }
         }
         assert!(named.contains("longshot_prepared.bin"), "the renderer's cache_path names are read: {named:?}");
+        assert!(named.contains("longshot_fsr4_pipelines.bin"), "the upscalers' own caches are read: {named:?}");
         for name in &named {
             assert!(SHARED.contains(&name.as_str()) || OWN.contains(&name.as_str()), "{name}: shared or its own?");
         }

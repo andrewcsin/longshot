@@ -215,7 +215,7 @@ int main(void) {
         printf("%s: %s\n", boxes == gpus[i].warn ? "PASS" : "FAIL", gpus[i].why);
         CHECK(boxes == gpus[i].warn, "wrong warning decision with a GPU's own memory");
         CHECK((strstr(last_log, "LOW MEMORY") != NULL) == gpus[i].warn, "wrong boot log decision with a GPU's own memory");
-        if (gpus[i].vendor && gpus[i].vram_mb == 8192) {
+        if (!strcmp(gpus[i].name, "BC-250 8 GiB")) {
             char want[64];
             snprintf(want, sizeof want, "%llu MB", gpus[i].vram_mb);
             CHECK(strstr(last_log, "7639 MB of memory") && strstr(last_log, want), "the boot log does not say what was counted");

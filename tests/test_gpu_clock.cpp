@@ -267,25 +267,34 @@ int main() {
         });
         expect(mkwvk::gpu_clock_wait_ns.load() == at, "waits: not timed while the clock does not follow them");
     }
-    {   // (two threads' waits through gpu_clock_timed, one within the other: 60 ms of waiting, not 80)
+    {   // (two threads' waits through gpu_clock_timed, one within the other: the outer one's time, not both. The outer wait
+        // begins first and ends only after the inner one has, however late either thread runs; each is timed as it ran)
         mkwvk::gpu_clock_adapting = true;
         const int64_t before = mkwvk::gpu_clock_wait_ns.load();
-        std::atomic<bool> outer_in{false};
+        std::atomic<bool> outer_in{false}, inner_done{false};
+        int64_t outer_ns = 0, inner_ns = 0;
         std::thread outer([&] {
             mkwvk::gpu_clock_timed(1'000'000'000, [&] {
+                const int64_t t0 = mkwvk::gpu_clock_now();
                 outer_in = true;
-                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                while (!inner_done) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                outer_ns = mkwvk::gpu_clock_now() - t0;
                 return 1;
             });
         });
         while (!outer_in) std::this_thread::yield();
-        mkwvk::gpu_clock_timed(1'000'000'000, [] {   // (within the outer one's 60 ms)
+        mkwvk::gpu_clock_timed(1'000'000'000, [&] {
+            const int64_t t0 = mkwvk::gpu_clock_now();
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            inner_ns = mkwvk::gpu_clock_now() - t0;
             return 1;
         });
+        inner_done = true;
         outer.join();
         const int64_t spent = mkwvk::gpu_clock_wait_ns.load() - before;
-        expect(spent >= 60'000'000 && spent < 75'000'000, "waits: a wait within another's, on two threads: counted once (60 ms, not 80)");
+        expect(inner_ns >= 20'000'000 && spent >= outer_ns && spent < outer_ns + inner_ns / 2,
+               "waits: a wait within another's, on two threads: counted once (the outer one's time, not both)");
         mkwvk::gpu_clock_adapting = false;
     }
     {   // (the span from threads at once: 4 threads of 100,000 waits; after them none under way, and never more than the time)

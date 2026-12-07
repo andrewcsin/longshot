@@ -90,6 +90,8 @@ def check_source():
     # (the rule's thread: gpu_clock::Worker ticked every half second until it ends, the waits timed from before it starts
     # until it ends; no thread: gpu_clock::no_worker, the waits no longer timed)
     adapt = code_only(body(clock, "void adapt_start("))
+    # (the level's path handed to the thread's Io by value, before the thread: an empty one would read no level, ever)
+    in_order("adapt_start", adapt, "DrmIo io{fd, id, {}};", 'snprintf(io.path.data(), io.path.size(), "%s", path);', "try {")
     in_order("adapt_start", adapt, "gpu_clock_adapting.store(true, std::memory_order_relaxed);", "std::thread([io, start]() mutable {",
              "gpu_clock::Worker<DrmIo> w(io, start);",
              "do std::this_thread::sleep_for(std::chrono::milliseconds(500)); while (w.tick());",

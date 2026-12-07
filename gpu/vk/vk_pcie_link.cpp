@@ -281,11 +281,6 @@ pcie_link::Negotiated os_link(const VkPhysicalDevicePCIBusInfoPropertiesEXT&) {
 }
 #endif
 
-void hop_text(char* out, size_t size, const pcie_link::Hop& h) {
-    if (h.gbps() > 0) snprintf(out, size, "%g GT/s x%u (%.1f GB/s, %s)", h.gts, h.width, h.gbps(), h.where);
-    else snprintf(out, size, "not known");
-}
-
 } // namespace
 
 void pcie_link_probe(bool pci_bus_info) {
@@ -313,15 +308,7 @@ void pcie_link_probe(bool pci_bus_info) {
                  m.up, m.down, (unsigned)(kProbeBytes >> 20), kRounds, ms);
     else
         snprintf(measured, sizeof measured, "not measured (%s)", m.why);
-    if (n.hops) {
-        char now[96], most[96], own_now[96], own_most[96];
-        hop_text(now, sizeof now, n.now), hop_text(most, sizeof most, n.most);
-        hop_text(own_now, sizeof own_now, n.own_now), hop_text(own_most, sizeof own_most, n.own_most);
-        snprintf(os, sizeof os, "the OS's link over %d hops: narrowest now %s, at most %s; the GPU's own now %s, at most %s", n.hops,
-                 now, most, own_now, own_most);
-    } else {
-        snprintf(os, sizeof os, "the OS's link not read (%s)", n.why);
-    }
+    pcie_link::os_text(os, sizeof os, n);
     logf("vk: pcie link: %s; %s", measured, os);
 }
 

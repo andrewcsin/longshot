@@ -3,7 +3,8 @@ them: the probe runs once the device is made, only on a discrete GPU, RX_VK_PCIE
 anything, and its line is logged.
 
 The rules: Linux's link speed strings and Windows' speed codes to GT/s, a link's GB/s by its line code, a sysfs PCI address,
-and the narrowest hop now and at most from the GPU up (the GPU's own kept apart).
+the narrowest hop now and at most from the GPU up (the GPU's own kept apart), and the line's text: links counted, not
+devices, and no "narrowest" when the OS gave one end of the link alone (Windows: the GPU's).
 
     python -I -B tests/test_pcie_link.py [--cxx g++]
 """
@@ -73,6 +74,38 @@ int main() {
         CHECK(n.hops == 1 && n.now.gts == 8 && n.most.gts == 16);
         CHECK(n.own_now.gbps() == 0 && n.own_most.gbps() == 0);
     }
+    char line[400];
+    {   // (Windows: the GPU's own link alone, an RTX 5080 that can do 32 GT/s in a slot whose root port stops at 16; the
+        // port's end is not read, so the line must not give the GPU's 32 GT/s as the link's narrowest at most)
+        Negotiated n;
+        n.add(16, 16, 32, 16, "the GPU");
+        os_text(line, sizeof line, n);
+        CHECK(!strstr(line, "narrowest"));
+        CHECK(strstr(line, "now 16 GT/s x16 (31.5 GB/s, the GPU)") && strstr(line, "32 GT/s x16 (63.0 GB/s, the GPU)"));
+        CHECK(strstr(line, "the other end"));
+    }
+    {   // (Linux: the GPU and its root port, the two ends of one link)
+        Negotiated n;
+        n.add(2.5, 8, 16, 8, "0000:01:00.0");
+        n.add(2.5, 8, 16, 16, "0000:00:01.1");
+        os_text(line, sizeof line, n);
+        CHECK(strstr(line, "the OS's link over 1 link: narrowest now 2.5 GT/s x8 (2.0 GB/s, 0000:01:00.0), at most 16 GT/s x8"));
+    }
+    {   // (behind a switch: the GPU, the switch's two ports and the root port, two links)
+        Negotiated n;
+        n.add(16, 16, 16, 16, "0000:03:00.0");
+        n.add(16, 16, 16, 16, "0000:02:00.0");
+        n.add(8, 4, 8, 4, "0000:01:00.0");
+        n.add(8, 4, 16, 16, "0000:00:01.1");
+        os_text(line, sizeof line, n);
+        CHECK(strstr(line, "over 2 links: narrowest now 8 GT/s x4 (3.9 GB/s, 0000:01:00.0)"));
+    }
+    {
+        Negotiated n;
+        n.why = "sysfs gives no link speed";
+        os_text(line, sizeof line, n);
+        CHECK(!strcmp(line, "the OS's link not read (sysfs gives no link speed)"));
+    }
     if (failures) return 1;
     std::printf("ok\n");
     return 0;
@@ -100,6 +133,7 @@ def check_source():
         "VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU",
         'if (!env_on_or("RX_VK_PCIE_PROBE", 1)) {',
         'logf("vk: pcie link: not probed (RX_VK_PCIE_PROBE=0)");',
+        "pcie_link::os_text(os, sizeof os, n);",
         'logf("vk: pcie link: %s; %s", measured, os);',
     ])
     if not body.index('env_on_or("RX_VK_PCIE_PROBE", 1)') < body.index("measure();"):

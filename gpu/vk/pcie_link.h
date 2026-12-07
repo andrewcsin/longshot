@@ -91,5 +91,23 @@ struct Negotiated {
     }
 };
 
+/// A hop as the line says it: "16 GT/s x16 (31.5 GB/s, the GPU)", or "not known"
+inline void hop_text(char* out, size_t size, const Hop& h) {
+    if (h.gbps() > 0) snprintf(out, size, "%g GT/s x%u (%.1f GB/s, %s)", h.gts, h.width, h.gbps(), h.where);
+    else snprintf(out, size, "not known");
+}
+/// The OS's part of the "vk: pcie link:" line (pcie_link_probe)
+inline void os_text(char* out, size_t size, const Negotiated& n) {
+    if (n.hops) {
+        char now[96], most[96], own_now[96], own_most[96];
+        hop_text(now, sizeof now, n.now), hop_text(most, sizeof most, n.most);
+        hop_text(own_now, sizeof own_now, n.own_now), hop_text(own_most, sizeof own_most, n.own_most);
+        snprintf(out, size, "the OS's link over %d hops: narrowest now %s, at most %s; the GPU's own now %s, at most %s", n.hops,
+                 now, most, own_now, own_most);
+    } else {
+        snprintf(out, size, "the OS's link not read (%s)", n.why);
+    }
+}
+
 } // namespace pcie_link
 } // namespace mkwvk

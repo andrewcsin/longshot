@@ -3679,25 +3679,22 @@ std::atomic<VmaPool> keep_pool{VK_NULL_HANDLE};
 std::atomic<uint64_t> keep_completed{0};   // (the last submission the GPU is done with, as keep_frame saw it)
 std::atomic_flag keep_pool_asked = ATOMIC_FLAG_INIT;
 /// The kept copies' memory, all made at once by a thread of its own at the first eviction, not on the replay thread copy by
-/// copy (create_cached_pool); null until it is there, when an evicted image is not kept
+/// copy (create_cached_pool); null until it is there, when an evicted image is not kept. The thread goes through cxx_escape
+/// (an exception in it, VMA's or the log's, says what it was instead of ending the game with no word); one that cannot be
+/// started leaves none made
 VmaPool keep_memory(uint64_t cap) {
     if (VmaPool p = keep_pool.load(std::memory_order_acquire)) return p;
-    if (!keep_pool_asked.test_and_set()) {
-        try {
-            std::thread([cap] {
-                const auto t0 = std::chrono::steady_clock::now();
-                size_t made = 0;
-                VmaPool p = create_cached_pool(kKeepBlock, (size_t)(cap / kKeepBlock) + 1, kKeepUsage, made);
-                logf("vk: BC images kept: their memory made, %zu blocks of %llu MB in %lld ms%s", made,
-                     (unsigned long long)(kKeepBlock >> 20),
-                     (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count(),
-                     p ? "" : ": none, no image kept");
-                keep_pool.store(p, std::memory_order_release);
-            }).detach();
-        } catch (const std::exception& e) {
-            logf("vk: BC images kept: no thread to make their memory (%s): none kept", e.what());
-        }
-    }
+    if (!keep_pool_asked.test_and_set())
+        ::mkwvk::cxx_escape::spawn("bc-keep memory", [cap] {
+            const auto t0 = std::chrono::steady_clock::now();
+            size_t made = 0;
+            VmaPool p = create_cached_pool(kKeepBlock, (size_t)(cap / kKeepBlock) + 1, kKeepUsage, made);
+            logf("vk: BC images kept: their memory made, %zu blocks of %llu MB in %lld ms%s", made,
+                 (unsigned long long)(kKeepBlock >> 20),
+                 (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count(),
+                 p ? "" : ": none, no image kept");
+            keep_pool.store(p, std::memory_order_release);
+        });
     return VK_NULL_HANDLE;
 }
 uint64_t system_ram_bytes(), available_ram_bytes();   // (below)

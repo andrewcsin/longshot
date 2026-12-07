@@ -62,9 +62,11 @@ inline bool asked(const char* env) {
 /// 2026-12-07: 1% lows +5.1%, CPU time a frame -2.7%, frames over 50 ms 11 -> 4, fps +0.8%). With the render thread, the
 /// peak (Adapt's numbers are the Deck's without it). Unset or 1: that rule; elsewhere the driver's own, where it was not
 /// measured (on a discrete card the peak state may sit below the clock the driver boosts to). peak or standard: that state on
-/// any AMD GPU, whatever its level (asked by name: peak is the Deck's default before Adapt); adaptive: Adapt's rule on any
-/// AMD GPU whose level is auto (the level the driver gives back at the end is auto, so a level someone chose is never taken).
-/// Empty, 0 or off: the driver's own. (These are the values as the renderer is given them. The game's launcher takes the
+/// any AMD GPU, whatever its level (asked by name: peak is the Deck's default before Adapt); adaptive: Adapt's rule where 1
+/// asks for it, the Deck's APU (or SteamDeck=1 on an integrated GPU) whose level is auto (the level the driver gives back at
+/// the end is auto, so a level someone chose is never taken), and the driver's own on any other GPU: its thresholds and its
+/// two states were measured on the Deck only, and on a discrete card the states may sit below the clock the driver boosts
+/// to. Empty, 0 or off: the driver's own. (These are the values as the renderer is given them. The game's launcher takes the
 /// switch through the setting's own values, 0, peak, standard and adaptive (mod.toml switchValues; its empty entry is
 /// Auto's, which no launch value picks): an empty value, 1, off and any other leave the saved setting in place, with a
 /// warning in the log, and never reach this)
@@ -81,6 +83,7 @@ inline Choice choose(const Facts& f) {
     if (e && !strcmp(e, "peak")) return {PEAK, "RX_VK_GPU_CLOCK=peak"};
     if (e && !strcmp(e, "standard")) return {STANDARD, "RX_VK_GPU_CLOCK=standard"};
     if (e && !strcmp(e, "adaptive")) {   // (only from auto: the driver gives back the level it found as auto at the end)
+        if (!f.deck) return {NONE, "RX_VK_GPU_CLOCK=adaptive is measured on the Steam Deck only (peak or standard holds a state here)"};
         if (!f.level) return {NONE, "the GPU's power level could not be read"};
         if (strcmp(f.level, "auto")) return {NONE, "the GPU's power level was chosen (not auto): it stays"};
         return adapt_or_peak(f, "RX_VK_GPU_CLOCK=adaptive",

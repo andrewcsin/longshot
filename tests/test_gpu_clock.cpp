@@ -420,34 +420,37 @@ int main() {
         mkwvk::gpu_clock_adapting = false;
     }
 
-    // (RX_VK_GPU_CLOCK=adaptive: asked by name on an AMD GPU whose level is auto; from the standard. The default stays the peak)
+    // (RX_VK_GPU_CLOCK=adaptive: asked by name where 1 asks for Adapt's rule, the Deck's APU (deck: or SteamDeck=1 on an
+    // integrated GPU) whose level is auto; from the standard. Any other GPU: the driver's own, looked at and said)
     asked = apu;
     asked.env = "adaptive";
-    expect(choose(asked).pstate == STANDARD && choose(asked).adapt && looked_at(asked), "adaptive on an AMD GPU: from the standard");
-    Facts on_deck = deck;   // (and on the Deck itself, its APU and SteamOS as they are)
+    expect(choose(asked).pstate == NONE && !choose(asked).adapt && looked_at(asked),
+           "adaptive on another AMD GPU: not measured, left to the driver, said");
+    asked.render_thread = true;
+    expect(choose(asked).pstate == NONE && !choose(asked).adapt, "adaptive on another AMD GPU with the render thread: left to the driver");
+    asked.render_thread = false, asked.auto_adapt = true;   // (the policy alone does not make another GPU the Deck)
+    expect(choose(asked).pstate == NONE, "adaptive on another AMD GPU, the policy's rule set: left to the driver");
+    Facts on_deck = deck;   // (on the Deck itself, its APU and SteamOS as they are)
     on_deck.env = "adaptive";
     expect(choose(on_deck).pstate == STANDARD && choose(on_deck).adapt && looked_at(on_deck), "adaptive on the Steam Deck: from the standard");
-    on_deck.render_thread = true;
+    on_deck.auto_adapt = false;   // (SteamDeck=1 on an integrated GPU, or the Deck under Windows' policy: as 1 does)
+    expect(choose(on_deck).pstate == STANDARD && choose(on_deck).adapt, "adaptive where deck holds without the policy: from the standard");
+    on_deck.auto_adapt = true, on_deck.render_thread = true;
     expect(choose(on_deck).pstate == PEAK && !choose(on_deck).adapt, "adaptive on the Steam Deck with the render thread: the peak");
-    for (const char* level : {"manual", "high", "low", "profile_standard", "profile_peak", "profile_min_sclk", "profile_min_mclk", "profile_exit", "perf_determinism"}) {
-        asked.level = level;
-        expect(choose(asked).pstate == NONE && !choose(asked).adapt, "adaptive with a level someone chose: left alone");
+    for (bool rt : {false, true}) {   // (a level someone chose, or one unread, stays theirs, with the render thread too)
+        on_deck.render_thread = rt;
+        for (const char* level : {"manual", "high", "low", "profile_standard", "profile_peak", "profile_min_sclk", "profile_min_mclk", "profile_exit", "perf_determinism"}) {
+            on_deck.level = level;
+            expect(choose(on_deck).pstate == NONE && !choose(on_deck).adapt, "adaptive on the Deck with a level someone chose: left alone");
+        }
+        on_deck.level = nullptr;
+        expect(choose(on_deck).pstate == NONE && !choose(on_deck).adapt, "adaptive on the Deck, the level unread: left alone");
+        on_deck.level = "auto";
     }
-    asked.level = nullptr;
-    expect(choose(asked).pstate == NONE && !choose(asked).adapt, "adaptive, the level unread: left alone");
     nvidia.env = "adaptive";
     expect(choose(nvidia).pstate == NONE && !choose(nvidia).adapt, "adaptive, not AMD: nothing");
-    asked = apu;
-    asked.env = "adaptive", asked.render_thread = true;
-    expect(choose(asked).pstate == PEAK && !choose(asked).adapt, "adaptive with the render thread: the peak, not adaptive");
-    for (const char* level : {"manual", "high", "low", "profile_standard", "profile_peak", "profile_min_sclk", "profile_min_mclk", "profile_exit", "perf_determinism"}) {   // (and a level someone chose stays theirs then too)
-        asked.level = level;
-        expect(choose(asked).pstate == NONE && !choose(asked).adapt, "adaptive with the render thread and a level someone chose: left alone");
-    }
-    asked.level = nullptr;
-    expect(choose(asked).pstate == NONE && !choose(asked).adapt, "adaptive with the render thread, the level unread: left alone");
-    asked = nvidia, asked.render_thread = true;
-    expect(choose(asked).pstate == NONE && !choose(asked).adapt, "adaptive with the render thread, not AMD: nothing");
+    asked = nvidia, asked.render_thread = true, asked.deck = true;
+    expect(choose(asked).pstate == NONE && !choose(asked).adapt, "adaptive with the render thread, not AMD (deck set): nothing");
     Facts by_default = deck;
     by_default.env = nullptr;
     expect(choose(by_default).pstate == STANDARD && choose(by_default).adapt, "unset on the Deck: adaptive by default");
@@ -971,9 +974,10 @@ int main() {
         desk.env = "adaptive";
         FakeStart desk_adaptive;
         start(desk_adaptive, desk);
-        expect(desk_adaptive.calls == "nlrfcsha" && desk_adaptive.asked == STANDARD &&
-                   desk_adaptive.adapted == STANDARD,
-               "start, RX_VK_GPU_CLOCK=adaptive on another AMD GPU at auto: the standard held, the rule's thread started");
+        expect(desk_adaptive.calls == "nlro" && desk_adaptive.own_level == "auto" && desk_adaptive.asked == NONE &&
+                   desk_adaptive.adapted == NONE,
+               "start, RX_VK_GPU_CLOCK=adaptive on another AMD GPU at auto: measured on the Deck only, the driver's own, said, "
+               "nothing opened");
     }
 
     if (failures) return EXIT_FAILURE;

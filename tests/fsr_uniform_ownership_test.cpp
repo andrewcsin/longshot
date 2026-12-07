@@ -137,6 +137,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetFences(VkDevice,uint32_t,const VkFence*){r
 VKAPI_ATTR VkResult VKAPI_CALL vkWaitSemaphores(VkDevice,const VkSemaphoreWaitInfo* info,uint64_t){require(info->semaphoreCount==1 && *info->pValues<=batch_flushed,"held batch must be submitted before its GPU wait");read_pending();pending.clear();return VK_SUCCESS;}
 VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandPool(VkDevice,VkCommandPool,VkCommandPoolResetFlags){return VK_SUCCESS;}
 VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer,const VkCommandBufferBeginInfo*){return VK_SUCCESS;}
+[[noreturn]] void device_lost(const char* why) {
+    std::fprintf(stderr, "FAIL: device_lost: %s\n", why);
+    std::exit(1);
+}
+[[noreturn]] void fatal_end(const char* why) {
+    std::fprintf(stderr, "FAIL: fatal_end: %s\n", why);
+    std::exit(1);
+}
 /* RECORDING_WAIT */
 /* RECORDING_BEGIN */
 /* BACKEND */

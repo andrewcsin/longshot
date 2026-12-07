@@ -456,20 +456,27 @@ void recording_wait(Recording& r) {
 }
 /// A recording slot's own command pool resets and command buffer begins at its reuse (begin_recording), after its GPU work is
 /// done (recording_wait). With the recorder thread and parts the recorder makes them (rec::post_slot_begin): after the slot's last
-/// part in the ring, before the new recording's first packet, and the render thread goes on at once (on AMD the four calls were
-/// ~0.2 ms a frame of its driver time in the Market). Nothing the render thread does before the recording's end names these pools
+/// part in the ring, before the new recording's first packet. Once there is ring room, the render thread posts them and goes on
+/// (on AMD the four calls were ~0.2 ms a frame of its driver time in the Market). Nothing before the recording's end names these pools
 /// or buffers without a boundary, which waits for the ring: a lazy upload's begin, an upload chunk's end, a direct recording
 struct SlotBegin {
     VkDevice device;
     VkCommandPool pool, upload_pool;   // (upload_pool: VK_NULL_HANDLE when its reset is not wanted)
     VkCommandBuffer cmd, upload;       // (upload: VK_NULL_HANDLE when its begin is not wanted)
+    static void check(VkResult res, const char* operation) {
+        if (res == VK_SUCCESS) return;
+        char why[128];
+        std::snprintf(why, sizeof why, "recording slot %s failed (%d)", operation, (int)res);
+        if (res == VK_ERROR_DEVICE_LOST) device_lost(why);
+        fatal_end(why);
+    }
     void operator()() const {
-        vkResetCommandPool(device, pool, 0);
-        if (upload_pool) vkResetCommandPool(device, upload_pool, 0);
+        check(vkResetCommandPool(device, pool, 0), "graphics vkResetCommandPool");
+        if (upload_pool) check(vkResetCommandPool(device, upload_pool, 0), "upload vkResetCommandPool");
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(cmd, &bi);
-        if (upload) vkBeginCommandBuffer(upload, &bi);
+        check(vkBeginCommandBuffer(cmd, &bi), "graphics vkBeginCommandBuffer");
+        if (upload) check(vkBeginCommandBuffer(upload, &bi), "upload vkBeginCommandBuffer");
     }
 };
 

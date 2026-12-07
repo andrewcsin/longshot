@@ -630,7 +630,7 @@ struct Recorder {
         spin([&] { return cap - (w - (r_seen = R.load(std::memory_order_acquire))) >= need; });
         note_wait(B_RING_FULL, now_ns() - t0, true);
     }
-    /// (the producer, fast POD path) `need` contiguous 16-aligned bytes (sizeof(Packet) <= need <= room); wraps cleanly at tail
+    /// (the producer) `need` contiguous 16-aligned bytes (sizeof(Packet) <= need <= room); wraps cleanly at tail
     Packet* reserve_exact(size_t need) {
         size_t off = (size_t)(w & mask), tail = cap - off;
         if (tail < need) [[unlikely]] {
@@ -1414,7 +1414,7 @@ inline uint64_t post_part(const F& f) {
 /// (THREAD, parts, RX_VK_RECORDER_SLOT_BEGIN on; the producer) A recording slot's own command pool resets and command buffer
 /// begins, f (a closure of values, vk_replay.cpp SlotBegin), into the ring and published: the recorder makes them in the ring's
 /// order, after the slot's last part (its ends and submit, which the producer's recording_wait waited for) and before the
-/// new recording's first packet, and the producer goes on at once. Not a part: no ticket, nothing counted done. false when not
+/// new recording's first packet. The producer waits only for ring room. Not a part: no ticket, nothing counted done. false when not
 /// taken (the switch off, no hand-off by part, no ring): the caller makes the calls itself, as before
 // doc: docs/dev/reference/threads.md#the-hand-off-by-part
 template <class F>
@@ -1424,15 +1424,13 @@ inline bool post_slot_begin(const F& f) {
     if (!g_slot_begin.load(std::memory_order_relaxed) || !parts_wanted() || t_recorder) return false;
     Recorder* g = t_prod;
     if (!g || (!g->ready.load(std::memory_order_relaxed) && !g->start()) || !g->parts) return false;
-    uint8_t* lim;
-    Packet* hdr = g->reserve(lim);
-    uint8_t* at = align_up(reinterpret_cast<uint8_t*>(hdr + 1), alignof(Packet));
-    if (at > lim || (size_t)(lim - at) < sizeof(F)) return false;   // (a few dozen bytes: never, with the room a packet is given)
-    new (static_cast<void*>(at)) F(f);
-    hdr->run = &thunk_at<F>, hdr->op = OP_SLOT_BEGIN, hdr->size = (uint32_t)(at - reinterpret_cast<uint8_t*>(hdr));
-    uint8_t* end = align_up(at + sizeof(F), alignof(Packet));
-    hdr->next = reinterpret_cast<Packet*>(end);
-    g->w += (uint64_t)(end - reinterpret_cast<uint8_t*>(hdr));
+    constexpr size_t need = (sizeof(Packet) + sizeof(F) + alignof(Packet) - 1) & ~(alignof(Packet) - 1);
+    if (need > g->room) return false;
+    Packet* hdr = g->reserve_exact(need);
+    new (static_cast<void*>(hdr + 1)) F(f);
+    hdr->run = &thunk_at<F>, hdr->op = OP_SLOT_BEGIN, hdr->size = sizeof(Packet);
+    hdr->next = reinterpret_cast<Packet*>(reinterpret_cast<uint8_t*>(hdr) + need);
+    g->w += need;
     g->flush();
     return true;
 }

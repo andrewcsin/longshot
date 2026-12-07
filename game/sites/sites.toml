@@ -734,40 +734,10 @@ thread = "worker"
 builds.e0f3ccfa = { fn = "f_81ce6500", within = "cloth.bones", offset = 0x35c }   # (the loop's way out)
 
 # Havok AI collision avoidance on host kernels with HOS_NATIVE_CROWD (game/crates/crowd: its kernels/crowd_kernels.c, and
-# the hooks in src/): a kernel does a routine, or a loop of one, with the game's exact results, or declines and the
-# lifted code runs it. The two whole functions are entry sites; the choice loop's site jumps to the loop's way out when
-# the host did the loop. crowd.chooseEnd at that way out is check mode's compare, its callback installed only with
-# HOS_NATIVE_CROWD=check.
-
-[[site]]
-name = "crowd.capsule"
-engine = "hos_site_crowd_capsule"
-doc = "A capsule obstacle's time to impact is about to be scored (x5 the candidates); a callback that answers non-zero has done it"
-can_return = true
-shape = "data"
-thread = "worker"
-args = ["x0:ptr:position", "x5:ptr:candidates", "x6:ptr:scores"]
-# e0f3ccfa: hkaiCollisionAvoidance's per-capsule scoring, f_820e2520 (one caller, f_820e2350): its frame's size (the
-# kernel's reads may not meet the frame) and its first read of the candidate block; the frame's set-up between masked.
-signature_offset = 4
-signature = "d10243ff ???????? ???????? a94428a9"   # (the frame, then the candidate block's first read)
-builds.e0f3ccfa = { fn = "f_820e2520" }
-
-[[site]]
-name = "crowd.agent"
-engine = "hos_site_crowd_agent"
-doc = "A neighbour's time to collision and penalty are about to be scored (x0, x1 the two characters); a callback that answers non-zero has done it"
-can_return = true
-shape = "data"
-thread = "worker"
-args = ["x0:ptr:character", "x1:ptr:neighbour", "x3:ptr:candidates"]
-# e0f3ccfa: hkaiCollisionAvoidance's per-neighbour scoring, f_820e1d60 (one caller, f_820def60): its first read, the
-# neighbour's weight, and its test; the guard: the routine's own 16 bytes of frame (the kernel's reads may not meet them).
-signature = "bd40d820 1e202008"   # (the neighbour's weight read and tested)
-guards = [
-    { offset = 0x1e0, signature = "6dbf23e9" },   # (the frame below the stack pointer)
-]
-builds.e0f3ccfa = { fn = "f_820e1d60" }
+# the hooks in src/): the choice loop's kernel does the loop with the game's exact results, or declines and the lifted
+# code runs it. Its site jumps to the loop's way out when the host did the loop. crowd.chooseEnd at that way out is check
+# mode's compare, its callback installed only with HOS_NATIVE_CROWD=check. (The capsule and neighbour routines have no
+# site: their kernels measured slower than the lift, left unwired; game/crates/crowd/README.md.)
 
 [[site]]
 name = "crowd.choose"

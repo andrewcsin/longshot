@@ -1,25 +1,24 @@
-//! `HOS_NATIVE_CROWD`: three routines of the game's Havok AI collision avoidance (the townspeople steering round
-//! obstacles and each other) on host code, bit for bit. On by default; `HOS_NATIVE_CROWD=0` runs all of them lifted.
+//! `HOS_NATIVE_CROWD`: the game's Havok AI collision avoidance (the townspeople steering round obstacles and each other)
+//! on host code, bit for bit, where it is faster than the lift. On by default; `HOS_NATIVE_CROWD=0` runs it all lifted.
 //!
 //! The pieces (the kernels are `kernels/crowd_kernels.c`, written from a behavioural spec:
 //! docs/dev/reference/native-crowd/):
 //!
 //! | piece | routine | what | hook |
 //! |---|---|---|---|
-//! | capsule | `f_820e2520` | one capsule obstacle's time to impact for each of the 128 candidate velocities (the score table), and the push out of it when the character is inside | entry, can return ([`whole`]) |
-//! | agent | `f_820e1d60` | one neighbour's time to collision for each candidate (the score table) and a penalty per candidate (the penalty table), or the push out when the two overlap | entry, can return ([`whole`]) |
+//! | capsule | `f_820e2520` | one capsule obstacle's time to impact for each of the 128 candidate velocities (the score table), and the push out of it when the character is inside | slower (191.65 against 155.54 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired: no site, no callback; its entry hook ([`whole`]) kept for the crate's tests |
+//! | agent | `f_820e1d60` | one neighbour's time to collision for each candidate (the score table) and a penalty per candidate (the penalty table), or the push out when the two overlap | slower (379.05 against 219.56 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired: no site, no callback; its entry hook ([`whole`]) kept for the crate's tests |
 //! | choose | the loop of `f_820e3140` | the 128 candidates scored, the best score of each lane kept with its group's index | a jump at the loop's set-up to its way out ([`choose`]) |
 //!
-//! What a hook hands back: what is read after it, and nothing else. A whole function: the memory it writes and its
-//! return value (x0); everything else it leaves (its scratch registers, the flags) is dead at its return (its one caller
-//! writes them before it reads them). The loop: the
-//! best scores (v21) and their indices (v28), the two registers the rest of `f_820e3140` reads (the loop writes no
-//! memory, and every other register it leaves is written again before it is read, or restored at the routine's
-//! return).
+//! What a hook hands back: what is read after it, and nothing else. A whole function (the unwired hooks): the memory it
+//! writes and its return value (x0); everything else it leaves (its scratch registers, the flags) is dead at its return
+//! (its one caller writes them before it reads them). The loop: the best scores (v21) and their indices (v28), the two
+//! registers the rest of `f_820e3140` reads (the loop writes no memory, and every other register it leaves is written
+//! again before it is read, or restored at the routine's return).
 //!
-//! Each hook is a hook site (docs/dev/reference/hooks.md): the `crowd.*` rows of `game/sites/sites.toml`. The callbacks
-//! are engine callbacks ([`callbacks`], installed at start by `game_core::engine`); `crowd.chooseEnd`, at the loop's way
-//! out, gets its own only in check mode.
+//! The wired hook is a hook site (docs/dev/reference/hooks.md): the `crowd.*` rows of `game/sites/sites.toml`. The
+//! callbacks are engine callbacks ([`callbacks`], installed at start by `game_core::engine`); `crowd.chooseEnd`, at the
+//! loop's way out, gets its own only in check mode.
 //!
 //! - `HOS_NATIVE_CROWD=0`: no callback is installed: every call runs lifted, as without this.
 //! - unset or `1`: a call on the host when its kernel can give the game's bits, else lifted. `HOS_AB` may flip it to
@@ -47,6 +46,8 @@ mod choose;
 mod ffi;
 mod layout;
 mod stats;
+// (the capsule and neighbour hooks: unwired, run by the tests alone)
+#[cfg_attr(not(test), allow(dead_code))]
 mod whole;
 
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
@@ -106,11 +107,11 @@ fn mode_at_call() -> Mode {
         let mode = mode_of(m);
         if mode != Mode::Off {
             host_sys::log::info(&format!(
-                "crowd: three routines of the collision avoidance on the host ({SWITCH}{})",
+                "crowd: the collision avoidance's choice loop on the host ({SWITCH}{})",
                 if mode == Mode::Check {
                     "=check: each call compared with the lifted code, which is kept"
                 } else {
-                    ", on by default; =0 runs them lifted"
+                    ", on by default; =0 runs it lifted"
                 }
             ));
             if mode == Mode::Check && END_MISSING.load(Relaxed) != 0 {
@@ -152,9 +153,10 @@ fn end_placed() -> bool {
 pub(crate) static STOCK: [Stock; stats::PIECES] =
     [Stock::new(&layout::CAPSULE_CODE), Stock::new(&layout::AGENT_CODE), Stock::new(&layout::CHOOSE_CODE)];
 
-/// The hooks, on from the start.
-const ENGINE: &[(&str, SiteFn)] =
-    &[("crowd.capsule", whole::on_capsule), ("crowd.agent", whole::on_agent), ("crowd.choose", choose::on_choose)];
+/// The hooks, on from the start: the choice loop alone. The capsule and neighbour routines are left unwired (slower than
+/// the lift: the module's table); their hooks ([`whole::on_capsule`], [`whole::on_agent`]) have no site and are run by
+/// the crate's tests only.
+const ENGINE: &[(&str, SiteFn)] = &[("crowd.choose", choose::on_choose)];
 
 /// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
 pub fn end() {

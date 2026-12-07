@@ -69,8 +69,6 @@ cloth.skin	core
 cloth.skinEnd	core
 cloth.bones	core
 cloth.bonesEnd	core
-crowd.capsule	core
-crowd.agent	core
 crowd.choose	core
 crowd.chooseEnd	core
 occ.raster	core

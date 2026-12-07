@@ -41,10 +41,18 @@ fn worker_host() {
     host_sys::info::set_exefs_writes(Some(vec![]));
 }
 
-/// The site's callback run on `c`, as the hook would.
+/// The unwired pieces' hooks (slower than the lift: no site, no callback), run by name here alone.
+const UNWIRED: [(&str, game_sites::SiteFn); 2] =
+    [("crowd.capsule", whole::on_capsule), ("crowd.agent", whole::on_agent)];
+
+/// The site's callback run on `c`, as the hook would (an unwired piece's hook as an installed one would run).
 fn run(site: &str, c: &mut Ctx) -> i32 {
-    let f = crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1;
-    Handler::Fn(f).run_for_test(SiteId::by_name(site).expect("a site of the table"), c)
+    let f = UNWIRED.iter().find(|(s, _)| *s == site).map(|&(_, f)| f).unwrap_or_else(|| {
+        crate::callbacks().into_iter().find(|(s, _)| *s == site).unwrap_or_else(|| panic!("{site}: no callback")).1
+    });
+    // (the hooks use the context alone: an unwired piece, which has no site, runs at the choice loop's)
+    let id = SiteId::by_name(site).unwrap_or_else(|| SiteId::by_name("crowd.choose").expect("a site of the table"));
+    Handler::Fn(f).run_for_test(id, c)
 }
 
 fn f32s(v: &[f32]) -> Vec<u8> {
@@ -161,7 +169,7 @@ fn the_switch_decides_the_callbacks() {
     assert!(crate::callbacks().is_empty(), "HOS_NATIVE_CROWD=0: no hook");
     crate::MODE.store(Mode::On as u8, Relaxed);
     let on: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
-    assert_eq!(on, ["crowd.capsule", "crowd.agent", "crowd.choose"], "the way out only in check mode");
+    assert_eq!(on, ["crowd.choose"], "the way out only in check mode");
     crate::MODE.store(Mode::Check as u8, Relaxed);
     let mut check: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
     // every crowd site of the table has its callback, and every callback names a site of the table
@@ -170,6 +178,20 @@ fn the_switch_decides_the_callbacks() {
     check.sort_unstable();
     assert_eq!(table, check);
     assert_eq!(crate::END_MISSING.load(Relaxed), 0);
+}
+
+#[test]
+fn the_slower_pieces_are_not_installed() {
+    // capsule and agent: slower than main's lift, left unwired: no site in the table, no callback in any mode
+    for m in [Mode::Off, Mode::On, Mode::Check] {
+        let _g = test_start(m);
+        let installed = crate::callbacks();
+        for (site, _) in UNWIRED {
+            assert!(SiteId::by_name(site).is_none(), "{site}: no site");
+            assert!(!installed.iter().any(|(s, _)| *s == site), "{m:?} {site}: no callback");
+            assert!(!crate::ENGINE.iter().any(|(s, _)| *s == site), "{site}: not an engine hook");
+        }
+    }
 }
 
 #[test]
@@ -999,10 +1021,11 @@ fn a_failed_snapshot_test_leaves_no_worker_running() {
     assert_eq!(live.load(Relaxed), 0, "every worker stopped and joined while the failure unwound");
 }
 
-/// A wired piece: its site, its spans, and a fresh call of it that the kernel answers.
+/// A piece's hook (the unwired ones' as [`run`] runs them): its site, its spans, and a fresh call of it that the kernel
+/// answers.
 type Wired = (Piece, &'static str, &'static [(u64, u64)], fn() -> Ctx);
 
-/// Each wired piece.
+/// Each piece's hook, wired or not.
 fn wired() -> [Wired; 3] {
     [
         (Piece::Capsule, "crowd.capsule", &crate::layout::CAPSULE_CODE, || capsule(0.2)),

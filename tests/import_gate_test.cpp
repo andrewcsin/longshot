@@ -23,6 +23,19 @@ void took(const char* who) {
     std::lock_guard lk(order_mu);
     order.push_back(who);
 }
+
+// (the gate's test hook: the background thread has looked and found nobody asking, and holds the gate's lock until its turn.
+// A replay import tries to ask right then; with the look and the turn one step, its ask cannot be in before that turn)
+std::thread late_sync;
+bool asked_between = false;
+void ask_between(import_gate::Gate& g) {
+    late_sync = std::thread([&g] {
+        import_gate::Turn t(g, false, true);
+        took("sync");
+    });
+    pause();                          // (time enough for it to ask, were the look and the turn apart)
+    asked_between = g.asking != 0;    // (the gate's lock is held here)
+}
 }  // namespace
 
 int main() {
@@ -77,6 +90,22 @@ int main() {
         bg.join();
         CHECK((order == std::vector<std::string>{"a", "b", "bg"}));
     }
+    {   // (a replay import that asks just after the background thread looked: it waits for that one import, and was never
+        // between the look and the turn, where it could ask and still lose the turn (BeanBot's L3 on #3412))
+        Gate g;
+        order.clear();
+        g.after_background_look = ask_between;
+        std::thread bg([&] {
+            Turn t(g, true, true);
+            took("bg");
+            pause();   // (the import under way: the replay's waits for it)
+        });
+        bg.join();
+        late_sync.join();
+        CHECK(!asked_between);
+        CHECK((order == std::vector<std::string>{"bg", "sync"}));
+        CHECK(g.asking == 0 && !g.held);
+    }
     {   // (off: no turn is taken, by either)
         Gate g;
         std::atomic<int> in{0};
@@ -104,7 +133,7 @@ int main() {
             bg_in = true;
         });
         bg.join();
-        CHECK(bg_in && g.asking == 0);
+        CHECK(bg_in && g.asking == 0 && !g.held);
     }
     if (failures) return 1;
     std::printf("import_gate: the background thread waits for the replay's imports; one import at a time; off takes no turn: ok\n");

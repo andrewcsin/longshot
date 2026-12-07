@@ -51,6 +51,9 @@ def source_checks(src):
         raise SystemExit("FAIL: a thread other than the background imports' marks itself as theirs")
     if "thread_local bool import_bg_thread = false;" not in memory:
         raise SystemExit("FAIL: import_bg_thread is not the thread's own")
+    # (the gate's test hook is the tests' alone: nothing in the renderer sets it)
+    if "after_background_look" in memory:
+        raise SystemExit("FAIL: vk_memory.cpp sets the import gate's test hook")
     on = block(memory, "bool import_gate_on() {")
     if 'getenv("RX_VK_IMPORT_GATE")' not in on or "!e || atoi(e) != 0" not in on:
         raise SystemExit("FAIL: import_gate_on is not RX_VK_IMPORT_GATE, on unless set to 0")

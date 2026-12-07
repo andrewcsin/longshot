@@ -160,15 +160,17 @@ int main() {
                                                 !ur::preset_env("05") && ur::dlss_preset(ur::MODEL_M, "7") == 13 &&
                                                 ur::dlss_preset(ur::MODEL_L, "") == 12);
     CHECK("preset letters", ur::preset_letter(11) == 'K' && ur::preset_letter(13) == 'M' && ur::preset_letter(0) == '0');
-    // (the K row on a card with less than 7 GB of video memory: NVIDIA's CNN, preset E; the row's text and DLSS both ask
+    // (the K row on a card with less than 9 GB of video memory: NVIDIA's CNN, preset E; the row's text and DLSS both ask
     // cnn_for_vram. 0: the card's memory not known, K)
     {
-        const uint64_t gb6 = 6ull << 30, gb7 = 7ull << 30, gb8 = 8ull << 30;
+        const uint64_t gb6 = 6ull << 30, gb8 = 8ull << 30, gb9 = 9ull << 30, gb12 = 12ull << 30;
         CHECK("preset E is 5", ur::kPresetE == 5 && ur::preset_letter(ur::kPresetE) == 'E');
         CHECK("6 GB: the K row draws E", ur::dlss_preset(ur::MODEL_K, nullptr, gb6) == 5 && ur::model_preset(ur::MODEL_K, gb6) == 5 &&
-                                             ur::cnn_for_vram(ur::MODEL_K, gb6) && ur::cnn_for_vram(ur::MODEL_K, gb7 - 1));
-        CHECK("7 GB and more, or not known: K", ur::dlss_preset(ur::MODEL_K, nullptr, gb8) == 11 &&
-                                                    ur::dlss_preset(ur::MODEL_K, nullptr, gb7) == 11 &&
+                                             ur::cnn_for_vram(ur::MODEL_K, gb6));
+        CHECK("8 GB: the K row draws E", ur::dlss_preset(ur::MODEL_K, nullptr, gb8) == 5 && ur::cnn_for_vram(ur::MODEL_K, gb8) &&
+                                             ur::cnn_for_vram(ur::MODEL_K, gb9 - 1));
+        CHECK("9 GB and more (12 GB), or not known: K", ur::dlss_preset(ur::MODEL_K, nullptr, gb12) == 11 &&
+                                                    ur::dlss_preset(ur::MODEL_K, nullptr, gb9) == 11 &&
                                                     ur::dlss_preset(ur::MODEL_K, nullptr, 0) == 11 && !ur::cnn_for_vram(ur::MODEL_K, 0));
         CHECK("6 GB: M, L and NVIDIA's default as chosen", ur::dlss_preset(ur::MODEL_M, nullptr, gb6) == 13 &&
                                                                ur::dlss_preset(ur::MODEL_L, nullptr, gb6) == 12 &&

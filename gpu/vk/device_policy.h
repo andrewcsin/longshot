@@ -730,7 +730,7 @@ struct DevicePolicy {
     // Linux's memory hold caps the texture budget only on an integrated GPU, whose textures are that memory. No switch.
     // Site (texture_frame), step 3
     bool linux_hold_caps_budget = false;
-    // DLSS's model K row draws with the CNN preset E on a card under 7 GB (upscaler_rows.h cnn_for_vram). RX_VK_DLSS_PRESET.
+    // DLSS's model K row draws with the CNN preset E on a card under 9 GB (upscaler_rows.h cnn_for_vram). RX_VK_DLSS_PRESET.
     // Site (vk_dlss.cpp, gpu/vk/settings/), step 2
     bool dlss_cnn = false;
     // The Quality preset Auto (this PC)'s tier, 1 Minimum to 5 Ultra (auto_settings.h tier_of): by the heap, Minimum on an

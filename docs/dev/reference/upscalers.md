@@ -180,7 +180,7 @@ applies at once: the feature is made again.
 
 | Row (saved value) | Preset |
 |---|---|
-| Transformer (K) (0, default) | K; E on a card with less than 7 GB of video memory (`cnn_for_vram`), the row then saying why |
+| Transformer (K) (0, default) | K; E on a card with less than 9 GB of video memory (`cnn_for_vram`), the row then saying why |
 | Transformer 2 (M) (1) | M |
 | Transformer 2 (L) (2) | L |
 | NVIDIA default (3) | `0`: the runtime picks per mode, so a runtime update can change it |

@@ -43,6 +43,9 @@ fixture replays the queue when a case says, as the render thread does behind the
   - release-pushed: the release comes right after the push (the fixture's back end, after a push), the replay already past
     it, before the submit marks the recording: not let go then (the mark would land after the free), and let go at the next
     walk of the dead list once the mark settled, though the replay has not moved since.
+  - unheld: HOS_NVN_DEFER_COPY=0, the arrays rewritten while the first submission waits: the second rewrites the recording in
+    place without holding it, so after its push it does not read the recording's mark (counted by the fixture): a release once
+    the replay passed both could have let it go, as on main, where the push is a submit's last access.
   - twice: one submission names the recording twice; right after its push the replay passes it and the game releases the
     recording. The submission marks the recording at its first only: a second compare-and-swap of its mark, which then holds no
     token (counted by the fixture), could come after a walk of the dead list had let it go.
@@ -73,7 +76,7 @@ Broken builds, one per change, each must fail its case: a recording another subm
 (concurrent-same); the submit's lock left out (concurrent-write); how far the replay is read under that lock (resubmit); a
 game's recording let go at its release's after alone (release-held, release-submitting, release-pushed); a dead recording whose
 mark had not settled looked at again only once the replay moves (release-pushed); a recording twice in a submission marked at
-both (twice); the copies not let go at a submission that makes one (concurrent); the inlined bind charged its
+both (twice); a recording rewritten in place without its token marked (unheld); the copies not let go at a submission that makes one (concurrent); the inlined bind charged its
 whole record (inline); a first submit's binds not resolved (first); every handle's recording marked, a copy's too (settle); a copy's submission marking its recording (copied); a held mark read as outstanding while anything is held (held-settle) or as the last flush's (held-behind); the bind after a release not noted, let go while still
 bound, or kept after a null bind (program-released); a program bound at its release not noted, or a null bind not recorded
 (program); a program bound on a game queue's state not counted (program-queue). The present's call of release_rebound is checked in the source.
@@ -565,6 +568,22 @@ int main(int argc, char **argv) {
         if (!fails) std::printf("PASS: %s: a recording released before its mark is let go at the walk after it settled\n", k);
         return fails ? 1 : 0;
     }
+    if (!std::strcmp(k, "unheld")) {   // (HOS_NVN_DEFER_COPY=0: rewritten in place while the first waits, not held)
+        static uint64_t r;
+        fx_arrays(1);
+        r = fx_recording();
+        fx_submit(r);
+        fx_arrays(2);
+        fx_pushed_then = [] { fx_watch_mark(r); };   // (from the second push on, an access to its mark that holds no token counts)
+        fx_submit(r);
+        CHECK(fx_pushed == 2, "FAIL: %llu submissions pushed, not 2", (unsigned long long)fx_pushed);
+        int n = 0;
+        CHECK(fx_job(1, &n)[0] == r, "FAIL: the second submission replays a copy, though HOS_NVN_DEFER_COPY=0");
+        CHECK(fx_late_marks() == 0, "FAIL: own: the second submission read the recording's mark after its push though it did not "
+              "hold it (%ld times): a release once the replay passed both could have let it go", fx_late_marks());
+        if (!fails) std::printf("PASS: %s: a recording rewritten in place without its token is not read after the push\n", k);
+        return fails ? 1 : 0;
+    }
     if (!std::strcmp(k, "twice")) {   // (one submission names the recording twice; released right after the push)
         static uint64_t r;
         fx_arrays(1);
@@ -838,6 +857,7 @@ CASES = [
     ("release-submitting", {}, True, None, None),
     ("release-pushed", {}, True, None, None),
     ("twice", {}, True, None, None),
+    ("unheld", {"HOS_NVN_DEFER_COPY": "0"}, True, "submitted again", None),
     ("inline", {}, True, None, None),
     ("inline", {"HOS_NVN_PROG_COPY": "0"}, True, None, None),
 ]
@@ -854,11 +874,13 @@ BROKEN = [
      ["release-held", "release-submitting", "release-pushed"]),
     ("const uint64_t again = at == ~0ull ? done : at;", "const uint64_t again = at == ~0ull ? done + 1 : at;", ["release-pushed"]),
     ("if (!first) continue;", "(void)first;", ["twice"]),
-    ("        if (made[i]) continue;   /* (a copy's: its recording is not read again once copied) */\n", "", ["copied"]),
+    ("        *made = 2;\n", "", ["unheld"]),
+    ("        if (made[i]) continue;   /* (a copy's, or not held: its recording is not read again after the push) */\n", "",
+     ["copied", "unheld"]),
     ("    free_dead_copies(1);\n", "", ["concurrent"]),
     ("if (hd.op == NOP_BIND_PROGRAM) hw -=", "if (0) hw -=", ["inline"]),
     ("const int same = queued && !resolve_deferred(p, 0);", "const int same = !queued || !resolve_deferred(p, 0);", ["first"]),
-    ("        if (made[i]) continue;   /* (a copy's: its recording is not read again once copied) */\n        uint64_t o = tok;"
+    ("        if (made[i]) continue;   /* (a copy's, or not held: its recording is not read again after the push) */\n        uint64_t o = tok;"
      "   /* (a HOS_NVN_DEFER_COPY=0 one: not tok) */\n"
      "        __atomic_compare_exchange_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);",
      "        __atomic_store_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, to, __ATOMIC_RELEASE);", ["settle"]),
@@ -965,6 +987,10 @@ def main():
         host_o, replay_o = cc("host.c", host), cc("replay.cpp", replay)
         exes = {"host": link("host", [host_o, replay_o])}
         runs = [(c, e, p, n, v, "host") for c, e, p, n, v in CASES]
+        case_env = {}   # (a broken build runs a case with its passing entry's switches: HOS_NVN_HOLD=1, HOS_NVN_DEFER_COPY=0)
+        for c, e, p, _, _ in CASES:
+            if p:
+                case_env.setdefault(c, e)
         for i, (old, new, cases) in enumerate(BROKEN):
             if host.count(old) + replay.count(old) != 1:
                 raise SystemExit("test_nvn_submit_own: a broken build's anchor is not in the cut sources once: %r" % old)
@@ -972,7 +998,7 @@ def main():
             objs = ([cc("broken%d.c" % i, host.replace(old, new)), replay_o] if old in host
                     else [host_o, cc("broken%d.cpp" % i, replay.replace(old, new))])
             exes[name] = link("broken%d" % i, objs)
-            runs += [(c, {"HOS_NVN_HOLD": "1"} if "held" in c.split("-") else {}, False, None, None, name) for c in cases]
+            runs += [(c, case_env[c], False, None, None, name) for c in cases]
         for case, env_set, passes, need, never, build in runs:
             env = {k: v for k, v in os.environ.items() if k not in SWITCHES}
             env.update(env_set)

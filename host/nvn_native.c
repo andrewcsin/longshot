@@ -1175,7 +1175,7 @@ static int sync_log(void) {   /* (the first 30000 calls; HOS_NVN_SYNC_LOG=<n>: f
    flashed as walls for a frame, we thought; measured, holding made them far more frequent (61 vs 0-9 in a 60 s drive):
    MKW writes some of a frame's data in place right after its submit, as the console's GPU has read it by then. Off by
    default; HOS_NVN_HOLD=1: held. */
-typedef struct { int n; uint64_t h[64]; int made[64]; } held_submit;   /* (made: the copies submit_handle made) */
+typedef struct { int n; uint64_t h[64]; int made[64]; } held_submit;   /* (made: as submit_handle set it) */
 static held_submit held[256];
 static volatile LONG nheld;   /* (written under held_lock; read without it atomically: held_flush, held_count) */
 static SRWLOCK held_lock = SRWLOCK_INIT;   /* (made statically: two queues' first submits or flushes may come at once) */
@@ -2753,8 +2753,8 @@ static int resolve_deferred(uint8_t *p, int write) {
     }
 }
 /* The handle the submission tok replays: h with its deferred binds read now, held by tok (on its mark) until submitted marks
-   it, or (*made) a copy of its recording when an earlier submission of h may still wait for the replay and the arrays changed
-   since, or another submission holds h. A copy is a handle of the host's alone (not in the live set); copies_after lets it go
+   it, or (*made 1) a copy of its recording when an earlier submission of h may still wait for the replay and the arrays changed
+   since, or another submission holds h (*made 2, HOS_NVN_DEFER_COPY=0: h rewritten in place, not held, so not marked). A copy is a handle of the host's alone (not in the live set); copies_after lets it go
    once the replay passes this submit. (resolve_lock held; the line for the log into why. done: how far the replay is, ~0 not
    read yet: 0 is returned, nothing changed, when it is needed) */
 static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, uint64_t done, char *why, size_t cap) {
@@ -2792,6 +2792,7 @@ static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, uint64_t don
     }
     if (!defer_copy_on) {   /* (not held: this submission does not mark it) */
         resolve_deferred(p, 1);
+        *made = 2;
         return h;
     }
     uint8_t *copy = flatten(p, (size_t)pre->bytes - sizeof *pre);
@@ -2819,12 +2820,12 @@ static uint64_t submit_handle(uint64_t h, uint64_t tok, int *made) {
    copies here: the originals go at those (their after and their own mark) */
 static void copies_after(const uint64_t *h, const int *made, int n, uint64_t after) {
     int any = 0;
-    for (int i = 0; i < n; i++) any |= made[i];
+    for (int i = 0; i < n; i++) any |= made[i] == 1;
     if (!any) return;
     AcquireSRWLockExclusive(&copy_lock);
     free_dead_copies(1);
     for (int i = 0; i < n; i++)
-        if (made[i]) dead_copy_add((copy_prefix *)(uintptr_t)h[i] - 1, after, 1);
+        if (made[i] == 1) dead_copy_add((copy_prefix *)(uintptr_t)h[i] - 1, after, 1);
     ReleaseSRWLockExclusive(&copy_lock);
 }
 /* The mark of each recording the submission tok holds (to: its push, or its flush's), so another submission sees whether the
@@ -2836,7 +2837,7 @@ static void mark_held(const uint64_t *own, const int *made, int n, uint64_t tok,
         int first = 1;   /* (a recording twice here is marked at its first only: once marked, a release may let it go) */
         for (int j = 0; j < i; j++) first &= made[j] || own[j] != own[i];
         if (!first) continue;
-        if (made[i]) continue;   /* (a copy's: its recording is not read again once copied) */
+        if (made[i]) continue;   /* (a copy's, or not held: its recording is not read again after the push) */
         uint64_t o = tok;   /* (a HOS_NVN_DEFER_COPY=0 one: not tok) */
         __atomic_compare_exchange_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
     }

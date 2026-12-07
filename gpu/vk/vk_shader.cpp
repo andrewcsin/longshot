@@ -1221,7 +1221,7 @@ std::unordered_map<uint64_t, std::vector<SharedCode>> codes;                    
 /// bytes read at the release on the game's thread (program_keep), and their code lowered, or the code the draws before the
 /// release made (program_released). codes_of takes it, not the program's memory, which the game may have written since: a
 /// recording made before the release and replayed after it draws with the program as it was. Let go at a present once no live
-/// recording binds the program (program_kept_drop)
+/// recording binds the program and no queue's state has it bound (program_kept_drop)
 struct Kept {
     std::vector<StageBytes> bytes;
     std::vector<SharedCode> lowered;
@@ -1287,10 +1287,14 @@ const Shader::Profile& profile_graphics(VkShaderStageFlags stage) {
 
 const std::vector<SharedCode>& codes_of(const NvnState& s) {
     auto& v = codes[s.prog.serial];
-    if (v.empty() && !kept_codes(s.prog.serial, v))
+    if (v.empty() && !kept_codes(s.prog.serial, v)) {
         for (uint32_t i = 0; i < s.prog.nstage && i < 6; i++) {
             if (auto code = read_live_code(s.prog.sd[i])) v.push_back(std::move(code));
         }
+        // (released during that read, on the game's thread: the game may have written the memory since; the bytes read at
+        // the release, then)
+        if (std::vector<SharedCode> k; kept_codes(s.prog.serial, k)) v = std::move(k);
+    }
     return v;
 }
 
@@ -3044,9 +3048,10 @@ void program_keep(const nvn_prog* p) {
         logf("vk: program serial %llx released while a recording binds it: its code kept (%zu bytes; %zu programs kept now) (%lld)",
              (unsigned long long)p->serial, bytes, now, (long long)i);
 }
-void program_kept_drop() {
+void program_kept_drop(bool (*bound)(uint64_t serial)) {
     std::lock_guard lk(kept_mu);
-    for (auto it = kept.begin(); it != kept.end();) it = host->nvn_program_bound(it->first) ? std::next(it) : kept.erase(it);
+    for (auto it = kept.begin(); it != kept.end();)
+        it = host->nvn_program_bound(it->first) || bound(it->first) ? std::next(it) : kept.erase(it);
 }
 
 // ---- (longshot) A guest program as the game makes it (nvnProgramSetShaders), before any draw: vk_programs.cpp. Its stages are

@@ -1466,7 +1466,7 @@ void release_rebound() {
     for (auto it = rebound.begin(); it != rebound.end();)
         if (bound_now(it->first)) ++it;
         else program_released(&it->second), it = rebound.erase(it);
-    program_kept_drop();   // (and the released programs' code no live recording binds any more: program_keep)
+    program_kept_drop(bound_now);   // (and the released programs' code no live recording or queue's state binds: program_keep)
 }
 template <class T>
 T payload(const uint8_t* a, uint32_t bytes) {

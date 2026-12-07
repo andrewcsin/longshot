@@ -426,7 +426,7 @@ static std::mutex replay_mu;
 static int fx_erased;   // (program_released's: the program codes let go)
 static uint64_t fx_erased_serial;
 static void program_released(const nvn_prog *p) { fx_erased++, fx_erased_serial = p->serial; }
-static void program_kept_drop() {}   // (HOS_NVN_PROG_KEEP's kept code: tests/test_nvn_program_keep.py)
+static void program_kept_drop(bool (*)(uint64_t)) {}   // (HOS_NVN_PROG_KEEP's kept code: tests/test_nvn_program_keep.py)
 struct State {
     nvn_prog prog{};
     bool has_prog = false;

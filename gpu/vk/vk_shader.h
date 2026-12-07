@@ -240,7 +240,7 @@ void program_released(const nvn_prog* p);
 /// (MkwVkHost::nvn_program_bound), for that recording's draws after the release (codes_of); program_kept_drop, at a present,
 /// lets them go once none does
 void program_keep(const nvn_prog* p);
-void program_kept_drop();
+void program_kept_drop(bool (*bound)(uint64_t serial));   // (bound: a queue's state has the program bound)
 /// (longshot) A guest program as the game makes it (nvnProgramSetShaders), before any draw (vk_programs.cpp): its stages' code keys
 /// as Program::codes has them (vertex or mesh, fragment, task, the header-only stage; a compute program's stage in codes[0]),
 /// read from the game's memory now and hashed, nothing lowered. ok: it has a stage a draw or dispatch can use

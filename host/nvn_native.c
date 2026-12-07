@@ -1614,7 +1614,9 @@ static volatile LONG64 copy_bytes;
 /* (cls: its pool class; queued: the latest submission that replays it itself, which the replay must pass, 0 before its first;
    held (HOS_NVN_HOLD), HELD_MARK | the number of the flush that pushes it; from a submission's resolve to its mark, its token
    (SUBMIT_MARK | n): submit_handle, submitted) */
-typedef struct { uint64_t *progs; uint64_t nprogs, magic, bytes, cls, queued; } copy_prefix;   /* (progs: flatten's) */
+typedef struct { uint64_t magic, bytes; uint32_t cls, nprogs; uint64_t queued; } copy_prefix;   /* (nprogs: flatten's) */
+/* (HOS_NVN_PROG_KEEP) the serials of the programs a copy binds, nprogs of them, after its records (flatten) */
+static const uint64_t *copy_progs(const copy_prefix *p) { return (const uint64_t *)((const uint8_t *)p + p->bytes); }
 /* released copies wait until the replay passed every submit made before their release (the replay runs behind) */
 typedef struct { copy_prefix *p; uint64_t after; int own; } dead_copy;   /* (own: a copy submit_handle made, no game handle) */
 static dead_copy *dead;
@@ -1728,7 +1730,7 @@ static void free_dead_copies(int own_only) {   /* (copy_lock held; own_only: sub
         const uint64_t at = mark > dead[i].after ? mark : dead[i].after;
         if (at <= done && (dead[i].own || !own_only)) {
             InterlockedAdd64(&copy_bytes, -(LONG64)(dead[i].p->bytes + dead[i].p->nprogs * 8));
-            progs_count(dead[i].p->progs, dead[i].p->nprogs, -1);
+            progs_count(copy_progs(dead[i].p), dead[i].p->nprogs, -1);
             pool_put(dead[i].p, (unsigned)dead[i].p->cls);
             dead[i] = dead[--ndead];
         } else {
@@ -1867,9 +1869,8 @@ static uint8_t *flatten(const uint8_t *p, size_t n, const uint64_t *progs, size_
     uint8_t *out = (uint8_t *)pool_get(sizeof(copy_prefix) + n + nprogs * 8, &cls, "native NVN: recording copy");
     memcpy(out + sizeof(copy_prefix), p, n);
     copy_prefix *pre = (copy_prefix *)out;
-    pre->progs = (uint64_t *)(out + sizeof(copy_prefix) + n);   /* (n: whole records, 8-byte aligned) */
-    pre->nprogs = nprogs;
-    if (nprogs) memcpy(pre->progs, progs, nprogs * 8);
+    pre->nprogs = (uint32_t)nprogs;
+    if (nprogs) memcpy(out + sizeof(copy_prefix) + n, progs, nprogs * 8);   /* (copy_progs; n: whole records, 8-byte aligned) */
     pre->cls = cls;
     pre->magic = COPY_MAGIC;
     pre->bytes = sizeof(copy_prefix) + n;
@@ -1989,7 +1990,7 @@ static void inline_recording(nvn_cmd *o, uint64_t h) {
     cmd_rec *r = cmd_host(o);
     cmd_reserve_rec(r, n);
     memcpy(r->cur, (const uint8_t *)(uintptr_t)h + 8, n);
-    for (uint64_t i = 0; i < pre->nprogs; i++) rec_prog(r, pre->progs[i]);   /* (its program binds are the caller's now) */
+    for (uint32_t i = 0; i < pre->nprogs; i++) rec_prog(r, copy_progs(pre)[i]);   /* (its program binds are the caller's now) */
     size_t hw = n;   /* (longshot) a program bind's record carries the program: charged as its pointer record, as at the bind */
     for (size_t at = 0; at + 8 <= n;) {
         nvn_op_hdr hd;
@@ -2842,8 +2843,11 @@ static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, uint64_t don
         *made = 2;
         return h;
     }
-    uint8_t *copy = flatten(p, (size_t)pre->bytes - sizeof *pre, pre->progs, pre->nprogs);
-    progs_count(pre->progs, pre->nprogs, 1);   /* (the copy binds them too: it may outlive its recording) */
+    uint8_t *copy = flatten(p, (size_t)pre->bytes - sizeof *pre, copy_progs(pre), pre->nprogs);
+    /* (the copy binds them too, and may outlive its recording: counted from its own list, as free_dead_copies lets them go; the
+       recording may be let go once copied) */
+    const copy_prefix *cp = (const copy_prefix *)copy - 1;
+    progs_count(copy_progs(cp), cp->nprogs, 1);
     resolve_deferred(copy, 1);
     *made = 1;
     return (uint64_t)(uintptr_t)copy;

@@ -11,10 +11,13 @@ The same fixture also runs hos_mem_region, the control bridge's bound on guest m
 edges: a range a byte past its end, of no bytes, wrapping past 2^64, or in a freed region answers no class.
 
 The fixture is host/hos_mem.c as it is, built over a 1 MB window at the top of the guest space with stand-ins for what
-it calls, and svc UnmapPhysicalMemory's case cut out of host/hos_svc.c. For each of the three paths
-(nn::os::FreeMemoryPages, a freed address region's discard_pages, svc UnmapPhysicalMemory), the pages are also known as given
-back (hos_pages_given_back: a copy of them is not the game's bytes, nvn_gpu_snapshot), marked before they are zeroed, until they
-are mapped again (AllocateMemoryPages, a new region), and:
+it calls, and svc SetHeapSize's, MapPhysicalMemory's and UnmapPhysicalMemory's cases cut out of host/hos_svc.c. For each of the
+three paths (nn::os::FreeMemoryPages, a freed address region's discard_pages, svc UnmapPhysicalMemory), the pages are also known as
+given back (hos_pages_given_back: a copy of them is not the game's bytes, nvn_gpu_snapshot), marked while they still hold the
+game's bytes (the mark itself looked at), until they are mapped again (AllocateMemoryPages, a new region, svc MapPhysicalMemory
+when it maps); a smaller heap (nn::os::SetMemoryHeapSize, svc SetHeapSize) gives its tail back and a larger one maps it again.
+Given back are the pages wholly in a range, not those a range not on page edges only touches; a map of no bytes maps no page; a
+mark that finds no memory for its leaf answers every range given back. And:
 
 - imported: every page of the range reads zero, every one of them is marked, none outside it is, and each mark was made
   after its page's bytes were written (a mark the capture takes before the bytes land is a write nobody hears of);
@@ -55,7 +58,7 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define RET(v) (c->x[0] = (uint64_t)(v))
 #define HOS_SYSTEM_BASE 0x01000000ULL
 #define HOS_SYSTEM_END 0x07000000ULL
-#define HOS_HEAP_BASE 0x1000000000ULL
+#define HOS_HEAP_BASE WIN_BASE   /* (the heap at the window's bottom: its tail given back is read here) */
 #define HOS_GUEST_SPACE (1ULL << 39)
 #define HOS_SPACE_END 0x8000000000ULL
 #define WIN_BYTES 0x100000ULL
@@ -89,12 +92,10 @@ COMMON_H = r'''
 _Alignas(4096) uint8_t win[WIN_BYTES];
 static uint8_t marks[WIN_PAGES];
 static int marked_before_write;   /* (a page marked while it still held the bytes from before the free) */
-static int (*given_probe)(uint64_t a, uint64_t n);   /* (hos_pages_given_back, while a case watches the order) */
-static int zeroed_before_given;   /* (a page zeroed at a free before it was marked given back) */
+static int gave_calls, gave_stale = 1;   /* (marks of pages given back: how many, and each made while the bytes were the game's) */
 void test_written(const void *p, size_t n) {
     const uint64_t a = (uint64_t)((const uint8_t *)p - win);
     if (!n || (const uint8_t *)p < win || a >= WIN_BYTES) return;
-    if (given_probe && !given_probe(WIN_BASE + a, n)) zeroed_before_given = 1;
     for (uint64_t q = a >> 12; q <= (a + n - 1) >> 12 && q < WIN_PAGES; q++) {
         marks[q] = 1;
         if (win[q << 12] || win[(q << 12) + 0xFFF]) marked_before_write = 1;
@@ -111,7 +112,7 @@ int rx_guest_imported(uint64_t lo, uint64_t hi) {
 static void stale(uint64_t a, uint64_t n) {
     memset(GP(a), 0xAB, (size_t)n);
     memset(marks, 0, sizeof marks);
-    marked_before_write = 0, zeroed_before_given = 0;
+    marked_before_write = 0, gave_calls = 0, gave_stale = 1;
 }
 static int bytes_are(uint64_t a, uint64_t n, uint8_t v) {
     const uint8_t *p = (const uint8_t *)GP(a);
@@ -160,11 +161,59 @@ int hos_vcore_away(void) { cores_away++; return 1; }
 void hos_vcore_back(void) { cores_away--; }
 const char hos_main_build_id[] = "test";
 uint32_t hos_output_size(int height) { return height ? 720 : 1280; }
+/* (hos_mem.c's given_back_locked calls it first: a mark of pages given back, and whether their bytes are still the game's) */
+static void test_given(uint64_t a, uint64_t n, int back) {
+    if (back && n) gave_calls++, gave_stale &= !hos_guest_range(a, n) || bytes_are(a, n, 0xAB);
+}
+static int fx_calloc_fail;   /* (hos_mem.c's next calloc fails) */
+void *fx_calloc(size_t k, size_t s) {
+    if (fx_calloc_fail) return fx_calloc_fail = 0, (void *)0;
+    return calloc(k, s);
+}
+#if defined(_WIN32)
+#include <windows.h>   /* (hos_mem.c's, before calloc is the stand-in) */
+#endif
+#define calloc(k, s) fx_calloc((k), (s))
 #include "hos_mem.c"
 int main(void) {
     Ctx c = {{0}};
     const uint64_t a = WIN_BASE + 0x10000, n = 0x8000;   /* (eight pages, above 4 GB: FreeMemoryPages' own branch) */
-    given_probe = hos_pages_given_back;
+
+    /* the first mark in a GB finds no memory for its leaf: no mark lost, every range answers given back */
+    fx_calloc_fail = 1;
+    hos_pages_mark_given_back(a, 0x1000, 1);
+    CHECK(hos_pages_given_back(a + n, 0x1000) && hos_pages_given_back(WIN_BASE, 1));
+    given_lost = 0;                       /* (hos_mem.c's: the checks below start over) */
+
+    /* a heap: a smaller one gives back the pages wholly past its end, marked before they are zeroed; a larger one maps them again */
+    c.x[0] = 0x8000;
+    imp__ZN2nn2os17SetMemoryHeapSizeEm(&c);
+    CHECK(c.x[0] == 0);
+    stale(HOS_HEAP_BASE, 0x8000);
+    c.x[0] = 0x2000;
+    imp__ZN2nn2os17SetMemoryHeapSizeEm(&c);
+    CHECK(c.x[0] == 0 && bytes_are(HOS_HEAP_BASE + 0x2000, 0x6000, 0));
+    CHECK(hos_pages_given_back(HOS_HEAP_BASE + 0x2000, 0x6000) && !hos_pages_given_back(HOS_HEAP_BASE, 0x2000));
+    CHECK(gave_calls == 1 && gave_stale);
+    c.x[0] = 0x1800;                      /* (inside a page: the page with the heap's last bytes stays the game's) */
+    imp__ZN2nn2os17SetMemoryHeapSizeEm(&c);
+    CHECK(c.x[0] == 0 && !hos_pages_given_back(HOS_HEAP_BASE + 0x1000, 0x800));
+    c.x[0] = 0x5000;
+    imp__ZN2nn2os17SetMemoryHeapSizeEm(&c);
+    CHECK(c.x[0] == 0 && !hos_pages_given_back(HOS_HEAP_BASE, 0x5000) && hos_pages_given_back(HOS_HEAP_BASE + 0x5000, 0x3000));
+
+    /* a free not on page edges gives back the one page wholly in it; a map of no bytes maps no page again */
+    stale(a, n);
+    imported_answer = 1;
+    c.x[0] = a + 1, c.x[1] = 0x2000;
+    imp__ZN2nn2os15FreeMemoryPagesEmm(&c);
+    CHECK(c.x[0] == 0);
+    CHECK(!hos_pages_given_back(a, 0x1000) && hos_pages_given_back(a + 0x1000, 0x1000) && !hos_pages_given_back(a + 0x2000, 0x1000));
+    hos_pages_mark_given_back(a + 0x1001, 0, 0);
+    CHECK(hos_pages_given_back(a + 0x1000, 0x1000));
+    c.x[0] = a, c.x[1] = n;
+    imp__ZN2nn2os19AllocateMemoryPagesEmm(&c);
+    CHECK(c.x[0] == 0 && !hos_pages_given_back(a, n));
 
     /* nn::os::FreeMemoryPages over pages the renderer imported: zeroed in place, and the renderer told */
     stale(a, n);
@@ -178,11 +227,9 @@ int main(void) {
     CHECK(!marked_before_write);          /* (the bytes first, then the mark) */
     CHECK(hos_pages_given_back(a, n) && hos_pages_given_back(a + n - 1, 1));   /* (given back: a copy of them is no code) */
     CHECK(!hos_pages_given_back(a - 0x1000, 0x1000) && !hos_pages_given_back(a + n, 0x1000));
-    CHECK(!zeroed_before_given);          /* (marked given back before the zeros: a copy that ends after them sees it) */
+    CHECK(gave_calls == 1 && gave_stale); /* (marked given back before the zeros: a copy that ends after them sees it) */
     c.x[0] = a, c.x[1] = n;
-    given_probe = NULL;                   /* (new pages: marked written, not given back) */
     imp__ZN2nn2os19AllocateMemoryPagesEmm(&c);
-    given_probe = hos_pages_given_back;
     CHECK(c.x[0] == 0);
     CHECK(!hos_pages_given_back(a, n));   /* (mapped again: the game's) */
 
@@ -214,7 +261,7 @@ int main(void) {
     CHECK(!marked_before_write);
     CHECK(discards == 0);                 /* (no hole punched under the import) */
     CHECK(cores_away == 0);               /* (the core given up for the discard is taken again) */
-    CHECK(hos_pages_given_back(r, size) && !zeroed_before_given);
+    CHECK(hos_pages_given_back(r, size) && gave_calls == 1 && gave_stale);
 
     /* and not imported: discarded, not marked */
     const uint64_t r2 = hos_region_alloc(size, 0x10000);
@@ -248,7 +295,7 @@ int main(void) {
     hos_region_free(r4);
     CHECK(hos_mem_region(lo, 8) == 0);
     printf("PASS: FreeMemoryPages and a freed region zero imported pages in place and mark them written\n");
-    printf("PASS: pages given back are known as given back (marked before the zeros) until mapped again\n");
+    printf("PASS: pages given back are known as such (whole pages, marked before the zeros, a heap's tail too) until mapped again\n");
     printf("PASS: the control bridge's memory bound answers a range wholly in one region, and none past it\n");
     return 0;
 }
@@ -276,6 +323,13 @@ static int given_calls, given_back_arg, given_while_stale;   /* (hos_mem.c's hos
 static uint64_t given_at, given_n;
 static void hos_pages_mark_given_back(uint64_t a, uint64_t n, int back) {
     given_calls++, given_at = a, given_n = n, given_back_arg = back, given_while_stale = bytes_are(a, n, 0xAB);
+}
+static uint64_t hos_heap_size;
+int hos_heap_size_fits(uint64_t size) { return size <= 0x10000; }
+static int commit_ok = 1;
+int hos_commit(uint64_t addr, uint64_t size) {
+    (void)addr, (void)size;
+    return commit_ok;
 }
 static int VirtualFree(void *p, SIZE_T n, int how) {
     (void)p, (void)n, (void)how;
@@ -334,7 +388,29 @@ int main(void) {
     CHECK(c.x[0] == 0xCA01);
     CHECK(decommits == 1);
     CHECK(given_calls == 2);              /* (refused: nothing given back) */
+
+    /* svc MapPhysicalMemory: the pages mapped again are the game's; a map that failed maps none */
+    commit_ok = 0;
+    c.x[0] = a, c.x[1] = n;
+    svc(&c, 0x2C);
+    CHECK(given_calls == 2 && !page_change_active);
+    commit_ok = 1;
+    c.x[0] = a, c.x[1] = n;
+    svc(&c, 0x2C);
+    CHECK(c.x[0] == R_OK && given_calls == 3 && given_at == a && given_n == n && given_back_arg == 0);
+
+    /* svc SetHeapSize, as nn::os::SetMemoryHeapSize: a smaller heap gives its tail back, a larger one maps it again */
+    hos_heap_size = 0x8000;
+    c.x[0] = 0, c.x[1] = 0x2000;
+    svc(&c, 0x01);
+    CHECK(c.x[0] == R_OK && hos_heap_size == 0x2000);
+    CHECK(given_calls == 4 && given_at == HOS_HEAP_BASE + 0x2000 && given_n == 0x6000 && given_back_arg == 1);
+    c.x[0] = 0, c.x[1] = 0x5000;
+    svc(&c, 0x01);
+    CHECK(c.x[0] == R_OK && hos_heap_size == 0x5000);
+    CHECK(given_calls == 5 && given_at == HOS_HEAP_BASE + 0x2000 && given_n == 0x3000 && given_back_arg == 0);
     printf("PASS: svc UnmapPhysicalMemory zeroes imported pages in place and marks them written\n");
+    printf("PASS: svc MapPhysicalMemory (when it maps) and SetHeapSize mark the pages mapped again and given back\n");
     return 0;
 }
 '''
@@ -351,9 +427,16 @@ def main():
     helpers = "".join(block(hos, marker) + "\n" for marker in ("static inline void hos_guest_fill(",
                                                                 "static inline void hos_guest_copy(") if marker in hos)
     svc = (ROOT / "host" / "hos_svc.c").read_text(encoding="utf-8")
-    case = between(svc, "case 0x2D:", "case 0x1F:")
+    case = between(svc, "case 0x01:", "case 0x02:") + between(svc, "case 0x2C:", "case 0x1F:")
+    mem = (ROOT / "host" / "hos_mem.c").read_text(encoding="utf-8")
+    mark = "static void given_back_locked(uint64_t a, uint64_t n, int back) {\n"
+    if mark not in mem:
+        sys.exit("FAIL: host/hos_mem.c keeps no pages given back (given_back_locked)")
+    # (the mark itself looked at: a free that zeroes first and marks after fails, whatever HOS_WRITTEN sees)
+    mem = mem.replace(mark, mark + "    test_given(a, n, back);\n", 1)
 
-    env = {k: v for k, v in os.environ.items() if k != "HOS_KEEP_FREED_PAGES"}   # (the switch that keeps freed pages)
+    # (no switch of the caller's: HOS_KEEP_FREED_PAGES keeps freed pages, HOS_PAGES_LIMIT refuses pages past the console's)
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("HOS_")}
     with tempfile.TemporaryDirectory(prefix="host-free-marks-") as tmp:
         tmp = Path(tmp)
         (tmp / "hos.h").write_text(HOS_H.replace("@HELPERS@", helpers), encoding="utf-8")
@@ -364,7 +447,7 @@ def main():
         # (hos_mem.c's host/game_settings.h: no game here, every setting its Auto)
         (tmp / "game_settings.h").write_text("#define HOS_SETTING_START(field, otherwise) (otherwise)\n", encoding="utf-8")
         # (beside the stand-in hos.h: an include in quotes looks in the including file's folder first)
-        (tmp / "hos_mem.c").write_text((ROOT / "host" / "hos_mem.c").read_text(encoding="utf-8"), encoding="utf-8")
+        (tmp / "hos_mem.c").write_text(mem, encoding="utf-8")
         (tmp / "mem.c").write_text(MEM_FIXTURE, encoding="utf-8")
         (tmp / "svc.c").write_text(SVC_FIXTURE.replace("@CASE@", case), encoding="utf-8")
         for name in ("mem", "svc"):

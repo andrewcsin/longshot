@@ -40,18 +40,25 @@ static int64_t pages_count_locked(uint64_t addr, uint64_t size, int map);
    still read: Linux keeps the window mapped and zeroes it, and pages under a Vulkan import stay committed, zeroed, on either
    system. So a read that succeeds is no proof the game still keeps bytes there: hos_pages_given_back answers for a range (the
    renderer's copy of a released program's code, nvn_native.c nvn_gpu_snapshot). Marked before the pages are zeroed or handed to
-   the system, so a copy that ends after that sees the mark. A bit a 4 KB page, kept a GB of the window at a time (a GB with none
-   given back has no leaf) */
+   the system, so a copy that ends after that sees the mark. Given back: the pages wholly in the range (a free and a smaller heap
+   let go of those alone); mapped again: every page the range touches. A bit a 4 KB page, kept a GB of the window at a time (a GB
+   with none given back has no leaf). A leaf that cannot be made loses no mark: every range answers given back from then on */
 static uint64_t *given_bits[(HOS_GUEST_SPACE + (1ULL << 30) - 1) >> 30];
+static int given_lost;
 static void given_back_locked(uint64_t a, uint64_t n, int back) {
-    for (uint64_t p = a >> 12; p < (a + n + 0xFFF) >> 12 && p < (HOS_GUEST_SPACE >> 12); p++) {
+    if (!n) return;
+    const uint64_t end = back ? (a + n) >> 12 : (a + n + 0xFFF) >> 12;
+    for (uint64_t p = back ? (a + 0xFFF) >> 12 : a >> 12; p < end && p < (HOS_GUEST_SPACE >> 12); p++) {
         uint64_t **leaf = &given_bits[p >> 18];
         if (!*leaf) {
             if (!back) {   /* (none given back in this GB: on to the next) */
                 p |= (1ULL << 18) - 1;
                 continue;
             }
-            if (!(*leaf = (uint64_t *)calloc(1ULL << 12, sizeof(uint64_t)))) continue;
+            if (!(*leaf = (uint64_t *)calloc(1ULL << 12, sizeof(uint64_t)))) {
+                given_lost = 1;
+                continue;
+            }
         }
         const uint64_t bit = 1ULL << (p & 63);
         if (back) (*leaf)[(p >> 6) & 0xFFF] |= bit;
@@ -64,9 +71,9 @@ void hos_pages_mark_given_back(uint64_t a, uint64_t n, int back) {
     UNLOCK();
 }
 int hos_pages_given_back(uint64_t a, uint64_t n) {
-    int any = 0;
     if (!n) return 0;
     LOCK();
+    int any = given_lost;
     for (uint64_t p = a >> 12; !any && p < (a + n + 0xFFF) >> 12 && p < (HOS_GUEST_SPACE >> 12); p++) {
         const uint64_t *leaf = given_bits[p >> 18];
         if (!leaf) p |= (1ULL << 18) - 1;

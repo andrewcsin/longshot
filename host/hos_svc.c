@@ -413,6 +413,9 @@ void a64_svc(Ctx *c, uint32_t imm) {
             c->x[0] = 0xCA01;   /* svc::ResultOutOfMemory */
             return;
         }
+        if (c->x[1] < hos_heap_size)   /* (longshot: as nn::os::SetMemoryHeapSize, hos_mem.c) */
+            hos_pages_mark_given_back(HOS_HEAP_BASE + c->x[1], hos_heap_size - c->x[1], 1);
+        else if (c->x[1] > hos_heap_size) hos_pages_mark_given_back(HOS_HEAP_BASE + hos_heap_size, c->x[1] - hos_heap_size, 0);
         hos_heap_size = c->x[1];
         hos_output_page_change_end();
         c->x[0] = R_OK;
@@ -531,8 +534,7 @@ void a64_svc(Ctx *c, uint32_t imm) {
             c->x[0] = 0xCA01;
             return;
         }
-        hos_commit(c->x[0], c->x[1]);
-        hos_pages_mark_given_back(c->x[0], c->x[1], 0);
+        if (hos_commit(c->x[0], c->x[1])) hos_pages_mark_given_back(c->x[0], c->x[1], 0);   /* (longshot: mapped, the game's) */
         hos_output_page_change_end();
         if (hos_trace) hos_log("MapPhysicalMemory(%#llx, %#llx)", (unsigned long long)c->x[0], (unsigned long long)c->x[1]);
         c->x[0] = R_OK;

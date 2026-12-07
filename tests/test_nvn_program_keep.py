@@ -42,6 +42,8 @@ child process each:
   - gone_zero: the same with pages that still read, zeros (Linux keeps the window mapped; a Vulkan import's pages stay committed
     on either system): the given-back pages (hos_pages_given_back) are not taken as code.
   - gone_during: the pages given back while the release's copy reads them (the first half copied, then zeros): not taken.
+  - gone_remap: the pages given back before the release and mapped again as its copy of them (zeros) ends: not taken either (the
+    look before the copy).
   - vmap: the program's code in a virtual pool, across two pages apart in guest memory: the read at the release copies it with
     the pool's mapping held (a remap tried during each copy cannot run), and a remap after the release changes nothing drawn.
   - collide: a queue's state binds the program; then a recording binds a program 65536 serials later and one 65536 serials
@@ -201,6 +203,7 @@ static uint64_t fx_vpage[2];
 static uint32_t fx_vrun[2];
 uint64_t fx_gone_at, fx_gone_n;   /* (a case's: guest bytes the game gave back, which a copy that commits nothing fails on) */
 uint64_t fx_back_at, fx_back_n, fx_back_mid;   /* (a case's: bytes given back that still read, zeros; _mid: given back mid-copy) */
+uint64_t fx_map_end;   /* (a case's: the given-back bytes mapped again as their copy ends) */
 int hos_pages_given_back(uint64_t a, uint64_t n) { return fx_back_n && a < fx_back_at + fx_back_n && fx_back_at < a + n; }
 int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n) {
     if (fx_remap_check && TryAcquireSRWLockExclusive(&vmap_lock)) fx_remapped = 1, ReleaseSRWLockExclusive(&vmap_lock);
@@ -213,6 +216,11 @@ int hos_mem_copy_out(uint64_t a, void *dst, uint64_t n) {
         memset(fx_mem + fx_back_mid, 0, 0x100);
         fx_back_at = fx_back_mid, fx_back_n = 0x100, fx_back_mid = 0;
         memcpy((uint8_t *)dst + n / 2, (const uint8_t *)src + n / 2, n - n / 2);
+        return 1;
+    }
+    if (fx_map_end && a < fx_map_end + 0x100 && fx_map_end < a + n) {   /* (the zeros copied, then the pages mapped again) */
+        memcpy(dst, src, n);
+        fx_back_n = fx_map_end = 0;
         return 1;
     }
     memcpy(dst, src, n);
@@ -369,7 +377,7 @@ uint64_t fx_record_prog(uint64_t obj);
 extern uint64_t fx_serial;
 extern int fx_remap_check, fx_remapped;
 extern uint64_t fx_gone_at, fx_gone_n;
-extern uint64_t fx_back_at, fx_back_n, fx_back_mid;
+extern uint64_t fx_back_at, fx_back_n, fx_back_mid, fx_map_end;
 void fx_vmap(uint64_t g0, uint64_t g1);
 void fx_vmap_page(int i, uint64_t g);
 void fx_arrays(uint64_t k);
@@ -739,13 +747,14 @@ int main(int argc, char **argv) {
         if (!fails) std::printf("PASS: %s: code given back before the release is neither read as zeros nor read again\n", k);
         return fails ? 1 : 0;
     }
-    if (!std::strcmp(k, "gone_zero") || !std::strcmp(k, "gone_during")) {
+    if (!std::strcmp(k, "gone_zero") || !std::strcmp(k, "gone_during") || !std::strcmp(k, "gone_remap")) {
         const bool during = !std::strcmp(k, "gone_during");
         const uint64_t r = fx_record(0);   // (a bind, no draw)
         if (during) fx_back_mid = A_CODE;   // (the pages given back while the release's copy reads them)
         else std::memset(fx_mem + A_CODE, 0, 0x100), fx_back_at = A_CODE, fx_back_n = 0x100;   // (given back, still read: zeros)
+        if (!std::strcmp(k, "gone_remap")) fx_map_end = A_CODE;   // (and mapped again as the release's copy of them ends)
         fx_set_shaders(B_CODE, B_CTL);
-        fx_back_n = fx_back_mid = 0;
+        fx_back_n = fx_back_mid = fx_map_end = 0;
         fx_stage(A_CODE, A_CTL, JUNK, JUNK_CTL);   // (then the memory used again)
         fx_submit(r);
         replay_until(1);
@@ -961,6 +970,7 @@ CASES = [
     ("gone", {}, None), ("gone", KEEP_OFF, "code"),
     ("gone_zero", {}, None), ("gone_zero", KEEP_OFF, "code"),
     ("gone_during", {}, None), ("gone_during", KEEP_OFF, "code"),
+    ("gone_remap", {}, None), ("gone_remap", KEEP_OFF, "code"),
     ("vmap", {}, None), ("vmap", KEEP_OFF, "code"),
     ("collide", {}, None), ("collide", KEEP_OFF, "code"),
     ("shared", {}, None), ("shared", KEEP_OFF, None),
@@ -1036,6 +1046,8 @@ BROKEN = [
      "ok = g && hos_mem_copy_out(g, d, k);", "gone_zero", "code"),   # (a read that succeeds taken as the game's bytes)
     ("ok = g && !hos_pages_given_back(g, k) && hos_mem_copy_out(g, d, k) && !hos_pages_given_back(g, k);",
      "ok = g && !hos_pages_given_back(g, k) && hos_mem_copy_out(g, d, k);", "gone_during", "code"),   # (no look after the copy)
+    ("ok = g && !hos_pages_given_back(g, k) && hos_mem_copy_out(g, d, k) && !hos_pages_given_back(g, k);",
+     "ok = g && hos_mem_copy_out(g, d, k) && !hos_pages_given_back(g, k);", "gone_remap", "code"),   # (no look before it)
     ("read.push_back(std::move(b));", "dump_stage_bytes(b), read.push_back(std::move(b));", "race", "files"),   # (dumped as read)
     ("    for (const StageBytes& b : it->second.bytes) {\n        uint16_t st = 0;",   # (no kept bytes' control section)
      "    for (const StageBytes& b : std::vector<StageBytes>{}) {\n        uint16_t st = 0;", "compute", "code"),

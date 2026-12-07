@@ -2,6 +2,8 @@
 
 The mocks reject SDL calls on the renderer thread. The threaded stress checks complete
 samples while changing dimensions; clicks and fractional wheel motion are consumed once.
+A click or the wheel over a mod's UI window (the renderer's MkwVkHost.ui_pointer_over) is the UI's alone: with a game
+menu open, and in play while the mouse is not the camera's; once the camera has it, the camera's.
 python -I -B tests/test_display_pointer.py [--cxx g++] [--source repository]
 """
 import argparse
@@ -37,11 +39,14 @@ def main():
     template = (ROOT / "tests/display_pointer_test.cpp").read_text(encoding="utf-8")
     template = template.replace("/* ACTUAL_SDL_ADAPTER */", function(adapter, "void hos_sdl_mouse_position("))
     for name, source, signatures in (
-        ("WINDOWS", win, ("int hos_mouse_pointer(", "static void pointer_publish_at(", "static void pointer_update(", "static void mouse_capture(", "int hos_mouse_game_pointer(", "static uint32_t button_bit(", "static void game_menu_press(", "static void menu_press(", "static void menus_mouse(", "static void menu_mouse(")),
-        ("SDL", sdl, ("int hos_mouse_pointer(", "static void pointer_publish_at(", "static void pointer_update(", "static void drawable_size(", "static uint32_t sdl_button_bit(", "void hos_posix_post_message(", "static void menu_mouse(")),
+        ("WINDOWS", win, ("void hos_display_ui_pointer_over(", "static int ui_has_pointer(", "int hos_mouse_pointer(", "static void pointer_publish_at(", "static void pointer_update(", "static void mouse_capture(", "int hos_mouse_game_pointer(", "static uint32_t button_bit(", "static void game_menu_press(", "static void menu_press(", "static void menus_mouse(", "static void menu_mouse(")),
+        ("SDL", sdl, ("void hos_display_ui_pointer_over(", "static int ui_has_pointer(", "int hos_mouse_pointer(", "static void pointer_publish_at(", "static void pointer_update(", "static void drawable_size(", "static uint32_t sdl_button_bit(", "void hos_posix_post_message(", "static void menu_mouse(")),
     ):
         # The current baseline lacks pointer_update: retain its actual consumer for the causal comparison.
         functions = [function(source, sig) for sig in signatures if sig in source]
+        # (a host before the renderer could say the pointer is over a UI window: it has no such call, the flag unread)
+        if "void hos_display_ui_pointer_over(" not in source:
+            functions.insert(0, "void hos_display_ui_pointer_over(int over) { (void)over; }")
         template = template.replace("/* ACTUAL_" + name + " */", "\n".join(functions))
     start = win.index("    case WM_MOUSEMOVE:")
     end = win.index("    case WM_MOUSEWHEEL:", start)
@@ -53,6 +58,10 @@ def main():
     start = win.index("    case WM_RBUTTONDOWN:", win.index("    case WM_MOUSEWHEEL:"))   # (the window procedure's)
     end = win.index("    case WM_APP + 8:", start)
     template = template.replace("/* ACTUAL_BUTTONS */", "LRESULT button_event(HWND w, UINT msg, WPARAM wp, LPARAM lp) { switch(msg) {" + win[start:end] + "} return 0; }")
+    # (the left button's down, the window procedure's: the Insert menu's, a UI window's, a game menu's or the camera's)
+    start = re.search(r"\n    case WM_LBUTTONDOWN:(?! case)", win).start() + 1   # (its own case, not a pop-out's list)
+    end = win.index("    case WM_KEYDOWN:", start)
+    template = template.replace("/* ACTUAL_LEFT */", "LRESULT left_event(HWND w, LPARAM lp) { switch((int)WM_LBUTTONDOWN) {" + win[start:end] + "} return 0; }")
     start = sdl.index("                case HOS_SDL_EV_MOUSE_DOWN:")
     end = sdl.index("                case HOS_SDL_EV_MOUSE_UP:", start)
     template = template.replace("/* ACTUAL_DOWN */", "void down(float x, float y, int button = 1) { HosSdlEvent e{};e.x=x;e.y=y;e.button=button; switch((int)HOS_SDL_EV_MOUSE_DOWN) {" + sdl[start:end] + "} pointer_update(0,0); }")

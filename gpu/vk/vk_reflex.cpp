@@ -1,8 +1,10 @@
 // (longshot) NVIDIA Reflex through VK_NV_low_latency2, without NVIDIA's Streamline (vk_reflex.h).
 //
-// While the Insert menu's NVIDIA Reflex row (Off / On / On + Boost; RX_VK_REFLEX=0 / 1 / 2 over it) is on, the swapchain is
-// made with latency mode on (VkSwapchainLatencyCreateInfoNV) and its sleep mode set from the row; turning the row on or off
-// makes the swapchain again (reflex_swapchain_stale, at the next present). Off is NVIDIA's Off (its Reflex programming guide:
+// While Reflex is on in effect (the Insert menu's NVIDIA Reflex row Off / On / On + Boost, at least On while the renderer's
+// frame generation runs; RX_VK_REFLEX=0 / 1 / 2 over both: decide_mode), the swapchain is made with latency mode on
+// (VkSwapchainLatencyCreateInfoNV) and its sleep mode set from that mode at each frame's sleep. With RX_VK_REFLEX_OFF_PACED
+// on (the default) the swapchain is in latency mode with Off too, so a change of the mode is the next sleep's; with it at 0
+// a change between Off and on makes the swapchain again (reflex_swapchain_stale, at the next present). Off is NVIDIA's Off (its Reflex programming guide:
 // the sleep and the markers "must always be called even when Reflex Low Latency mode is Off"): the swapchain in latency mode,
 // the markers, the present ids and the sleep each frame as with the row on, the sleep mode with low latency and boost off.
 // Without them NVIDIA's driver held a present for up to ~200 ms with frame generation on (an RTX 4070 SUPER, DLSS FG or the
@@ -91,13 +93,19 @@ Reflex& rx() {
 /// The sleep mode as the render thread decided it (decide_mode, at each frame's sleep and at each swapchain's making); -1
 /// before the first decision. The presenter's and the recorder's hooks read this, never the settings
 std::atomic<int> mode_now{-1};
-/// Frame generation holds Reflex at On over the row's Off (the row's hint: reflex_fg_holds_on)
+/// Frame generation holds Reflex at On over the row's Off (the row's hint, once the driver took it: reflex_fg_holds_on)
 std::atomic<bool> fg_holds{false};
+/// The sleep mode the driver last took on the current swapchain (apply_mode on VK_SUCCESS); -1: none yet, or no swapchain
+std::atomic<int> mode_taken{-1};
+/// The NVIDIA Reflex row as the settings owner applied it (reflex_row_publish); its default, Off
+std::atomic<int> reflex_row{0};
 
-/// (the render thread) The sleep mode: RX_VK_REFLEX, else the menu's row; while the renderer's frame generation runs (its own,
+/// (any presentation thread: the render thread at each sleep, the one making a swapchain) The sleep mode: RX_VK_REFLEX, else
+/// the menu's row; while the renderer's frame generation runs (its own,
 /// AMD FSR 3.1's or NGX's DLSS-G: framegen_on) at least On, as NVIDIA Streamline keeps it for its DLSS-G (vk_dlssg.cpp
 /// apply_reflex): NVIDIA's frame generation guidelines want Reflex's low latency mode while frames are made. Without frame
-/// generation the row decides (Off: the calls, low latency off, off_paced). Published in mode_now and fg_holds
+/// generation the row decides (Off: the calls, low latency off, off_paced). Published in mode_now and fg_holds. It reads no
+/// settings field: the rows as their owner published them (reflex_row, framegen_running's framegen_row) and atomics
 int decide_mode() {
     static const char* e = getenv("RX_VK_REFLEX");
     int mode;
@@ -105,7 +113,7 @@ int decide_mode() {
     if (e && *e) {
         mode = std::clamp(atoi(e), 0, 2);
     } else {
-        const int row = std::clamp(opts.reflex, 0, 2);
+        const int row = std::clamp(reflex_row.load(std::memory_order_acquire), 0, 2);
         const bool fg = framegen_on();
         holds = fg && row == 0;
         mode = fg ? std::max(1, row) : row;
@@ -183,6 +191,7 @@ void apply_mode(uint32_t minimum) {
         return;
     }
     r.refused = -1;
+    mode_taken.store(want, std::memory_order_release);
     if (want != r.mode) logf("vk: NVIDIA Reflex: %s", name);
     if (interval && interval != r.interval_us)
         logf("vk: NVIDIA Reflex: under V-Sync with frame generation, the game's frames at most %.1f a second (%u us apart), so "
@@ -264,7 +273,10 @@ void reflex_device_created() {
 
 bool reflex_available() { return rx().ready; }
 
-bool reflex_fg_holds_on() { return rx().ready && fg_holds.load(std::memory_order_relaxed); }
+bool reflex_fg_holds_on() {   // (frame generation holds the row's Off, and the driver took On or more on this swapchain)
+    return rx().ready && fg_holds.load(std::memory_order_relaxed) && mode_taken.load(std::memory_order_acquire) >= 1;
+}
+void reflex_row_publish(int v) { reflex_row.store(v, std::memory_order_release); }
 
 void reflex_swapchain_info(VkSwapchainCreateInfoKHR& ci) {
     Reflex& r = rx();
@@ -289,6 +301,7 @@ void reflex_swapchain_created(VkSwapchainKHR swapchain) {
     const bool was = r.latency;
     ++r.swapchain_generation;
     r.swapchain = swapchain, r.mode = -1, r.frame_marked = false, r.latency = r.latency_next;
+    mode_taken.store(-1, std::memory_order_release);
     r.last_present_id = r.presenting = 0;   // (a new swapchain's present ids start again)
     if (r.latency) apply_mode(r.interval_us);   // (the next frame's sleep sets the minimum for this chain)
     else if (was) logf("vk: NVIDIA Reflex: off");
@@ -302,6 +315,7 @@ void reflex_swapchain_destroyed() {
     r.latency = false;
     r.frame_marked = false;
     r.mode = -1;
+    mode_taken.store(-1, std::memory_order_release);   // (the hint: nothing taken until the next chain's mode is)
 }
 
 // While NVIDIA Streamline runs DLSS Frame Generation (vk_dlssg.cpp) its Reflex takes the frame's markers and its sleep: DLSS

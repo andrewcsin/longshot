@@ -2,8 +2,9 @@
 the source with tests/srccut.py and compiled with stand-ins):
 - while the renderer's frame generation runs (its own, AMD FSR 3.1's or NGX's DLSS-G) Reflex is at least On, the row Off
   included, as NVIDIA Streamline keeps it for its DLSS-G; without frame generation the row decides; RX_VK_REFLEX over both;
-- the decision is published for the other threads' hooks (wanted_mode reads it, never the settings), and the row's hint bit
-  (fg_holds) is set only where frame generation holds the row's Off, not under RX_VK_REFLEX;
+- the decision reads the Reflex row as its owner published it (reflex_row), not the settings, and is published for the
+  other threads' hooks (wanted_mode); the row's hint bit (fg_holds) is set only where frame generation holds the row's Off,
+  not under RX_VK_REFLEX, and shows (reflex_fg_holds_on) only once the driver took On on the current swapchain;
 - a mode the driver refuses is not taken as set: the next frame asks again, and a success then sets it.
 Run with: python -I tests/test_reflex_fg_mode.py [--cxx clang++]"""
 import argparse
@@ -34,7 +35,7 @@ PROGRAM = r'''
 #include <cstdlib>
 #include <string>
 // (stand-ins: the settings, frame generation, Vulkan's sleep mode call and the log)
-struct { int reflex = 0; } opts;
+std::atomic<int> reflex_row{0};   // (the row as its owner published it)
 static bool fg = false;
 bool framegen_on() { return fg; }
 typedef int VkResult;
@@ -51,22 +52,24 @@ VkResult set_mode_stub(int, int, const VkLatencySleepModeInfoNV* m) {
 struct { int device = 1; } dev;
 static std::string g_log;
 void logf(const char* fmt, ...) { g_log += fmt; g_log += '\n'; }
-struct Reflex { int swapchain = 1; int mode = -1; int refused = -1; uint32_t interval_us = 0; VkResult (*set_mode)(int, int, const VkLatencySleepModeInfoNV*) = set_mode_stub; };
+struct Reflex { bool ready = true; int swapchain = 1; int mode = -1; int refused = -1; uint32_t interval_us = 0; VkResult (*set_mode)(int, int, const VkLatencySleepModeInfoNV*) = set_mode_stub; };
 Reflex& rx() { static Reflex r; return r; }
 std::atomic<int> mode_now{-1};
 std::atomic<bool> fg_holds{false};
+std::atomic<int> mode_taken{-1};
 ''' + block(source, 'int decide_mode() {', where=where) + '\n' + block(source, 'int wanted_mode() {', where=where) + '\n' + \
-    block(source, 'void apply_mode(uint32_t minimum) {', where=where) + r'''
+    block(source, 'void apply_mode(uint32_t minimum) {', where=where) + '\n' + \
+    block(source, 'bool reflex_fg_holds_on() {', where=where) + r'''
 int main(int argc, char**) {
     const bool env_off = argc > 1;   // (run with RX_VK_REFLEX=0 in the environment)
     int bad = 0;
     if (wanted_mode() != 0) std::puts("FAIL: a mode before the first decision"), bad = 1;
     for (int row = 0; row <= 2; row++)
         for (int f = 0; f <= 1; f++) {
-            opts.reflex = row, fg = f;
+            reflex_row = row, fg = f;
             const int want = env_off ? 0 : f ? std::max(1, row) : row;
             const int got = decide_mode();
-            opts.reflex = 2, fg = false;   // (the settings change after it: the hooks still read the decision)
+            reflex_row = 2, fg = false;   // (the settings change after it: the hooks still read the decision)
             if (got != want || wanted_mode() != want) {
                 std::printf("FAIL: row %d, frame generation %s%s: mode %d (published %d), wanted %d\n", row, f ? "on" : "off",
                             env_off ? ", RX_VK_REFLEX=0" : "", got, wanted_mode(), want);
@@ -80,20 +83,22 @@ int main(int argc, char**) {
             }
         }
     if (!env_off) {   // (a refused mode: asked again at the next frame, set once the driver takes it)
-        opts.reflex = 0, fg = false;
+        reflex_row = 0, fg = false;
         decide_mode();
         apply_mode(0);
-        opts.reflex = 0, fg = true;
+        reflex_row = 0, fg = true;
         decide_mode();
         next_result = VK_ERROR_UNKNOWN;
         apply_mode(0);
         if (rx().mode != 0) std::puts("FAIL: a refused mode was taken as set"), bad = 1;
+        if (reflex_fg_holds_on()) std::puts("FAIL: the hint says On while the driver refused it"), bad = 1;
         const int before = calls;
         apply_mode(0);
         if (calls != before + 1) std::puts("FAIL: a refused mode was not asked for again at the next frame"), bad = 1;
         next_result = VK_SUCCESS;
         apply_mode(0);
         if (rx().mode != 1 || driver_mode != 1) std::puts("FAIL: the retry's success did not set the mode"), bad = 1;
+        if (!reflex_fg_holds_on()) std::puts("FAIL: the hint does not say On once the driver took it"), bad = 1;
         const int after = calls;
         apply_mode(0);
         if (calls != after) std::puts("FAIL: a set mode was asked for again"), bad = 1;

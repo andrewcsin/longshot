@@ -18,6 +18,8 @@ void reflex_device_created();
 bool reflex_available();
 /// Frame generation holds NVIDIA Reflex at On over the row's Off this frame (not with RX_VK_REFLEX set): the row's hint
 bool reflex_fg_holds_on();
+/// (the settings owner, as it applies the NVIDIA Reflex row: opts.reflex after take_setting) for decide_mode on any thread
+void reflex_row_publish(int v);
 /// Into a swapchain's creation: latency mode on while the row is on, nothing while it is off (the chained struct lives until
 /// the next call)
 void reflex_swapchain_info(VkSwapchainCreateInfoKHR& ci);

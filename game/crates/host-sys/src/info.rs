@@ -171,7 +171,7 @@ pub fn set_exefs_writes(ranges: Option<Vec<(u64, u64)>>) {
 }
 
 /// Whether any build-time ExeFS patch could write a byte in these (address, length) spans: `None` (unknown) before the
-/// list is published, when the build's list carries no ranges, or when a span wraps. No lock: a hook may ask on every
+/// list is published, when the build left none (`exefs_ranges.txt`), or when a span wraps. No lock: a hook may ask on every
 /// call.
 #[must_use]
 pub fn exefs_overlaps(spans: &[(u64, u64)]) -> Option<bool> {

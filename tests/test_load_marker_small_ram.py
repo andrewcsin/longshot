@@ -149,7 +149,9 @@ int main(int argc, char** argv) {
     programs_start_closed();
     CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == load_default::kCostDied,
           "a close after a retried start that died did not put the death back");
-    CHECK(!start_with("waits", 65536, nullptr, 0), "after that close, the marker never followed again on 64 GB");
+    CHECK(load_default::marker_counts(load_default::Marker::kWaits, 65536,
+                                      load_default::start_cost_read(load_default::start_cost_path(g_marker))),
+          "after that close, the marker never followed again on 64 GB");
     CHECK(!start_with("lacked", 32768, nullptr, 0), "a start that died on 32 GB: the lacked marker never followed again");
     CHECK(!start_with("waits", 0, nullptr, 0), "a start that died, the RAM not known: the marker never followed again");
     CHECK(start_with("lacked", 24576, nullptr, 0), "a start that died on 24 GB (no room for kStartMb) followed again");
@@ -217,6 +219,16 @@ int main(int argc, char** argv) {
     g_private_mb = 1900;
     programs_start_measure(false);
     CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == 1, "a start that let memory go not 1 MB");
+    // a close during the loads, then the render thread reaching the title while the close waits for them: the title must
+    // not write a part of the loads over what the close put back
+    CHECK(!start_with("waits", 65536, nullptr, 0), "a start that died on 64 GB not followed again");
+    g_private_mb = 2000;
+    programs_start_measure(true);
+    g_private_mb = 9000;
+    programs_start_closed();
+    programs_start_measure(false);
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == load_default::kCostDied,
+          "the title after a close wrote over the death it put back");
     // create measures nothing
     CHECK(start_with(nullptr, 16384, nullptr), "no marker: not create");
     programs_start_measure(true);

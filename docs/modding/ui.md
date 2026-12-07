@@ -797,7 +797,8 @@ camera (30) and fades over its last `fade` metres (a fifth of it); it hides behi
 `maxDistance` or with its actor gone. Display only: it never takes input.
 
 **Behind the scene** (`occlude`): `"hide"` (the default) hides it when the scene's depth at its point is in front of
-it, `"fade"` dims it, `"none"` draws it anyway; tested at its point a frame or two late, eased over about 0.1 s.
+it, `"fade"` dims it (a label wholly behind the scene keeps 55% of its alpha, so it still reads; a `gfx.world` shape keeps a
+third), `"none"` draws it anyway; tested at its point a frame or two late, eased over about 0.1 s.
 
 ### In the scene: occlude="depth"
 

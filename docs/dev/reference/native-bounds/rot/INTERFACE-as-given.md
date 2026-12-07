@@ -45,7 +45,7 @@ speed (the check's count of answered calls must reach the number in `HARNESS.md`
 every fused multiply-add exactly another way (for instance in software, exact in every case the kernel answers). The
 check runs those builds too: their answers must be exact as well; their count is not held to the number in HARNESS.md.
 
-**The hook does the rest** (Longshot's `host/oot_bounds.c`, and the check's own shim): it declines before calling the
+**The hook does the rest** (Longshot's, in `game/crates/bounds`, and the check's own shim): it declines before calling the
 kernel when the float mode is not round to nearest with no special mode but flush-to-zero or the inexact flag IXC is
 not yet set, when the object's error flag is set or another of its values is a NaN (the game's error report), and when
 a memory range it needs is not mapped. When the kernel answers, the hook puts each handed-back value where the game's

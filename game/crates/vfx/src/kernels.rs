@@ -34,8 +34,8 @@ pub fn gate(site: Site, r: &Regs) -> Outcome {
     if !matches!(site, Site::CreateIndex | Site::CreateEntries) {
         gate_fp(r.fpcr)?;
     }
-    // SAFETY: compile-time CPU features of these same C translation units.
-    if site == Site::Velocity && unsafe { vfx_fast_build() } == 0 {
+    // (velocity's kernel needs v3 even where a test runs the other pieces' plain kernels)
+    if site == Site::Velocity && !*crate::FAST_BUILD {
         return Err("isa");
     }
     if matches!(site, Site::Rows1 | Site::Rows2) && plus(r.x[20], MATRIX)? != r.x[24] {

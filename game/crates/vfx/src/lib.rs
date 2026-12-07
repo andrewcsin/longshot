@@ -220,7 +220,11 @@ fn enter<const CHECK: bool>(site: Site, cx: &mut SiteCx<'_, '_>) -> i32 {
     if due && STATS.log_due() {
         log_totals();
     }
-    // Before any guest read: a patched routine runs translated, in check mode too.
+    // Before any guest read, in check mode too: a piece this build's kernels cannot answer, or a patched routine, runs
+    // translated.
+    if !PIECES[site.piece()].answers_here() {
+        return decline(site, "isa");
+    }
     if site.code().is_some_and(|code| !code.is_stock()) {
         return decline(site, PATCHED);
     }
@@ -395,26 +399,43 @@ tail!(count_end, Count);
 tail!(packet_end, Packet);
 tail!(time_end, Reschedule, Advance);
 
-enum Install {
-    AllBuilds,
+/// The CPU level a piece's kernels need to answer. Every piece is installed on every build; a `V3` piece on a build
+/// whose kernels are not built for x86-64-v3 (the target's baseline, as a crate's own tests build them) declines each
+/// call at once (`isa`), before any guest read, and the call runs translated.
+enum Level {
+    Any,
     V3,
 }
+// Whether the C kernels were built for x86-64-v3: fixed when they are compiled, asked once.
+static FAST_BUILD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+    // SAFETY: reports the CPU features used to compile the game's C kernels.
+    unsafe { ffi::vfx_fast_build() != 0 }
+});
 
 struct Piece {
     name: &'static str,
     heads: &'static [(&'static str, SiteFn, SiteFn)],
     ends: &'static [(&'static str, SiteFn)],
-    install: Install,
+    level: Level,
     returns: &'static [&'static str],
 }
 impl Piece {
-    fn installed(&self) -> bool {
-        match self.install {
-            Install::AllBuilds => true,
-            // SAFETY: reports the CPU features used to compile the game's C kernels.
-            Install::V3 => unsafe { ffi::vfx_fast_build() != 0 },
+    /// Whether this build's kernels can answer for the piece.
+    fn answers_here(&self) -> bool {
+        match self.level {
+            Level::Any => true,
+            Level::V3 => *FAST_BUILD || plain_in_tests(),
         }
     }
+}
+/// A crate test may run a V3 piece's plain kernels on a baseline build, to test them (tests::PLAIN); the game never.
+#[cfg(test)]
+fn plain_in_tests() -> bool {
+    tests::PLAIN.get()
+}
+#[cfg(not(test))]
+const fn plain_in_tests() -> bool {
+    false
 }
 macro_rules! binding {
     ($name:literal, $callback:ident) => {
@@ -423,40 +444,34 @@ macro_rules! binding {
 }
 // Keep the unwired callbacks available to the crate tests. Only declared sites are installed.
 const PIECES: [Piece; 7] = [
-    Piece {
-        name: "gravity",
-        heads: &[binding!("vfx.gravity", gravity)],
-        ends: &[],
-        returns: &[],
-        install: Install::V3,
-    },
+    Piece { name: "gravity", heads: &[binding!("vfx.gravity", gravity)], ends: &[], returns: &[], level: Level::V3 },
     Piece {
         name: "pemit",
         heads: &[binding!("vfx.pemit", pemit)],
         ends: &[("vfx.pemitEnd", pemit_end)],
         returns: &["vfx.pemitReturn"],
-        install: Install::V3,
+        level: Level::V3,
     },
     Piece {
         name: "ecalc",
         heads: &[binding!("vfx.clocks", clocks), binding!("vfx.liveList", live)],
         ends: &[("vfx.clocksEnd", clocks_end), ("vfx.liveListEnd", live_end)],
         returns: &["vfx.updateReturn"],
-        install: Install::AllBuilds,
+        level: Level::Any,
     },
     Piece {
         name: "erows",
         heads: &[binding!("vfx.rows1", rows1), binding!("vfx.rows2", rows2)],
         ends: &[("vfx.rowsEnd", rows_end)],
         returns: &["vfx.updateReturn"],
-        install: Install::V3,
+        level: Level::V3,
     },
     Piece {
         name: "create",
         heads: &[binding!("vfx.createIndex", index), binding!("vfx.createEntries", entries)],
         ends: &[("vfx.createIndexEnd", index_end), ("vfx.createEntriesEnd", entries_end)],
         returns: &["vfx.indexReturn", "vfx.entriesReturn"],
-        install: Install::AllBuilds,
+        level: Level::Any,
     },
     Piece {
         name: "emission",
@@ -468,14 +483,14 @@ const PIECES: [Piece; 7] = [
         ],
         ends: &[("vfx.countEnd", count_end), ("vfx.packetEnd", packet_end), ("vfx.timeEnd", time_end)],
         returns: &["vfx.emissionReturn"],
-        install: Install::V3,
+        level: Level::V3,
     },
     Piece {
         name: "velocity",
         heads: &[binding!("vfx.velocity", velocity)],
         ends: &[("vfx.velocityEnd", velocity_end)],
         returns: &["vfx.velocityReturn"],
-        install: Install::V3,
+        level: Level::V3,
     },
 ];
 /// Installed engine callbacks in the configured mode.
@@ -486,7 +501,7 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     let mut result = Vec::new();
     if selected != Mode::Off {
         mode(true);
-        for piece in PIECES.iter().filter(|p| p.installed()) {
+        for piece in &PIECES {
             result.extend(piece.heads.iter().filter_map(|&(name, native, check)| {
                 SiteId::by_name(name).map(|_| (name, if selected == Mode::Check { check } else { native }))
             }));

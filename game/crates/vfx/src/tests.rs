@@ -6,6 +6,9 @@ use layout::{INTERVAL, MASK, MATRIX, NUMERIC, PRIMARY};
 type ClocksKernel = unsafe extern "C" fn(&ffi::Clocks, &mut i32) -> i32;
 thread_local! {
     pub(super) static ECALC: Cell<Option<ClocksKernel>> = const { Cell::new(None) };
+    // Whether a V3 piece runs its plain kernels on a baseline build (Piece::answers_here): on, but where a test asks
+    // what the game's baseline build does.
+    pub(super) static PLAIN: Cell<bool> = const { Cell::new(true) };
 }
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const BASE: u64 = 1 << 36;
@@ -161,11 +164,8 @@ fn callbacks_and_comparison_on_high_guest_memory() {
     let installed = callbacks();
     for piece in &PIECES {
         for &(name, _, _) in piece.heads {
-            assert_eq!(
-                installed.iter().any(|(s, _)| *s == name),
-                SiteId::by_name(name).is_some() && (matches!(piece.name, "ecalc" | "create") || fast()),
-                "{name}"
-            );
+            // (every piece, whatever the kernels' level: a V3 piece without them declines)
+            assert_eq!(installed.iter().any(|(s, _)| *s == name), SiteId::by_name(name).is_some(), "{name}");
         }
     }
     reset_stats();
@@ -232,29 +232,7 @@ fn callbacks_and_comparison_on_high_guest_memory() {
     }
     for name in ["vfx.velocityEnd", "vfx.velocityReturn"] {
         assert!(!installed.iter().any(|(s, _)| *s == name));
-        assert_eq!(checking.iter().any(|(s, _)| *s == name), fast(), "{name}");
-    }
-    if !fast() {
-        let names: Vec<_> = checking.into_iter().map(|(name, _)| name).collect();
-        assert_eq!(
-            names,
-            [
-                "vfx.clocks",
-                "vfx.liveList",
-                "vfx.clocksEnd",
-                "vfx.liveListEnd",
-                "vfx.updateReturn",
-                "vfx.createIndex",
-                "vfx.createEntries",
-                "vfx.createIndexEnd",
-                "vfx.createEntriesEnd",
-                "vfx.indexReturn",
-                "vfx.entriesReturn"
-            ]
-            .into_iter()
-            .filter(|name| SiteId::by_name(name).is_some())
-            .collect::<Vec<_>>()
-        );
+        assert_eq!(checking.iter().any(|(s, _)| *s == name), SiteId::by_name(name).is_some(), "{name}");
     }
     fake::write_u64(base + MASK, u64::MAX);
     ECALC.set(Some(missing_stores));
@@ -700,6 +678,33 @@ fn patched_code_runs_translated() {
         assert!(code.is_stock(), "{name}");
     }
     assert_eq!(wired, 4);
+}
+
+#[test]
+fn v3_pieces_decline_on_a_baseline_build() {
+    let _guard = locked();
+    if fast() {
+        return;
+    }
+    PLAIN.set(false);
+    for (p, piece) in PIECES.iter().enumerate() {
+        if matches!(piece.level, Level::Any) {
+            continue;
+        }
+        fake::reset();
+        fake::set_switch("HOS_NATIVE_VFX", "1");
+        MODE.store(u8::MAX, Relaxed);
+        let installed = callbacks();
+        for &(name, _, _) in piece.heads {
+            assert_eq!(installed.iter().any(|(s, _)| *s == name), SiteId::by_name(name).is_some(), "{name}");
+            for mode in [Mode::On, Mode::Check] {
+                let answered = total(p, ANSWER);
+                declined(name, "isa", |_| MODE.store(mode as u8, Relaxed));
+                assert_eq!(total(p, ANSWER), answered, "{name}");
+            }
+        }
+    }
+    PLAIN.set(true);
 }
 
 #[test]

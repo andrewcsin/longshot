@@ -1,7 +1,7 @@
 //! The kernels' C (kernels/*.c), on the native areas' one rule (`native_build`'s crate docs): clang, at the game's CPU
 //! level. The kernels use MXCSR across floating-point operations, and clang keeps their order. No kernel is built above
 //! the game's level: with no `-Ctarget-cpu` (a crate's own `cargo test`) they are built for the target's baseline, where
-//! `vfx_fast_build()` reports 0, so the pieces that need x86-64-v3 are not installed and velocity declines (`isa`).
+//! `vfx_fast_build()` reports 0, so the pieces that need x86-64-v3 decline every call (`isa`) and it runs translated.
 #[allow(dead_code)]
 #[path = "src/layout.rs"]
 mod layout;

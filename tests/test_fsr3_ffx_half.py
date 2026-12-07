@@ -160,8 +160,8 @@ def main():
             raise SystemExit(f"vk_fsr3.cpp make_pipeline() missing {needle!r}")
 
     # 4. When generated shaders exist, verify all 3 FP16 SPIR-V modules actually declare OpCapability Float16.
-    gen_dir = ROOT / "gen/shaders/shaders"
-    if gen_dir.is_dir():
+    gen_dir = ROOT / "gpu/vk/shaders"
+    if any(gen_dir.glob("*_spv.h")):
         for name, need_int16 in (
             ("fsr3_luma_pyramid_fp16_comp_spv.h", False),
             ("fsr3_shading_change_pyramid_fp16_comp_spv.h", False),

@@ -222,16 +222,15 @@ def check_popouts(c):
            and "hos_posix_window[4]" in block(sdl, "static void pop_focus_publish(void) {")
            and "window_state()[0]" in w32 and "window_state()[4]" in w32)
     turn = block(sdl, "static void popouts_turn(void) {")
-    shown = turn[turn.find("if (p->fresh && p->pix) {"):turn.find("ReleaseSRWLockExclusive(&pop_lock);", turn.find("if (p->fresh && p->pix) {"))]
+    # (what the swaps do is tests/test_popout_handoff.py's; here, that the turn uses them)
+    taken = turn[turn.find("pop_take(p, &pw, &ph)"):turn.find("ReleaseSRWLockExclusive(&pop_lock);", turn.find("pop_take(p, &pw, &ph)"))]
     c.true("host/posix/display_sdl.c: a picture is taken by swapping buffers, no allocation or copy per picture",
-           "p->spare = p->pix" in shown and "p->fresh = 0;" in shown and "p->shown = 1;" in shown
-           and "malloc" not in shown and "memcpy" not in shown)
+           "pop_take(p, &pw, &ph)" in turn and "p->shown = 1;" in taken
+           and "malloc" not in taken and "memcpy" not in taken)
     c.true("host/posix/display_sdl.c: a closed pop-out frees both its buffers", "free(p->pix), free(p->spare);" in turn)
     exposed = ev[ev.find("case HOS_SDL_EV_EXPOSED:"):ev.find("break;", ev.find("case HOS_SDL_EV_EXPOSED:"))]
-    c.true("host/posix/display_sdl.c: an uncovered or restored pop-out shows its newest picture again: with nothing newer "
-           "waiting it is the spare, swapped back into pix (not pix itself, the picture before it or none)",
-           "if (!p->fresh && p->spare) {" in exposed and "p->pix = p->spare" in exposed and "p->spare = t" in exposed
-           and "p->fresh = 1;" in exposed and "if (p->pix) p->fresh = 1;" not in exposed)
+    c.true("host/posix/display_sdl.c: an uncovered or restored pop-out shows its newest picture again (pop_expose)",
+           "pop_expose(p);" in exposed and "if (p->pix) p->fresh = 1;" not in exposed)
     win =(ROOT / "host/display.c").read_text(encoding="utf-8")
     proc = block(win, "static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {")
     show = block(win, "void hos_display_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_t h, uint32_t stride) {")
@@ -242,7 +241,7 @@ def check_popouts(c):
     held = paint[paint.find("AcquireSRWLockExclusive(&pop_lock);"):paint.find("ReleaseSRWLockExclusive(&pop_lock);")]
     c.true("host/display.c: a pop-out's picture is swapped out under the lock and premultiplied after it is let go "
            "(a present handing the next picture never waits for the per-pixel loop)",
-           "p->spare = p->pix" in held and "p->fresh = 0;" in held and "for (size_t i = 0" not in held
+           "pic = pop_take(p, &pw, &ph);" in held and "for (size_t i = 0" not in held
            and "const uint8_t *s = pic;" in paint and "free(p->pix), free(p->spare);" in win)
     c.true("host/display.c: a pop-out window's close hides it and tells UI, never ends the game",
            "p->close = 1" in proc and "hos_window_closed_exit" not in proc)

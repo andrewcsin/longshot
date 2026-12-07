@@ -1238,6 +1238,18 @@ void hos_display_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_
     }
 }
 
+/* (pop_lock held) the newest picture swapped out of pix into spare, no copy, and returned with its size; NULL when none is
+   waiting. fresh is cleared so the next picture posts again, even when this one could not be painted. */
+static const uint8_t *pop_take(Pop *p, uint32_t *pw, uint32_t *ph) {
+    if (!p || !p->fresh || !p->pix) return NULL;
+    uint8_t *const t = p->spare;
+    const uint32_t tcap = p->scap;
+    p->spare = p->pix, p->scap = p->pcap, p->pix = t, p->pcap = tcap;
+    *pw = p->pw, *ph = p->ph;
+    p->fresh = 0;
+    return p->spare;
+}
+
 /* (its window's thread) the newest picture put on the layered window, which takes its size; shown the first time */
 static void pop_paint(HWND w) {
     uint32_t pw = 0, ph = 0;
@@ -1248,15 +1260,9 @@ static void pop_paint(HWND w) {
     const uint8_t *pic = NULL;
     AcquireSRWLockExclusive(&pop_lock);
     Pop *p = pop_of_window(w);
-    if (p && p->fresh && p->pix) {
-        /* (swapped out, no copy: the premultiply below runs after the lock is let go, so a present that hands the next
-           picture never waits for its per-pixel loop) */
-        uint8_t *const t = p->spare;
-        const uint32_t tcap = p->scap;
-        p->spare = p->pix, p->scap = p->pcap, p->pix = t, p->pcap = tcap;
-        pic = p->spare, pw = p->pw, ph = p->ph;
-        p->fresh = 0;   /* (so the next picture posts again, even when this one could not be painted) */
-    }
+    /* (swapped out, no copy: the premultiply below runs after the lock is let go, so a present that hands the next
+       picture never waits for its per-pixel loop) */
+    pic = pop_take(p, &pw, &ph);
     ReleaseSRWLockExclusive(&pop_lock);
     /* (spare, the DIB and shown are this thread's alone: popouts_sync, which frees them, runs on it too) */
     if (pic) {

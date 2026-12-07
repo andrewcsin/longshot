@@ -1882,6 +1882,46 @@ mod tests {
     }
 
     #[test]
+    fn a_click_just_inside_a_tab_s_edge_finds_that_tab() {
+        // (each tab's highlight measured from the menus as shown, 21:9 at Centred, 2 units a pixel: the pause menu's
+        // Collection -917 to -462, Equipment -457 to -2, Items 3 to 458, System 463 to 918; the panel's Map 259 to 784,
+        // its tabs 520 apart; the L and R signs past them. A click 10 inside an edge is that tab's, as drawn and spread.)
+        let _alone = lock(&MENU_STATE);
+        let pause = [
+            (-927.0, TAB_L),
+            (-907.0, 0),
+            (-472.0, 0),
+            (-447.0, 1),
+            (-12.0, 1),
+            (13.0, 2),
+            (448.0, 2),
+            (473.0, 3),
+            (908.0, 3),
+            (928.0, TAB_R),
+        ];
+        let panel = [
+            (-794.0, TAB_L),
+            (-774.0, 0),
+            (-271.0, 0),
+            (-251.0, 1),
+            (249.0, 1),
+            (269.0, 2),
+            (774.0, 2),
+            (794.0, TAB_R),
+        ];
+        for k in [1.0, (3440.0 / 1440.0) / (16.0 / 9.0)] {
+            set_tab_spread(k);
+            for (x, tab) in pause {
+                assert_eq!(tab_at(x * k, 1000.0), tab, "the pause menu's bar at {x}, spread {k}");
+            }
+            for (x, tab) in panel {
+                assert_eq!(panel_tab_at(x * k), tab, "the panel's bar at {x}, spread {k}");
+            }
+        }
+        set_tab_spread(1.0);
+    }
+
+    #[test]
     fn an_item_key_ends_where_a_name_cannot_go_on() {
         assert_eq!(item_of_key(b"Item_Medal_Fire"), Some(8));
         assert_eq!(item_of_key(b"Item_Medal_Fire.x"), Some(8), "a length-held string: what follows is not the name's");

@@ -1540,10 +1540,11 @@ mod tests {
         assert_eq!(q.counts(), WriteCounts { made: 1, dropped: 0 });
     }
 
-    #[test]
-    fn a_hit_queued_with_a_life_waits_with_it_when_the_life_is_taken_back_for_a_later_write() {
-        // (actor 0 a Keese, life 2 of 8, with a model; actor 1 the hit's source. The game's registrar records each hit;
-        // `apply` is the life apply later in the actor's update)
+    /// Hits the game's registrar recorded, not applied yet.
+    type Registered = std::rc::Rc<std::cell::RefCell<Vec<i32>>>;
+
+    /// Actor 0 a Keese, life 2 of 8, with a model; actor 1 a hit's source; the game's registrar recording each hit.
+    fn keese_taking_hits() -> (ActorList, u64, Registered) {
         world();
         put_actor(0, 1);
         put_life(0, "Enemy_Keese", 2, 8);
@@ -1565,12 +1566,20 @@ mod tests {
             h2.borrow_mut().push(i32::from_le_bytes(fake::read(at, 4).try_into().unwrap()));
             host_sys::call::CallResult::default()
         });
-        let apply = || {
-            for hit in hits.borrow_mut().drain(..) {
-                set_life(0, life_now(actor(0)).unwrap() - hit);
-            }
-        };
-        let list = listed(&[0, 1]);
+        (listed(&[0, 1]), model, hits)
+    }
+
+    /// The life apply later in actor 0's update: the hits registered, subtracted.
+    fn apply_hits(hits: &Registered) {
+        for hit in hits.borrow_mut().drain(..) {
+            set_life(0, life_now(actor(0)).unwrap() - hit);
+        }
+    }
+
+    #[test]
+    fn a_hit_queued_with_a_life_waits_with_it_when_the_life_is_taken_back_for_a_later_write() {
+        let (list, model, hits) = keese_taking_hits();
+        let apply = || apply_hits(&hits);
         let handle = |k| list.by_address(actor(k), 0).expect("listed").handle;
         let w = || ActorWrite::new(WriteTarget::Listed(handle(0)));
         let hit = Hit { amount: 1, source: handle(1) };
@@ -1603,6 +1612,35 @@ mod tests {
             true
         });
         assert_eq!(q.counts(), WriteCounts { made: 2, dropped: 0 });
+    }
+
+    #[test]
+    fn a_life_joining_an_old_waiting_write_waits_as_long_as_its_hit() {
+        let (list, model, hits) = keese_taking_hits();
+        let handle = |k| list.by_address(actor(k), 0).expect("listed").handle;
+        let w = || ActorWrite::new(WriteTarget::Listed(handle(0)));
+        let mut q = queue();
+        let mut published = Published::default();
+        let mut frame = |q: &mut WriteQueue, w: &[ActorWrite]| {
+            q.writes(&list, features(), w, &mut |t| {
+                published.0.push(t);
+                true
+            })
+        };
+        // frame N: a hide, its actor not updated (frozen out of range) for the frames after
+        frame(&mut q, &[ActorWrite { shown: Some(false), ..w() }]);
+        for _ in 1..WRITE_FRAMES - 1 {
+            frame(&mut q, &[]);
+        }
+        // frame N+2, the hide near its drop: life 6 joins it, and a hit of 1 in the same frame
+        let hit = Hit { amount: 1, source: handle(1) };
+        assert_eq!(frame(&mut q, &[ActorWrite { life: Some(6), ..w() }, ActorWrite { damage: Some(hit), ..w() }]), 2);
+        // the next frame, and the actor's update
+        frame(&mut q, &[]);
+        site(published.0.last().unwrap().as_deref().expect("its writes still waiting"), actor(0));
+        apply_hits(&hits);
+        assert_eq!(life_now(actor(0)), Some(5), "the life written, then the hit: never the hit alone");
+        assert_eq!(layout::MODEL_SHOWN.read(model), Some(0));
     }
 
     #[test]

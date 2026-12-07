@@ -683,6 +683,7 @@ bool packed_e5(const Texture* t, VkFormat view_format) {
 /// it): State::e5 1, or -1 with e5_why, said once
 void e5_ready(State& s) {
     if (s.e5) return;
+    const auto t0 = std::chrono::steady_clock::now();   // (its first use's CPU time, said: the GPU's timestamps do not see it)
     VkFormatProperties e5{}, u32{};   // (both required of every Vulkan device; asked all the same, so a driver without them is said in words)
     vkGetPhysicalDeviceFormatProperties(dev.physical, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32, &e5);
     vkGetPhysicalDeviceFormatProperties(dev.physical, VK_FORMAT_R32_UINT, &u32);
@@ -693,6 +694,10 @@ void e5_ready(State& s) {
     else
         s.e5 = 1;
     if (s.e5 < 0) logf("vk: screen effects: the effects before the upscale are not drawn on its RGB9E5 input: %s", s.e5_why);
+    else
+        logf("vk: screen effects: the RGB9E5 input's store made in %.1f ms of the CPU, at the first frame an effect met that "
+             "input (once a session; not in the GPU times)",
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
 /// Why `target` cannot be drawn on at this point, or nullptr. swizzled: the upscale's view of it moves its colour channels
@@ -842,13 +847,15 @@ bool run_effects(State& s, VkCommandBuffer cmd, int point, const std::vector<Eff
         const VkFormat format = c == 0 ? s.before : VK_FORMAT_R16G16B16A16_SFLOAT;
         const auto stale = [&](const Img& im) { return im.w != w || im.h != h || im.format != format; };
         const bool fresh = stale(s.img[c][0]) || stale(s.img[c][1]);
+        const auto t0 = std::chrono::steady_clock::now();   // (their making's CPU time, said with them)
         if (!make_image(cmd, s, s.img[c][0], w, h, format) || !make_image(cmd, s, s.img[c][1], w, h, format))
             why = "no room for its images";
         else if (fresh)
-            logf("vk: screen effects: their images %s: 2 of %ux%u %s (%.1f MB)",
+            logf("vk: screen effects: their images %s: 2 of %ux%u %s (%.1f MB), made in %.1f ms of the CPU",
                  c == 0 ? "before the upscale" : c == 1 ? "after the upscale" : "after a draw", w, h,
                  format == VK_FORMAT_R32G32B32A32_SFLOAT ? "RGBA32F" : "RGBA16F",
-                 2.0 * w * h * (format == VK_FORMAT_R32G32B32A32_SFLOAT ? 16 : 8) / (1024.0 * 1024.0));
+                 2.0 * w * h * (format == VK_FORMAT_R32G32B32A32_SFLOAT ? 16 : 8) / (1024.0 * 1024.0),
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     }
     for (Effect* ef : run) {
         const bool was = ef->unsupported;

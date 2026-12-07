@@ -86,6 +86,9 @@ def check_wiring(problems):
     draw = read("gpu/vk/vk_draw.cpp")
     check("*scene_swizzled = known_view && texture_sampled_moves_rgb(in, &t, hv ? &v : nullptr);" in draw,
           "upscale_picture does not ask texture_view's own swizzle whether the upscale's view moves the channels")
+    check("&sharpen_only,\n                                             fx_any() ? &scene_swizzled : nullptr);" in draw,
+          "the dispatch asks for the swizzle of the upscale's view with no effect on (Sharpness, frame generation, ReShade "
+          "and the world layer take the picture without it)")
     check("fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE, scene_in, scene_format, scene_swizzled)" in draw,
           "vk_draw.cpp does not tell fx_run whether the upscale's view of its input moves the channels")
 

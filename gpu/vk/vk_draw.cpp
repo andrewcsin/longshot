@@ -15557,7 +15557,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     Texture* scene_in = nullptr;
     VkFormat scene_format = VK_FORMAT_UNDEFINED;
     bool sharpen_only = false, scene_swizzled = false;
-    Texture* const picture = upscale_picture(s, p, &picture_level, &scene_in, &scene_format, &sharpen_only, &scene_swizzled);
+    // (the swizzle of the upscale's view only while an effect is on: they alone take it, the picture's other takers do not)
+    Texture* const picture = upscale_picture(s, p, &picture_level, &scene_in, &scene_format, &sharpen_only,
+                                             fx_any() ? &scene_swizzled : nullptr);
     // (HOS_FRAME_SKIP_TAIL: the upscale's program, for the replay's part before its next dispatch)
     if (s.has_prog && skip_tail_on() && upscale_program(p)) skip_tail_note_upscale(s.prog.serial, s.prog.sd[0].data);
     // (the scene sizes whose camera and depth are kept follow from it, with no engine too)

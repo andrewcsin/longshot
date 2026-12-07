@@ -176,7 +176,7 @@ int hos_mouse_pointer(MkwVkPointer *out) {
    it. Both from one snapshot: the answer and the rectangles it brings are told together */
 static int ui_hit(POINT at, LONG cw, LONG ch, int *due) {
     if (due) *due = 0;
-    if (mouse_captured || cw <= 0 || ch <= 0) return 0;
+    if (__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED) || cw <= 0 || ch <= 0) return 0;
     int hit = 0;
     AcquireSRWLockShared(&ui_hits_lock);
     const float x = (float)at.x * (float)ui_hits_w / (float)cw, y = (float)at.y * (float)ui_hits_h / (float)ch;

@@ -146,7 +146,7 @@ int hos_mouse_pointer(MkwVkPointer *out) {
 static int ui_owns(float x, float y, int *due) {
     if (due) *due = 0;
     if (menu_open) return 1;
-    if (mouse_captured) return 0;
+    if (__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) return 0;
     int ww = 0, wh = 0, hit = 0;
     hos_sdl_window_size(window, &ww, &wh);
     if (ww <= 0 || wh <= 0) return 0;

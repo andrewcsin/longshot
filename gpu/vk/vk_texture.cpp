@@ -458,10 +458,34 @@ void pool_unindex(std::list<Pooled>::iterator it) {
     if (auto at = std::find(c->second.begin(), c->second.end(), it); at != c->second.end()) c->second.erase(at);
     if (c->second.empty()) by_class.erase(c);
 }
-// (longshot) the target_pool_hold setting (RX_VK_TARGET_POOL_HOLD=<presents>, stored n + 1): a shape the game asks for again
-// and again in that window keeps its images in the pool (target_pool.h Demand); Auto or 1: 128 presents; 0: as before
+// (longshot) The pool's hold: which images it keeps for a shape the game asks for again (target_pool.h).
+// - the hold by use and size (RX_VK_TARGET_POOL_HOLD_USE unset, or X,Y,p,R,B for its values): a shape keeps as many images as it
+//   had alive at once in the last X presents, each waiting longer the more of them the shape was in use, and longer the smaller
+//   it is (target_pool.h Use). A shape that comes back hundreds of presents later finds its images still there;
+// - RX_VK_TARGET_POOL_HOLD_USE=0, the fixed hold of the target_pool_hold setting (RX_VK_TARGET_POOL_HOLD=<presents>, stored n + 1):
+//   a shape asked for in 3 of the last 128 presents keeps its images (target_pool.h Demand), as before;
+// - target_pool_hold 0: neither.
+const target_pool::UseParams& pool_use_params() {
+    static const target_pool::UseParams v = target_pool::use_params(getenv("RX_VK_TARGET_POOL_HOLD_USE"));
+    return v;
+}
+bool pool_hold_use() {
+    static const bool v = [] {
+        const bool on = target_pool::use_mode(getenv("RX_VK_TARGET_POOL_HOLD_USE")) &&
+                        target_pool::hold_window(setting_number(settings_start().target_pool_hold, 1).c_str()) != 0;
+        if (on) {
+            const target_pool::UseParams& u = pool_use_params();
+            logf("vk: render target pool: the hold by use and size: an image may wait %llu x (presents in use of the last %llu)^%.2f "
+                 "presents, %.1f times that at most the smaller it is under %llu MB (RX_VK_TARGET_POOL_HOLD_USE=0: the fixed hold)",
+                 (unsigned long long)u.y, (unsigned long long)u.x, u.p, u.b, (unsigned long long)(u.r >> 20));
+        }
+        return on;
+    }();
+    return v;
+}
 uint64_t pool_hold_window() {
     static const uint64_t v = [] {
+        if (pool_hold_use()) return uint64_t(0);
         const uint64_t w = target_pool::hold_window(setting_number(settings_start().target_pool_hold, 1).c_str());
         if (w) logf("vk: render target pool: a shape asked for in %llu of the last %llu presents keeps its images (RX_VK_TARGET_POOL_HOLD)",
                     (unsigned long long)target_pool::Demand::kPresents, (unsigned long long)w);
@@ -470,10 +494,30 @@ uint64_t pool_hold_window() {
     return v;
 }
 bool pool_hold_on() { return pool_hold_window() != 0; }
-// (under pool_mu) how often each shape was asked for (RX_VK_TARGET_POOL_HOLD)
+// (under pool_mu) how often each shape was asked for (RX_VK_TARGET_POOL_HOLD, the fixed hold)
 std::unordered_map<uint64_t, target_pool::Demand> pool_demand;
-/// (under pool_mu) Whether the pooled images of `key` are all within its stock: kept for it (RX_VK_TARGET_POOL_HOLD)
+// (under pool_mu, the hold by use and size) each shape's use, its render targets alive now, and RX_VK_POOL_IDLE (pool_trim's)
+std::unordered_map<uint64_t, target_pool::Use> pool_use;
+std::unordered_map<uint64_t, uint32_t> pool_live;
+uint64_t pool_idle_base = target_pool::kIdlePresents;
+/// (under pool_mu, the hold by use and size) How long the pooled images of `key` may wait unused: the base unless the pool has no
+/// more of them than the most alive at once in the window
+uint64_t pool_use_wait(uint64_t key) {
+    const auto u = pool_use.find(key);
+    const auto bucket = target_pool.find(key);
+    if (u == pool_use.end() || bucket == target_pool.end() || bucket->second.empty() || bucket->second.size() > u->second.most())
+        return pool_idle_base;
+    return u->second.wait(pool_idle_base, bucket->second.front()->bytes, pool_use_params());
+}
+/// (under pool_mu) A render target of `key` made (+1) or gone (-1): the hold by use and size counts the alive
+void pool_live_add(uint64_t key, int d) {
+    if (d > 0) pool_live[key]++;
+    else if (auto l = pool_live.find(key); l != pool_live.end() && !--l->second) pool_live.erase(l);
+}
+/// (under pool_mu) Whether the pooled images of `key` are kept for it: within its stock (the fixed hold), or waiting longer than
+/// the base (the hold by use and size). A take by size leaves them (RX_VK_TARGET_POOL_HOLD)
 bool pool_held(uint64_t key) {
+    if (pool_hold_use()) return pool_use_wait(key) > pool_idle_base;
     if (!pool_hold_on()) return false;
     const auto d = pool_demand.find(key);
     const auto bucket = target_pool.find(key);
@@ -481,7 +525,8 @@ bool pool_held(uint64_t key) {
 }
 bool pool_take(uint64_t key, VkImage& image, VmaAllocation& allocation, std::unordered_map<uint64_t, VkImageView>& views) {
     std::lock_guard lk(pool_mu);
-    if (pool_hold_on()) pool_demand[key].asked(frame_no, pool_hold_window());
+    if (pool_hold_use()) pool_use[key].last_seen = frame_no;   // (asked for: not forgotten yet)
+    else if (pool_hold_on()) pool_demand[key].asked(frame_no, pool_hold_window());
     auto it = target_pool.find(key);
     if (it == target_pool.end() || it->second.empty()) {
         if (auto t = taken_by_size.find(key); t != taken_by_size.end()) st_pool_stolen++, taken_by_size.erase(t);
@@ -628,13 +673,29 @@ size_t pool_trim() {
     const uint64_t cap = (pool_pressure >= 2) ? 0 : (pool_pressure == 1) ? (full_cap / 2) : full_cap;
     const size_t most = (pool_pressure > 0) ? 64 : 16;
     size_t n = 0;
+    pool_idle_base = idle;
+    if (pool_hold_use()) {   // (the hold by use and size: once a present, each shape's alive count into its window)
+        static uint64_t ticked = UINT64_MAX;
+        if (ticked != frame_no) {
+            ticked = frame_no;
+            const uint64_t x = pool_use_params().x;
+            for (const auto& [key, alive] : pool_live) pool_use[key];
+            for (auto& [key, u] : pool_use) {
+                const auto l = pool_live.find(key);
+                u.tick(frame_no, l == pool_live.end() ? 0 : l->second, x);
+            }
+            if (frame_no % 64 == 0)   // (shapes neither alive nor asked for in the window forgotten)
+                std::erase_if(pool_use, [x](const auto& e) { return e.second.stale(frame_no, x) && !pool_live.count(e.first); });
+        }
+    }
     // (over the bound: the oldest, held or not; then the idle ones from the oldest, but the images held for their shape stay:
     // RX_VK_TARGET_POOL_HOLD. Off: the walk never skips, so it always takes the oldest, as before)
     auto at = pool_by_age.begin();
     while (at != pool_by_age.end() && n < most) {
         Pooled& oldest = *at;
         if (pool_bytes <= cap && !target_pool::idle_out(frame_no, oldest.since, idle)) break;
-        if (pool_bytes <= cap && pool_held(oldest.key)) {
+        if (pool_bytes <= cap && (pool_hold_use() ? !target_pool::idle_out(frame_no, oldest.since, pool_use_wait(oldest.key))
+                                                  : pool_held(oldest.key))) {
             ++at;
             continue;
         }
@@ -4305,6 +4366,11 @@ void gone_note(uint32_t id) {
 /// read, a timed-out write-back's source, waits in the dead list as before)
 void destroy_later(Texture& tex, uint64_t completed) {
     gone_note(tex.id);
+    if (tex.live_key) {   // (RX_VK_TARGET_POOL_HOLD, the hold by use and size: one alive fewer)
+        std::lock_guard lk(pool_mu);
+        pool_live_add(tex.live_key, -1);
+        tex.live_key = 0;
+    }
     Dead d{tex.last_value, tex.image, tex.allocation, {}, {}};
     if (tex.pool_key && tex.allocation && tex.sparse_chunks.empty() && pool_cap()) {   // (a render target's: to the pool, its views too)
         d.pool_key = tex.pool_key, d.view_map = std::move(tex.views), d.bytes = tex.bytes + tex.pad;
@@ -4806,6 +4872,11 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     }
     if (pool_key && x.image && !x.sparse && !in_textures && !from_output_trial &&
         st_pool_reused == reused_before && st_pool_resized == resized_before) st_pool_made++;
+    if (pool_key && x.image && pool_hold_use()) {   // (RX_VK_TARGET_POOL_HOLD, the hold by use and size: one alive more)
+        std::lock_guard lk(pool_mu);
+        pool_live_add(pool_key, +1);
+        x.live_key = pool_key;
+    }
     // what it costs: whole blocks for native BC/ASTC and re-encoded BC3, texels for other images.
     // Re-encoded BC3 has 4x4, 16-byte blocks, not the source ASTC's block dimensions.
     const bool blocks = is_bc(x.format) || is_astc(x.format);

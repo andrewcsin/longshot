@@ -261,6 +261,15 @@ uint64_t hold_window_now = 128;   // (RX_VK_TARGET_POOL_HOLD's window, set by th
 uint64_t pool_hold_window() { return hold_on ? hold_window_now : 0; }
 bool pool_hold_on() { return hold_on; }
 std::unordered_map<uint64_t, target_pool::Demand> pool_demand;
+bool use_on = false;   // (RX_VK_TARGET_POOL_HOLD unset: the hold by use and size, set by the cases)
+target_pool::UseParams use_now;   // (RX_VK_TARGET_POOL_HOLD_USE, set by the cases)
+bool pool_hold_use() { return use_on; }
+const target_pool::UseParams& pool_use_params() { return use_now; }
+std::unordered_map<uint64_t, target_pool::Use> pool_use;
+std::unordered_map<uint64_t, uint32_t> pool_live;
+uint64_t pool_idle_base = target_pool::kIdlePresents;
+@USE_WAIT@
+@LIVE_ADD@
 @UNINDEX@
 @DESTROY@
 @PUT@
@@ -498,6 +507,57 @@ int run() {
         CHECK("a stale shape is forgotten", !pool_demand.count(95));
         hold_on = false;
     }
+    // (RX_VK_TARGET_POOL_HOLD unset: the hold by use and size. The fixture's base wait is 64 presents: an integrated GPU with the
+    // take by size)
+    {
+        by_class.clear(), pool_demand.clear(), taken_by_size.clear(), pool_use.clear(), pool_live.clear();
+        use_on = true;
+        use_now = {};
+        use_now.x = 100, use_now.y = 200, use_now.p = 1.0, use_now.r = 0;   // (linear: a shape in use every present waits 200)
+        need.size = 4 * MB, need.alignment = 4096;
+        auto run_to = [&](uint64_t from, uint64_t to) { for (frame_no = from; frame_no <= to; frame_no++) pool_trim(); frame_no = to; };
+        pool_live_add(96, +1), pool_live_add(96, +1);   // (two targets of 96 alive from 9000 on: its peak 2)
+        CHECK("the alive are counted", pool_live[96] == 2);
+        run_to(9000, 9099);
+        CHECK("in use in all of the window", pool_use.count(96) && pool_use[96].in_use == 100 && pool_use[96].most() == 2);
+        frame_no = 9100;
+        dead_one(6, 96, 4 * MB), dead_one(7, 96, 4 * MB);   // (a spare set in the pool, the two still alive)
+        frame_no = 9102;
+        const uint64_t held = st_miss[(int)target_pool::Miss::held];
+        CHECK("by use: a held image is not taken by size", !take_memory(image, allocation) && pool_n == 2 &&
+              st_miss[(int)target_pool::Miss::held] == held + 1);
+        run_to(9101, 9100 + 65);
+        CHECK("by use: kept past the base", pool_n == 2);
+        run_to(9166, 9100 + 200);
+        CHECK("kept to its wait", pool_n == 2);
+        run_to(9301, 9301);
+        CHECK("then let go", pool_n == 0);
+        // (more in the pool than were ever alive at once: the ones beyond wait the base)
+        frame_no = 9400;
+        dead_one(5, 96, 4 * MB), dead_one(6, 96, 4 * MB), dead_one(7, 96, 4 * MB);
+        run_to(9401, 9400 + 65);
+        CHECK("over the alive peak: one goes at the base, the peak's stay", pool_n == 2);
+        run_to(9466, 9700);
+        // (the size boost: R 8 MB, B 10: a 4 MB image waits twice as long, a 1 MB one 8 times, a 16 MB one as before)
+        pool_by_age.clear(), target_pool.clear(), pool_bytes = pool_n = 0;
+        use_now.r = 8 * MB, use_now.b = 10;
+        CHECK("the boost: 4 MB twice", pool_use[96].wait(64, 4 * MB, use_now) == 400);
+        CHECK("1 MB eight times", pool_use[96].wait(64, 1 * MB, use_now) == 1600);
+        CHECK("B at most", pool_use[96].wait(64, 64 * 1024, use_now) == 2000);
+        CHECK("R or more: no boost", pool_use[96].wait(64, 16 * MB, use_now) == 200);
+        frame_no = 9800;
+        dead_one(6, 96, 4 * MB);
+        run_to(9801, 9800 + 300);
+        CHECK("a small image kept past Y", pool_n == 1);
+        run_to(10101, 9800 + 401);
+        CHECK("and let go after its boosted wait", pool_n == 0);
+        // (no longer alive: its share falls, and with none alive nor asked for in the window it is forgotten)
+        pool_live_add(96, -1), pool_live_add(96, -1);
+        CHECK("the gone are counted", !pool_live.count(96));
+        run_to(10202, 10400);
+        CHECK("a shape neither alive nor asked for in the window is forgotten", !pool_use.count(96));
+        use_on = false;
+    }
     if (!fails) std::puts("PASS: pool_take_memory takes the smallest fit that waited a present, from the pool alone, and counts "
                           "the misses it causes");
     return fails ? 1 : 0;
@@ -553,6 +613,8 @@ class TakeTests(unittest.TestCase):
                   .replace("@DESTROY@", block(tex, "void pool_destroy(Pooled& p)"))
                   .replace("@PUT@", block(tex, "void pool_put(Dead& d)"))
                   .replace("@HELD@", block(tex, "bool pool_held(uint64_t key)"))
+                  .replace("@USE_WAIT@", block(tex, "uint64_t pool_use_wait(uint64_t key)"))
+                  .replace("@LIVE_ADD@", block(tex, "void pool_live_add(uint64_t key, int d)"))
                   .replace("@TRIM@", block(tex, "size_t pool_trim()"))
                   .replace("@TAKE@", block(tex, "bool pool_take(uint64_t key, VkImage& image"))
                   .replace("@TAKE_MEMORY@", block(tex, "bool pool_take_memory(ImageNeed& need"))

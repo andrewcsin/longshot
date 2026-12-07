@@ -7,10 +7,13 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <utility>
+#include <vector>
 
 namespace mkwvk::target_pool {
 
@@ -73,6 +76,82 @@ inline uint64_t hold_window(const char* e) {
     const long long v = atoll(e);
     return v <= 0 ? 0 : v == 1 ? Demand::kWindow : std::max<uint64_t>((uint64_t)v, Demand::kPresents);
 }
+
+// ---- (longshot, RX_VK_TARGET_POOL_HOLD unset: the default) the hold by use and size ----
+// The fixed hold above keeps a shape's stock for 128 presents. The images that matter most come back later: at a layout move the
+// old set is still alive (it dies a present or more after), so the set the move needs is the one put back at the move before,
+// maybe hundreds of presents ago. This hold keeps them by how much the shape is used, and longer the smaller its images are, since
+// a burst costs by the number of images made, not their bytes (2026-11-28: +0.16 ms a new image, the same at twice the MB).
+// Once a present each shape is told how many of its render targets are alive. Over the last X presents: in_use = in how many it
+// had targets alive, most = the most alive at once. An image of the shape may wait
+//     max(base, Y * (in_use / X)^p * min(B, max(1, R / its bytes)))
+// presents unused (base: RX_VK_POOL_IDLE), while the pool has no more than `most` of it; and then no take by size gets it.
+// A shape used every present with images of R bytes or more waits Y; one of R/4 bytes waits 4 Y (B at most); a shadow map's
+// side of its own (alive in a present or two) waits the base. The kept images stay inside the pool's bound, and VRAM pressure
+// halves or empties the pool as before. Game-free (2026-11-30, the market at 4K, two recordings): presents making 20+ new
+// images 16/16 with the fixed hold, 7/7 with this one (X 500, Y 100, p 2, R 16 MB, B 10); the pool's mean 100/92 -> 138/121 MB.
+
+/// RX_VK_TARGET_POOL_HOLD_USE=X,Y,p,R,B (R in MB): the hold by use and size's settings; any left out keeps its default
+struct UseParams {
+    uint64_t x = 500, y = 100;
+    double p = 2.0;
+    uint64_t r = 16ull << 20;
+    double b = 10.0;
+};
+/// RX_VK_TARGET_POOL_HOLD_USE's values: unset, empty or 1 the defaults; X,Y,p,R,B those (any left out keeps its default)
+inline UseParams use_params(const char* e) {
+    UseParams u;
+    if (!e || !*e || !std::strcmp(e, "1")) return u;
+    double v[5] = {(double)u.x, (double)u.y, u.p, (double)(u.r >> 20), u.b};
+    const char* at = e;
+    for (int i = 0; i < 5 && *at; i++) {
+        char* end = nullptr;
+        const double d = std::strtod(at, &end);
+        if (end == at) break;
+        if (d >= 0) v[i] = d;
+        at = *end == ',' ? end + 1 : end;
+        if (!*end) break;
+    }
+    u.x = std::max<uint64_t>((uint64_t)v[0], 1), u.y = (uint64_t)v[1], u.p = v[2], u.r = (uint64_t)(v[3] * 1048576.0);
+    u.b = std::max(1.0, v[4]);
+    return u;
+}
+
+/// One shape's use over the last X presents (the hold by use and size)
+struct Use {
+    std::vector<uint16_t> ring;   // (how many were alive in each of the last X presents, by present % X)
+    uint32_t in_use = 0;          // (in how many of them any was alive)
+    uint64_t last_seen = 0;       // (the last present it was alive or asked for: where forgetting it counts from)
+    std::deque<std::pair<uint64_t, uint32_t>> peaks;   // (a present and how many were alive in it: presents rising, counts falling)
+
+    /// Once a present: `alive` of its render targets are alive at present `now`
+    void tick(uint64_t now, uint32_t alive, uint64_t x) {
+        if (ring.size() != x) ring.assign(x, 0), in_use = 0;
+        uint16_t& slot = ring[now % x];
+        in_use -= slot != 0;
+        slot = (uint16_t)std::min<uint32_t>(alive, 65535);
+        in_use += slot != 0;
+        if (alive) {
+            last_seen = now;
+            while (!peaks.empty() && peaks.back().second <= alive) peaks.pop_back();
+            peaks.push_back({now, alive});
+        }
+        while (!peaks.empty() && now - peaks.front().first > x) peaks.pop_front();
+    }
+    /// The most alive at once in the window: how many of its images the pool may keep
+    uint32_t most() const { return peaks.empty() ? 0 : peaks.front().second; }
+    /// How long an image of `bytes` may wait unused at present `now` (base: RX_VK_POOL_IDLE)
+    uint64_t wait(uint64_t base, uint64_t bytes, const UseParams& u) const {
+        const double share = (double)in_use / (double)u.x;
+        const double boost = u.r && bytes ? std::min(u.b, std::max(1.0, (double)u.r / (double)bytes)) : 1.0;
+        return std::max<uint64_t>(base, (uint64_t)std::llround((double)u.y * std::pow(share, u.p) * boost));
+    }
+    /// Neither alive nor asked for in the window: forgotten
+    bool stale(uint64_t now, uint64_t x) const { return now - last_seen > x; }
+};
+/// RX_VK_TARGET_POOL_HOLD_USE: unset (or any value but 0) the hold by use and size; 0 the fixed hold of the target_pool_hold
+/// setting (RX_VK_TARGET_POOL_HOLD), as before. A target_pool_hold of 0 turns both off (the renderer's pool_hold_use)
+inline bool use_mode(const char* e) { return !e || std::strcmp(e, "0") != 0; }
 
 // ---- (longshot, RX_VK_TARGET_REUSE_MEMORY) a render target whose create info missed the pool takes a pooled image's memory ----
 

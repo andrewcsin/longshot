@@ -105,9 +105,10 @@ class TargetImagePoolTests(unittest.TestCase):
         self.assertIn("pool_bytes <= cap", trim)
         self.assertIn("pool_destroy(oldest);", trim)
         # (RX_VK_TARGET_POOL_HOLD: only the idle pass skips a held image; over the bound the oldest goes, held or not)
-        self.assertIn("if (pool_bytes <= cap && pool_held(oldest.key)) {", trim)
+        self.assertIn("if (pool_bytes <= cap && (pool_hold_use() ? !target_pool::idle_out(frame_no, oldest.since, pool_use_wait(oldest.key))", trim)
+        self.assertIn(": pool_held(oldest.key))) {", trim)   # (the fixed hold, RX_VK_TARGET_POOL_HOLD=<presents>)
         self.assertLess(trim.index("if (pool_bytes <= cap && !target_pool::idle_out(frame_no, oldest.since, idle)) break;"),
-                        trim.index("if (pool_bytes <= cap && pool_held(oldest.key)) {"))
+                        trim.index("if (pool_bytes <= cap && (pool_hold_use() ? "))
         held = block(self.tex, "bool pool_held(uint64_t key)")
         self.assertIn("if (!pool_hold_on()) return false;", held)
         hold = block(self.tex, "uint64_t pool_hold_window()")

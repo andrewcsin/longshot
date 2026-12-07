@@ -391,11 +391,11 @@ function tableRows(page: string, decls: ReadonlyMap<string, Decl>): string[] {
 const PLACED: Record<string, readonly string[]> = {
   graphics: [
     "quality_preset", "# resolution", "ultrawide", "output_res", "custom_output_size", "handheld_profile", "dlss",
-    "dlss_model", "fsr4_model", "dlss_pre_bloom", "game_aa", "skip_upscaler_wait", "dynamic_resolution", "drs_min_scale", "resolution", "sharpness", "dlss5",
+    "dlss_model", "fsr4_model", "dlss_pre_bloom", "game_aa", "dynamic_resolution", "drs_min_scale", "resolution", "sharpness", "dlss5",
     "> dlss5_settings", "# framegen", "frame_generation", "frame_generation_multiplier", "frame_generation_target",
     "frame_generation_by", "dlss_fg_through", "frame_rate_cap", "frame_rate_cap_custom", "nvidia_reflex", "amd_anti-lag_2", "# screen",
     "fullscreen",
-    "fullscreen_monitor", "crt_filter", "crt_lines", "ultrawide_menus", "fill_title_screen", "hud_layout", "hud_health_x", "hud_health_y",
+    "fullscreen_monitor", "fullscreen_mode", "crt_filter", "crt_lines", "ultrawide_menus", "fill_title_screen", "hud_layout", "hud_health_x", "hud_health_y",
     "hud_health_scale", "hud_buttons_x", "hud_buttons_y", "hud_buttons_scale", "hud_minimap_x", "hud_minimap_y",
     "hud_minimap_scale", "reset_hud_placement", "vsync", "upscaling", "# more", "> graphics_hdr", "> graphics_post",
     "> graphics_detail", "> graphics_accessibility", "> graphics_gpu",
@@ -447,12 +447,12 @@ const PLACED: Record<string, readonly string[]> = {
   ],
   developer: [
     "save_pipeline_list", "game_queue_priority", "frame_pacing", "threaded_rendering", "descriptor_reuse",
-    "sampler_cache", "robust_buffers", "present_queue", "astc_as_rgba8", "intel_shader_compiles",
+    "sampler_cache", "robust_buffers", "present_queue", "skip_upscaler_wait", "astc_as_rgba8", "intel_shader_compiles",
     "intel_quick_compute_builds", "overlay", "pause_menu_button",
   ],
   // (the cheats, on Debug's Cheats page, grouped; the inventory's pages after it)
   cheats: [
-    "debug_tools", "> inventory", "# link", "heart_protection", "damage_taken", "movement_speed", "switch_age",
+    "debug_tools", "> inventory", "# link", "heart_protection", "damage_taken", "invincible", "movement_speed", "switch_age",
     "# movement", "no-clip_flight", "double-tap_to_fly", "free_camera", "mark_position", "return_to_mark", "# world", "set_time",
     "clock_hour", "teleport", "teleport_to",
   ],
@@ -492,6 +492,7 @@ const PLACED: Record<string, readonly string[]> = {
     "motion_deadzone",
   ],
   controller_speaker: [
+    "pad_speaker_enabled",
     "pad_speaker_volume", "pad_speaker_sync", "pad_speaker_headphones", "pad_speaker_headphone_volume",
     "pad_speaker_navi_voice", "pad_speaker_navi_sound", "pad_speaker_target", "pad_speaker_ocarina",
     "pad_speaker_pickup", "pad_speaker_item", "pad_speaker_fairy", "pad_speaker_ui", "pad_speaker_agony",
@@ -750,9 +751,11 @@ export default {
     }
     assert.ok(texts(game).filter((value) => value === "Game's").length >= sliders.length);
 
+    // (the percentage rows' values have texts of their own, their textWhen's Previous value: each shown as the game
+    // words it, its options' "0%", never a number without its "%")
     for (const [key, step, zero] of [["fog_ground_near_density", 10, "x0.0"], ["fog_ground_noise", 1, "0.0%"],
-      ["fog_ground_scattering_percent", 10, "0.0%"], ["fog_ground_absorption", 1, "0.0"],
-      ["fog_ground_emission_percent", 10, "0.0%"]] as const) {
+      ["fog_ground_scattering_percent", 10, "0%"], ["fog_ground_absorption", 1, "0.0"],
+      ["fog_ground_emission_percent", 10, "0%"]] as const) {
       await focusOn(game, key);
       game.ui.nav("right");
       await drawn(game);
@@ -2525,14 +2528,16 @@ export default {
     assert.equal(last(), "audio", "opened again on Audio: told");
   },
 
-  "nothing is read while the menu is closed": async (game: Game, assert: Assert) => {
+  "no row is read while the menu is closed": async (game: Game, assert: Assert) => {
     game.menu.declare([{ page: "", kind: "tab", key: "graphics", label: "Graphics", opens: "" },
       { page: "graphics", kind: "toggle", key: "vsync", label: "VSync", opens: "" }]).open(false);
     await game.frames(2);
     const closed = game.menu.reads;
     game.menu.setRow("vsync", { value: 1 });
     await game.frames(3);
-    assert.deepEqual(game.menu.reads, closed, "closed: nothing read");
+    // (the tabs' declarations are warmed while it is closed, once a generation; their rows wait for the open)
+    assert.equal(game.menu.reads.rows, closed.rows, "closed: no row read");
+    assert.equal(game.menu.reads.texts, closed.texts, "closed: no text read");
     game.menu.open(true);
     game.ui.host(MENU);
     await game.frames(4);   // (the declarations read, laid out, the rows read, drawn)
@@ -2549,10 +2554,13 @@ export default {
     await game.frames(10);
     const closed = game.menu.reads;
     await game.frames(10);
-    assert.deepEqual(game.menu.reads, closed, "closed: no read at all");
-    assert.equal(closed.decls, 0, `the declarations are read when the menu opens, not at the start: ${JSON.stringify(closed)}`);
+    assert.deepEqual(game.menu.reads, closed, "closed: no read a frame");
+    // (the tabs' declarations warmed at the start, once, so the first open draws its list at once; no row read)
+    assert.ok(closed.decls > 0 && closed.rows === 0 && closed.texts === 0,
+      `closed: the tabs warmed, nothing else: ${JSON.stringify(closed)}`);
     game.menu.open(true);
     await drawn(game);   // (the open's reads, the other tabs' too, all done before the idle frames)
+    assert.equal(game.menu.reads.decls, closed.decls, "the open reads no declaration again: they were warmed");
     await game.frames(30);
     const open = game.menu.reads;
     await game.frames(10);

@@ -55,6 +55,7 @@
  "AMD's smaller FSR 4 network. On a GPU AMD already runs Lite on, this setting does nothing.": "AMD's kleinere FSR 4-netwerk. Op een GPU waar AMD al Lite gebruikt, doet deze instelling niets.",
  "AMD's, from a smaller 3D, on any GPU: built from AMD's own shaders. Things that move by themselves can trail for now.": "Die van AMD, vanuit een kleiner 3D-beeld, op elke GPU: gebouwd uit de eigen shaders van AMD. Wat vanzelf beweegt, kan voorlopig een spoor trekken.",
  "Autosaves to keep": "Te bewaren autosaves",
+ "Fill title screen": "Titelscherm vullen",
  "How many autosaves the game keeps before it replaces the oldest (it keeps 6). Lowering it keeps the autosaves you have: new ones replace the oldest of them. Manual saves have no limit. Applies after a restart.": "Hoeveel autosaves het spel bewaart voordat het de oudste vervangt (het spel bewaart er 6). Verlaag je het, dan blijven je autosaves bewaard: nieuwe vervangen de oudste ervan. Handmatige saves hebben geen limiet. Geldt na een herstart.",
  "Anti-aliasing": "Anti-aliasing",
  "MAKO's lightweight spatial upscaler, from a smaller 3D, on any GPU. Each frame on its own: edges are smoothed only as the Anti-aliasing row says. Sharpness sets how crisp it is.": "MAKO's lichte ruimtelijke upscaler, vanuit een kleinere 3D, op elke GPU. Elk frame apart: randen worden alleen verzacht zoals de regel Anti-aliasing aangeeft. Scherpte bepaalt hoe strak het is.",
@@ -155,6 +156,7 @@
  "Hookshot: let go to cancel": "Grijphaak: loslaten om te annuleren",
  "DualSense: accent each note": "DualSense: elke noot accentueren",
  "Lift weak rumble": "Zwakke trillingen versterken",
+ "With the Aspect ratio at a monitor's shape wider than 16:9: the title screen's movies (Link riding across Hyrule Field and the scenes after it) zoomed to the screen's width, a little of their top and bottom left out. Ultrawide menus at Centred still draws its sides over them. Off: in the middle 16:9, as the story movies always are. Changes at once.": "Met Beeldverhouding op de vorm van een monitor breder dan 16:9: de filmpjes van het titelscherm (Link die over de vlakte van Hyrule rijdt en de scènes erna) ingezoomd tot de breedte van het scherm, met een beetje van de boven- en onderkant weggelaten. Ultrawide-menu's op Midden tekent zijn zijkanten er nog steeds overheen. Uit: in de middelste 16:9, zoals de verhaalfilmpjes altijd zijn. Werkt meteen.",
  "Xbox direct rumble": "Directe Xbox-trilling",
  "Xbox direct: detail on main motor": "Xbox direct: detail op de hoofdmotor",
  "Xbox direct: hit accents": "Xbox direct: accenten bij klappen",
@@ -1017,5 +1019,6 @@
  "Reflections: max roughness": "Reflecties: max. ruwheid",
  "[EXPERIMENTAL] With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep the game's environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for more GPU time: High and Max also trace rough metal with several rays. Low keeps them to water, glass and polished metal. Applies at once.": "[EXPERIMENTEEL] Met geraytracete reflecties: het ruwste oppervlak dat de scène zelf nog weerspiegelt; ruwere houden de omgevingskaart van het spel. Hoger weerspiegelt op meer oppervlakken (dof metaal, steen, natte grond) voor meer GPU-tijd: Hoog en Max traceren ruw metaal ook met meerdere stralen. Laag houdt ze bij water, glas en gepolijst metaal. Werkt meteen.",
  "Ray tracing settings": "Raytracing-instellingen",
- "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[EXPERIMENTEEL] Opent de pagina Raytracing-instellingen: ambient occlusion, zon- en lampschaduwen, globale belichting, lantaarnlicht en reflecties, elk apart ingesteld."
+ "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[EXPERIMENTEEL] Opent de pagina Raytracing-instellingen: ambient occlusion, zon- en lampschaduwen, globale belichting, lantaarnlicht en reflecties, elk apart ingesteld.",
+ "Plays the chosen game sounds on a DualSense's speaker. Turn off to play all of them on the TV without losing your per-sound choices.": "Speelt de gekozen spelgeluiden af via de luidspreker van een DualSense. Schakel uit om ze allemaal op de tv af te spelen zonder je keuzes per geluid te verliezen."
 }

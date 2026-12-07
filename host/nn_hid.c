@@ -855,6 +855,43 @@ static void xinput_read(int64_t now, uint64_t *raw, int32_t s[4], int *pads) {
 #endif
 }
 
+/* (longshot) Whether Windows' Xbox mode (its gaming full screen experience) is on, asked of Windows at most once a
+   second. In it a controller's input goes only to the process in front: the builder reads the pads from the background,
+   and its SDL3 opens them but reads them at rest whichever way it asks (XInput, Windows.Gaming.Input, GameInput), so
+   nothing pressed reached the game (#3399: an MSI Claw 8 EX; an Xbox pad the same). The game, in front, gets XInput's
+   presses, so pads_read reads XInput beside SDL while it is on. Through its API set, loaded once: a Windows without it is
+   never in Xbox mode. On pads_read's thread, as its own statics. tests/test_xinput_xbox_mode.py */
+typedef int(WINAPI *XboxModeFn)(void);
+#define XBOX_MODE_ASK_NS 1000000000LL
+static int xbox_mode_on(int64_t now) {
+#ifdef __EMSCRIPTEN__
+    (void)now;
+    return 0;
+#else
+    static XboxModeFn active;
+    static int looked, on;
+    static int64_t asked;
+    if (asked && now - asked < XBOX_MODE_ASK_NS) return on;
+    asked = now;
+    if (!looked) {
+        looked = 1;
+#ifdef _WIN32   /* (System32's) */
+        HMODULE m = LoadLibraryExA("api-ms-win-gaming-experience-l1-1-0.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+#else
+        HMODULE m = LoadLibraryA("api-ms-win-gaming-experience-l1-1-0.dll");
+#endif
+        if (m) active = (XboxModeFn)GetProcAddress(m, "IsGamingFullScreenExperienceActive");
+    }
+    const int was = on;
+    on = active && active();
+    if (on != was)
+        hos_log(on ? "hid: Windows' Xbox mode is on: XInput's controllers are read in the game too (Windows gives their "
+                     "input only to the window in front, not to the builder's SDL)"
+                   : "hid: Windows' Xbox mode is off: XInput's controllers are left to SDL again");
+    return on;
+#endif
+}
+
 /* (longshot) The right stick pushed past half way, by its main axis, as an input of its own (HOS_PAD_RS_*), the way the
    player holds it: the Invert camera rows undone, so up is up. Only the Ocarina controls row's N64 / GameCube plays them
    (oc_notes); no control binds them */
@@ -865,6 +902,22 @@ static uint64_t pad_right_stick_way(const int32_t s[4]) {
     const int32_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
     if (ax <= 16384 && ay <= 16384) return 0;
     return 1ULL << (ax > ay ? (x > 0 ? HOS_PAD_RS_RIGHT : HOS_PAD_RS_LEFT) : (y > 0 ? HOS_PAD_RS_UP : HOS_PAD_RS_DOWN));
+}
+
+/* (longshot) The left stick pushed one way, as an input of its own (HOS_PAD_LS_*) the Insert menu moves on as on the
+   D-pad (gpu/vk/vk_ui_keys.h pad_ways); no control binds it. x and y as the game has them (dead zone and range applied,
+   y up). A way is taken once the stick is past half its travel, the way it leans most, and held (held: the last read's)
+   until that axis comes back under 30 percent, so a stick resting near the line or turning toward a diagonal does not
+   press again */
+static uint64_t pad_left_stick_way(int32_t x, int32_t y, uint64_t held) {
+    enum { ON = 16384, OFF = 9830 };
+    if (held & 1ULL << HOS_PAD_LS_UP && y > OFF) return 1ULL << HOS_PAD_LS_UP;
+    if (held & 1ULL << HOS_PAD_LS_DOWN && y < -OFF) return 1ULL << HOS_PAD_LS_DOWN;
+    if (held & 1ULL << HOS_PAD_LS_LEFT && x < -OFF) return 1ULL << HOS_PAD_LS_LEFT;
+    if (held & 1ULL << HOS_PAD_LS_RIGHT && x > OFF) return 1ULL << HOS_PAD_LS_RIGHT;
+    const int32_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+    if (ax <= ON && ay <= ON) return 0;
+    return 1ULL << (ax > ay ? (x > 0 ? HOS_PAD_LS_RIGHT : HOS_PAD_LS_LEFT) : (y > 0 ? HOS_PAD_LS_UP : HOS_PAD_LS_DOWN));
 }
 
 static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input) {
@@ -899,13 +952,15 @@ static void pads_read(uint64_t *buttons, int32_t stick[4], int *deck_builtin_inp
     }
     /* Polling XInput alongside SDL causes double-reads and conflicting button mappings when Steam Input
        or controller wrappers emulate an XInput controller for a pad SDL is already reading.
-       Only poll XInput when SDL has no open controllers, unless HOS_XINPUT=1 is explicitly requested. */
+       Only poll XInput when SDL has no open controllers, unless HOS_XINPUT=1 is explicitly requested, or in Windows'
+       Xbox mode, where SDL's read at rest and only the game, in front, gets XInput's presses (xbox_mode_on, #3399). */
     static int poll_xinput_env = -1;
     if (poll_xinput_env < 0) poll_xinput_env = env_on("HOS_XINPUT");
     int xinput_pads = 0;
-    if (!sdl_pads || poll_xinput_env) xinput_read(now, &raw, s, &xinput_pads);
+    if (!sdl_pads || poll_xinput_env || xbox_mode_on(now)) xinput_read(now, &raw, s, &xinput_pads);
     if (!sdl_pads && xinput_pads > 0) controlled = xinput_pads;   /* (XInput-only: no SDL pad to count it) */
     raw |= pad_right_stick_way(s);
+    raw |= pad_left_stick_way(s[0], s[1], (uint64_t)(uint32_t)pad_raw_now & HOS_PAD_LS_MASK);
     /* (while the ocarina waits for a note and the stick plays them: the stick is the notes', not the camera's) */
     if (oc_consumed_pads & HOS_PAD_RS_MASK) s[2] = s[3] = 0;
     InterlockedExchange(&pad_raw_now, (LONG)raw);
@@ -1410,10 +1465,12 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4]) {
     const int32_t keys[4] = {move[0], move[1], cx * 32767, cy * 32767};
     stick_max(stick, keys);
     if (keys[0] || keys[1] || keys[2] || keys[3]) player_used();
-    /* (longshot, mouse_native.c) the keys and the pads are the right stick too: while they turn the camera, its angles are
-       the native mouse's new start, so the two do not undo each other */
-    hos_mouse_native_stick(stick[2] != 0 || stick[3] != 0);
 done:
+    /* (longshot, mouse_native.c) the keys and the pads are the right stick too: while they turn the camera, its angles are
+       the native mouse's new start, so the two do not undo each other. On every way out, behind another window too: there
+       the pads alone (Controller in background) turned it, and the native camera put its angles back each frame, so the
+       stick only wiggled it (Longshot #3334) */
+    hos_mouse_native_stick(stick[2] != 0 || stick[3] != 0);
     return;   /* (the report still needs this snapshot for oc_pad_word) */
 }
 

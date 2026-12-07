@@ -754,6 +754,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "paused" => Ok(json!(game_core::pause::held())),
         "hudHidden" => Ok(json!(!g.world.hud_shown())),
+        "actionPrompt" => Ok(game_core::action_prompt::shown()
+            .map_or(J::Null, |(button, command)| json!({ "button": button, "command": command }))),
         // (the Insert menu: the renderer's declarations and the Mods tab a test gives, testing_game::menu)
         "menuDeclare" => super::menu::declare(services.ok_or("menu.declare: no game")?, &g.root, a),
         "menuSystemSettings" => super::menu::system_settings(&g.root, false),
@@ -824,6 +826,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             if a.as_bool() == Some(false) {
                 World::lack(game_core::locations::Location::pause_layerSetVisible);
             }
+            Ok(J::Null)
+        }
+        "allowActionPrompt" => {
+            game_core::action_prompt::lack_for_tests(a.as_bool() == Some(false));
             Ok(J::Null)
         }
         "audio" => {
@@ -1174,6 +1180,21 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             if !g.world.remove_actor(key) {
                 return Err(format!("removeActor: no actor {key:?} (setActor first)"));
             }
+            Ok(J::Null)
+        }
+        "guard" => {
+            // (a blocked hit, as the game hands it to the life component of the actor that blocked)
+            let target = a.get("target").and_then(J::as_str).unwrap_or("Player");
+            let name = a.get("reaction").and_then(J::as_str).unwrap_or("held");
+            // (one of the API's GuardReaction names, as the core names the game's value)
+            let value = game_core::guard::reaction_value(name)
+                .ok_or_else(|| format!("guard: no reaction {name:?} (GuardReaction's names, as \"held\")"))?;
+            let nayrus_love = a.get("nayrusLove").and_then(J::as_bool).unwrap_or(false);
+            let component =
+                if target == "Player" { Some(g.world.link_life()) } else { g.world.life_component_of(target) }
+                    .filter(|c| *c != 0)
+                    .ok_or_else(|| format!("guard: no actor {target:?} with a life (setActor first)"))?;
+            g.world.guard(component, value, nayrus_love);
             Ok(J::Null)
         }
         "damage" => {

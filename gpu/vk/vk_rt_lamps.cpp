@@ -47,6 +47,13 @@
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
 #include "vk_work.h"     // (after the others: counts the commands that do GPU work, for full_barrier)
 
+namespace mkwvk {
+// (longshot, a stutter: built through the pipeline cache kept across runs, with the turn and Intel's gate the game's
+// compute pipelines take. Made with none, each pass was compiled again at every start, on the render thread, inside the
+// first frame that wanted it)
+VkResult shared_compute_pipeline(const VkComputePipelineCreateInfo* ci, VkPipeline* out);   // (vk_draw.cpp)
+} // namespace mkwvk
+
 namespace mkwvk::rt {
 namespace {
 
@@ -263,7 +270,7 @@ bool make_pipe(Pipe& p, const uint32_t* code, size_t bytes, const VkDescriptorTy
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
     ci.layout = p.layout;
-    if (vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipeline) != VK_SUCCESS) p.pipeline = VK_NULL_HANDLE;
+    if (shared_compute_pipeline(&ci, &p.pipeline) != VK_SUCCESS) p.pipeline = VK_NULL_HANDLE;
     vkDestroyShaderModule(dev.device, m, nullptr);
     if (!p.pipeline) unmake(p.layout);
     return p.pipeline != VK_NULL_HANDLE;
@@ -401,7 +408,8 @@ struct Writes {
         tlas = a, as.accelerationStructureCount = 1, as.pAccelerationStructures = &tlas;
         next(VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR).pNext = &as;
     }
-    void run(VkCommandBuffer cmd, const Pipe& p, uint32_t width, uint32_t height) {
+    template <size_t N> void run(VkCommandBuffer cmd, const char (&what)[N], const Pipe& p, uint32_t width, uint32_t height) {
+        rt_mark(cmd, what);   // (RX_VK_CHECKPOINTS: the pass named in a lost device's report)
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, n, w);
         vkCmdDispatch(cmd, (width + 7) / 8, (height + 7) / 8, 1);
@@ -475,7 +483,7 @@ void run_pass(VkCommandBuffer cmd, State& k, Texture* color, uint32_t level, uin
         w.bind_buffer(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, materials, 0, materials_size);
         if (alpha) w.bind_buffer(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, hit::table(), 0, VK_WHOLE_SIZE),
                    w.bind_buffer(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, hit::bits(), 0, VK_WHOLE_SIZE);
-        w.run(cmd, k.trace[f], v.width, v.height);
+        w.run(cmd, "rt lamps: rays", k.trace[f], v.width, v.height);
     }
     full_barrier(cmd);
     {
@@ -484,7 +492,7 @@ void run_pass(VkCommandBuffer cmd, State& k, Texture* color, uint32_t level, uin
         w.bind_buffer(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, k.ring, at, sizeof(Params));
         w.sampled(k.point, k.history[k.turn].view);
         w.stored(lit);
-        w.run(cmd, k.apply[f], v.width, v.height);
+        w.run(cmd, "rt lamps: over the lit colour", k.apply[f], v.width, v.height);
     }
     texture_written(color, "rt lamps");
     full_barrier(cmd);   // (the draws after it: the fog's composite)

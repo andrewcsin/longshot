@@ -21,6 +21,7 @@ raises none:
   it back was done at the capture) counted apart; a GPU write too large to note page by page, kept as a range;
 - the live reads, counted by cause; the pages found late at the replay;
 - the generation counter (64 bits) going backwards.
+- the check called from several threads at once (Direct contexts): each capture's number given once, no count lost.
 
 Then the log: the first few cases of a kind are logged and the rest only counted, and every 600th submit logs the
 summary line. And the source: each hook in vk_memory.cpp and vk_replay.cpp is there, behind the switch.
@@ -42,11 +43,13 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
 
 FIXTURE = r'''#include "mem_check.h"
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <string>
+#include <thread>
 #include <vector>
 using namespace mem_check;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
@@ -361,7 +364,35 @@ int main() {
         CHECK(lines.size() == 1);
         CHECK(lines[0].find("gen 6000 (+5990, 10 a second)") != std::string::npos);
     }
-    std::printf("PASS: mem_check.h counts each rule's break, and nothing in a run that breaks none\n");
+    {   // (several translating threads at once, as Direct contexts record: the check is one per process, each call under its lock)
+        Check c;
+        constexpr int kThreads = 4, kEach = 20000;
+        std::vector<std::vector<uint64_t>> made(kThreads);
+        std::vector<std::thread> threads;
+        for (int t = 0; t < kThreads; t++)
+            threads.emplace_back([&, t] {
+                const Page a(0x11111111 * (t + 1));
+                Page got;
+                for (int i = 0; i < kEach; i++) {
+                    made[t].push_back(c.capture_made());
+                    c.late_at_replay(1);
+                    const uint64_t page = (uint64_t)t * 1000 + i % 500;
+                    c.gpu_wrote(page, page, i + 1);
+                    c.exchange(page, a.b, got.b);
+                    c.unjudged(c.sync_page(page, false, 0), kWhyOther);
+                }
+            });
+        for (std::thread& th : threads) th.join();
+        std::vector<uint8_t> seen(kThreads * kEach + 1);
+        for (const auto& m : made)
+            for (uint64_t n : m) {
+                CHECK(n >= 1 && n <= (uint64_t)kThreads * kEach && !seen[n]);   // (each capture's number once)
+                seen[n] = 1;
+            }
+        CHECK(c.late_at_replay_pages() == (uint64_t)kThreads * kEach);   // (no count lost)
+        CHECK(c.tracked() == (uint64_t)kThreads * 500);
+    }
+    std::printf("PASS: mem_check.h counts each rule's break, and nothing in a run that breaks none; and from several threads\n");
     return 0;
 }
 '''
@@ -454,8 +485,7 @@ def main():
         exe = tmp / ("fixture" + (".exe" if os.name == "nt" else ""))
         cmd = [args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu" / "vk"), str(tmp / "fixture.cpp"),
                "-o", str(exe)]
-        if os.name != "nt":
-            cmd.append("-pthread")
+        cmd.append("-pthread")   # (the check's calls from several threads at once)
         subprocess.run(cmd, check=True)
         subprocess.run([str(exe)], check=True)
 

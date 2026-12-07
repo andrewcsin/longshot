@@ -33,6 +33,7 @@ struct Pool {
     std::vector<uint8_t> wanted, has;
     std::vector<uint64_t> block_dead_since, last_bound;
     std::vector<uint32_t> release_gen;
+    uint64_t last_used() const { return last_value; }
 };
 struct GuestPool { uint64_t lo, hi; };
 struct DeadBlock { int buffer; Pool* pool; size_t index; int* alloc; uint64_t value; uint32_t gen; };
@@ -154,7 +155,7 @@ def check_source():
         raise SystemExit("vk_memory.cpp: sparse_grow_all() copies out of a capture's buffer before the late pages' fix")
     rel = block(mem, "void sparse_release() {")
     need(rel, ["guest_pages_set(a, e, p.address + (a - p.lo))", "dead_blocks.push_back(",
-               "std::max(mem_rec_value, p.last_value)", "|| p.wanted[i]",
+               "std::max(mem_rec_value, p.last_used())", "|| p.wanted[i]",
                "if (mirror_epoch - p.block_dead_since[i] < kSparseIdleEpochs) continue;", "mirror_epoch - last_bound_of(p, i) < kSparseIdleEpochs",
                "p.released[i] = p.blocks[i];"], "sparse_release()")
     need(block(mem, "void sparse_reap() {"), ["dead_blocks.front().value <= mem_completed", "sparse_live.count(d.buffer)",

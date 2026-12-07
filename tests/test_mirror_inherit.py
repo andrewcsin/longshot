@@ -12,7 +12,7 @@ def check_source():
     src = (ROOT / "gpu/vk/vk_memory.cpp").read_text(encoding="utf-8")
     for needle in ('#include "mirror_inherit.h"', "const uint64_t synced = r.synced_gen;",
                    "mirror_inherit::runs(a, b, r.lo, p->lo, kPageShift",
-                   "region_gen[region] <= synced", "page_gen(page) <= synced",
+                   "load_gen(region_gen[region]) <= synced", "page_gen(page) <= synced",
                    # (as mirror_sync: a bare entry's pages keep the mirror's copy)
                    "protect_bare_on() && prot_page_since(page, synced)",
                    # (synced in this submission: synced_gen is behind the GPU's writes of its earlier segments)

@@ -1,4 +1,6 @@
-"""Execute complete host/DMA import factories, rollback, fallback and real failure holds."""
+"""Execute complete host/DMA import factories, rollback, fallback and real failure holds; and the imports' table read by
+several Direct contexts while another thread retires, evicts and reaps (tests/import_threads_test.cpp: bind_while_retiring,
+retired_import_outlives_inflight_op)."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -13,6 +15,49 @@ ENV_ON_H = str(Path(__file__).resolve().parents[1] / "gpu" / "vk" / "compat" / "
 RUN_ALL_ARGS = ['--cxx', '{cxx}', '--headers', '{vulkan_headers}']
 
 ROOT = Path(__file__).resolve().parents[1]
+THREAD_CASES = ("bind_while_retiring", "retired_import_outlives_inflight_op", "mirror_epoch_moves_mid_bind")
+
+
+def struct(source, marker):
+    return block(source, marker) + ";"
+
+
+def threads(a, source):
+    """The imports' table on several threads: vk_memory.cpp's own lookups, memos, retirement, eviction and reaps, with the
+    real grace epoch (gpu/vk/vk_direct_ctx.cpp), stand-in imports (tests/import_threads_test.cpp)"""
+    fast = (ROOT / "gpu/vk/ubo_ssbo_fast.h").read_text(encoding="utf-8")
+    header = (ROOT / "gpu/vk/vk_internal.h").read_text(encoding="utf-8")
+    types = "\n\n".join([block(fast, "inline uint64_t read_span_heat_cap("), block(fast, "inline uint64_t read_span_heat_of("),
+                         struct(header, "struct BufferRef {"), struct(source, "struct Pool {"), struct(source, "struct TlPool {"),
+                         struct(source, "struct WriteBack {"), struct(source, "struct LastPool {"),
+                         struct(source, "struct DeadImport {")])
+    declared = ["thread_local BindMemo bind_memo[256];", "thread_local SpanMemoTable span_memo_tbl;",
+                "thread_local TlPool tl_pools[1024];"]
+    for line in declared:
+        assert line in source, "vk_memory.cpp no longer declares " + line
+    actual = "\n\n".join([
+        block(source, "std::map<uint64_t, Pool>::iterator imported_add("),
+        block(source, "std::map<uint64_t, Pool>::node_type imported_take("),
+        block(source, "Pool* last_pool_of("), block(source, "Pool* last_pool_keep("),
+        block(source, "Pool* pool_of(MemCtx& mc, uint64_t guest, uint64_t size) {"),
+        block(source, "inline uint64_t calc_bind_stamp("), block(source, "inline void update_bind_stamp_fast("),
+        block(source, "uint32_t bind_slot("), block(source, "bool bind_memo_hit("), struct(source, "struct BindMemo {"),
+        struct(source, "struct SpanMemo {"), struct(source, "struct SpanMemoTable {"), *declared,
+        block(source, "Pool* span_memo_live_pool("), block(source, "void span_memo_flush("), block(source, "bool span_memo_hit("),
+        block(source, "void span_memo_store("), block(source, "BufferRef gpu_buffer_bind(uint64_t gpu"),
+        block(source, "void retire_pool(std::map<uint64_t, Pool>::iterator it) {"), block(source, "void retired_import_drop("),
+        block(source, "void dead_imports_reap("), block(source, "void import_evict("), block(source, "void evicted_pools_reap(")])
+    with tempfile.TemporaryDirectory(prefix="import-threads-") as temp:
+        (Path(temp) / "import_threads_types.inc").write_text(types + "\n", encoding="utf-8")
+        (Path(temp) / "import_threads_actual.inc").write_text(actual + "\n", encoding="utf-8")
+        exe = Path(temp) / "import_threads.exe"
+        subprocess.run([a.cxx, "-std=c++20", "-include", ENV_ON_H, "-O1", "-Wall", "-Wextra", "-Werror",
+                        "-Wno-missing-field-initializers", "-pthread", "-I" + temp, "-I" + str(ROOT / "gpu/vk"),
+                        *(["-fsanitize=thread"] if a.sanitize else []),
+                        str(ROOT / "tests/import_threads_test.cpp"), str(ROOT / "gpu/vk/vk_direct_ctx.cpp"), "-o", str(exe)],
+                       check=True)
+        for case in THREAD_CASES:
+            subprocess.run([str(exe), case], check=True, timeout=120)
 
 
 def main():
@@ -51,6 +96,8 @@ def main():
                 for case in ["dma-bind-fallback", "dma-create-fallback", "dma-allocate-fallback", "both-bind-fail", "nvidia"]:
                     subprocess.run([str(exe), "pool", case], check=True, timeout=15)
     print(f"{len(cases) * 2 + 5} factory/rollback/fallback/hold cases passed")
+    threads(a, source)
+    print(f"{len(THREAD_CASES)} import table thread cases passed")
 
 
 if __name__ == "__main__":

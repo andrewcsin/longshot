@@ -587,7 +587,7 @@ def check_source_wiring():
         raise SystemExit("FAIL: vk_memory.cpp gpu_bind_stamp() does not share calc_bind_stamp() with the stream's mirror_upload")
     for fn_sig in (
         "void retire_pool(std::map<uint64_t, Pool>::iterator it) {",
-        "void retired_imports_give_back() {",
+        "void retired_import_drop(Pool& p, uint64_t mem_rec_value) {",
         "void mirror_free(Pool& p) {",
         "void imports_give_back() {",
         "void memory_begin_submission() {",
@@ -598,6 +598,8 @@ def check_source_wiring():
     ):
         if "update_bind_stamp_fast();" not in block(mem, fn_sig):
             raise SystemExit(f"FAIL: {fn_sig} missing update_bind_stamp_fast()")
+    if "retired_import_drop(p, mem_rec_value);" not in block(mem, "void retired_imports_give_back() {"):
+        raise SystemExit("FAIL: retired_imports_give_back no longer drops a retired import through retired_import_drop")
 
     # vk_replay.cpp wiring: the stream's envelope (ub_active()) updated on push, prune, and bench_frame
     if "ub_active().push(" not in replay:

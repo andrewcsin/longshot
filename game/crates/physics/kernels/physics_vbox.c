@@ -70,16 +70,24 @@ static inline uint32_t single_nan(uint32_t left, uint32_t right)
     return (left & SINGLE_ABS) > SINGLE_INF ? left : right;
 }
 
+/* An operation makes a NaN of its own (*made_nan) when both operands are NaNs
+   or neither is and the operation is invalid. Since main's #2235 the lift
+   gives such a NaN x86's bits, not the Arm's: the call declines. A lone NaN
+   operand comes through quieted, the same on both. */
 static inline uint32_t single_product(uint32_t left, uint32_t right, int flush,
-                                      int *product_boundary)
+                                      int *product_boundary, int *made_nan)
 {
     uint32_t left_abs = left & SINGLE_ABS;
     uint32_t right_abs = right & SINGLE_ABS;
-    if (left_abs > SINGLE_INF || right_abs > SINGLE_INF)
+    if (left_abs > SINGLE_INF || right_abs > SINGLE_INF) {
+        *made_nan |= left_abs > SINGLE_INF && right_abs > SINGLE_INF;
         return single_nan(left, right);
+    }
     if ((left_abs == SINGLE_INF && right_abs == 0) ||
-        (right_abs == SINGLE_INF && left_abs == 0))
+        (right_abs == SINGLE_INF && left_abs == 0)) {
+        *made_nan = 1;
         return SINGLE_INF | SINGLE_QUIET;
+    }
 
     float left_value = single_value(left);
     float right_value = single_value(right);
@@ -98,14 +106,19 @@ static inline uint32_t single_product(uint32_t left, uint32_t right, int flush,
     return rounded;
 }
 
-static inline uint32_t single_sum(uint32_t left, uint32_t right, int flush)
+static inline uint32_t single_sum(uint32_t left, uint32_t right, int flush,
+                                  int *made_nan)
 {
     uint32_t left_abs = left & SINGLE_ABS;
     uint32_t right_abs = right & SINGLE_ABS;
-    if (left_abs > SINGLE_INF || right_abs > SINGLE_INF)
+    if (left_abs > SINGLE_INF || right_abs > SINGLE_INF) {
+        *made_nan |= left_abs > SINGLE_INF && right_abs > SINGLE_INF;
         return single_nan(left, right);
-    if (left_abs == SINGLE_INF && right_abs == SINGLE_INF && left != right)
+    }
+    if (left_abs == SINGLE_INF && right_abs == SINGLE_INF && left != right) {
+        *made_nan = 1;
         return SINGLE_INF | SINGLE_QUIET;
+    }
     uint32_t rounded = single_bits(single_value(left) + single_value(right));
     return flush ? flush_single(rounded) : rounded;
 }
@@ -135,18 +148,22 @@ static inline uint64_t widen(uint32_t bits)
     return double_bits((double)single_value(bits));
 }
 
-static inline uint64_t double_sum(uint64_t left, uint64_t right)
+static inline uint64_t double_sum(uint64_t left, uint64_t right, int *made_nan)
 {
     /* Widening quiets every NaN. Finite operands here lie on the single
        subnormal grid, so neither the inputs nor the sums need flushing. */
     uint64_t left_abs = left & DOUBLE_ABS;
     uint64_t right_abs = right & DOUBLE_ABS;
-    if (left_abs > DOUBLE_INF)
+    if (left_abs > DOUBLE_INF) {
+        *made_nan |= right_abs > DOUBLE_INF;
         return left;
+    }
     if (right_abs > DOUBLE_INF)
         return right;
-    if (left_abs == DOUBLE_INF && right_abs == DOUBLE_INF && left != right)
+    if (left_abs == DOUBLE_INF && right_abs == DOUBLE_INF && left != right) {
+        *made_nan = 1;
         return DOUBLE_INF | DOUBLE_QUIET;
+    }
     return double_bits(double_value(left) + double_value(right));
 }
 
@@ -179,7 +196,7 @@ static int exact_box(uint32_t output[8], const uint32_t initial[4],
         upper[lane] = lower[lane] ^ SINGLE_SIGN;
     }
 
-    int product_boundary = 0;
+    int product_boundary = 0, made_nan = 0;
     if (count > 0) {
         memcpy(coefficients, transform, sizeof(coefficients));
         if (flush) {
@@ -196,12 +213,13 @@ static int exact_box(uint32_t output[8], const uint32_t initial[4],
             }
             for (int lane = 0; lane < 4; ++lane) {
                 uint32_t x = single_product(coefficients[0][lane], point[0],
-                                            flush, &product_boundary);
+                                            flush, &product_boundary, &made_nan);
                 uint32_t y = single_product(coefficients[1][lane], point[1],
-                                            flush, &product_boundary);
+                                            flush, &product_boundary, &made_nan);
                 uint32_t z = single_product(coefficients[2][lane], point[2],
-                                            flush, &product_boundary);
-                uint32_t projection = single_sum(z, single_sum(x, y, flush), flush);
+                                            flush, &product_boundary, &made_nan);
+                uint32_t projection = single_sum(
+                    z, single_sum(x, y, flush, &made_nan), flush, &made_nan);
                 lower[lane] = single_extreme(lower[lane], projection, 0);
                 upper[lane] = single_extreme(upper[lane], projection, 1);
             }
@@ -214,16 +232,22 @@ static int exact_box(uint32_t output[8], const uint32_t initial[4],
     }
     uint64_t low[3] = {widen(offset[4]), widen(offset[5]), widen(offset[6])};
     for (int lane = 0; lane < 4; ++lane) {
-        uint64_t position = double_sum(widen(offset[lane]), low[lane < 2 ? lane : 2]);
-        uint64_t bottom = double_sum(position, widen(lower[lane]));
-        uint64_t top = double_sum(position, widen(upper[lane]));
+        uint64_t position = double_sum(widen(offset[lane]), low[lane < 2 ? lane : 2],
+                                       &made_nan);
+        uint64_t bottom = double_sum(position, widen(lower[lane]), &made_nan);
+        uint64_t top = double_sum(position, widen(upper[lane]), &made_nan);
         if (flush && (bottom == DOUBLE_SINGLE_NORMAL ||
                       top == (DOUBLE_SINGLE_NORMAL | (UINT64_C(1) << 63))))
             return PHYSICS_VBOX_LIFT_NARROW;
         output[lane] = narrow(bottom, 0, flush);
         output[lane + 4] = narrow(top, 1, flush);
     }
-    return product_boundary ? PHYSICS_VBOX_FLOAT : PHYSICS_VBOX_DONE;
+    if (product_boundary)
+        return PHYSICS_VBOX_FLOAT;
+    /* Every product and sum flows into the box, so a NaN one of them made
+       is a NaN the box would hold (or one the extrema set aside for another
+       NaN): either way the call runs translated. */
+    return made_nan ? PHYSICS_VBOX_NAN : PHYSICS_VBOX_DONE;
 }
 
 static inline __m128 load_four(const void *bytes)
@@ -281,7 +305,8 @@ static int vector_box(uint32_t output[8], const uint32_t initial[4],
     __m128 high = load_four(translation);
     __m128 low = load_three(translation + 16);
     /* Bounds and offsets only enter sums. Any finite value of magnitude
-       at least 2^-100 is already on the same grid as the projections. */
+       at least 2^-100 is already on the same grid as the projections.
+       Every value here is finite, so no operation makes a NaN. */
     if (outside_vector_domain(lower, BOX_TERM_MIN, SINGLE_INF - 1) ||
         outside_vector_domain(high, BOX_TERM_MIN, SINGLE_INF - 1) ||
         outside_vector_domain(low, BOX_TERM_MIN, SINGLE_INF - 1))

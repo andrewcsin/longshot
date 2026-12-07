@@ -94,6 +94,12 @@ sign on the Arm, which flushes before rounding, and the smallest normal in the l
 amended on 2026-12-05 to make that class a required decline, and its check finds the class in the game's own routine
 and fails any answer to it. The lifted code then gives main's result.
 
+Since main's #2235 the lift gives a NaN that an add, subtract, multiply, divide, fused multiply-add or square root makes
+(both operands NaNs, or an invalid operation such as infinity times zero) x86's bits, not the Arm's; a NaN that only
+comes through from one operand is the same on both. The vertex box could answer such a call with the Arm's bits: it
+declines it (`nan`) before any store (2026-12-07). Its check finds the routine's operations in the game's own image,
+marks a call where Unicorn's run makes such a NaN, and fails any answer to it.
+
 ## How the kernels were made
 
 A kit was written first for each: `SPEC.md` (what the routine computes: the data, every case, every formula, the

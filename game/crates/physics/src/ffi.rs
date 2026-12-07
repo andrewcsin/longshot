@@ -26,12 +26,13 @@ pub struct VBoxCall {
 }
 
 /// `PHYSICS_VBOX_*` by -code: the reasons the kernel declines.
-pub const VBOX_WHY: [&str; 5] = [
+pub const VBOX_WHY: [&str; 6] = [
     "(none)",
     "a range it reads or writes not available",
     "a negative vertex count",
     "a value outside the class it answers, or flush-to-zero's product boundary",
     "flush-to-zero's narrowing boundary, where the lift and the Arm store different corners",
+    "nan: a product or sum makes a NaN, whose bits main's lift takes from x86",
 ];
 
 // ---- physics_worldbox.h: the oriented box's world box ----

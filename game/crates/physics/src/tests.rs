@@ -1157,3 +1157,67 @@ fn the_world_boxs_flush_boundary_class_declines_on_a_game_thread() {
     stats::commit();
     assert_eq!(stats::total_why(Piece::WorldBox, Reason::Kernel(3)), 1);
 }
+
+/// A NaN the routine's own arithmetic makes (both operands NaNs, or an invalid product or sum) has x86's bits on main
+/// since #2235, not the Arm's: the hook declines that call (`nan`), writes nothing, and the lifted code gives main's
+/// bytes. A NaN that only comes through from an input, and an ordinary call, are answered as before.
+fn nan_case(site: &str, piece: Piece, c: &mut Ctx, code: i32) {
+    let r = regions_of(site);
+    let before = snapshot(&r);
+    let given = c.clone_regs();
+    assert_eq!(run(site, c), 0, "{site}: a call that makes a NaN answered");
+    assert_eq!(snapshot(&r), before, "{site}: a declined call wrote");
+    same_but_result(site, &given, c);
+    assert_eq!(c.x[0], given.x[0]);
+    stats::commit();
+    assert_eq!(stats::total(piece, S::Lifted), 1, "{site}");
+    assert_eq!(stats::total_why(piece, Reason::Kernel(code)), 1, "{site}: not the kernel's nan reason");
+}
+
+fn answers_as_its_kernel(site: &str, piece: Piece, c: &mut Ctx, kernel: fn(&Ctx) -> c_int) -> Vec<Vec<u8>> {
+    let want = kernel_bytes(site, c, kernel);
+    assert_eq!(run(site, c), 1, "{site}: declined");
+    assert_eq!(snapshot(&regions_of(site)), want, "{site}: the bytes differ from its kernel's");
+    stats::commit();
+    assert_eq!(stats::total(piece, S::Native), 1, "{site}");
+    want
+}
+
+const VBOX_VERTICES: u64 = HEAP + 0x110;
+const NAN_IN: u32 = 0x7fc1_2345;
+
+#[test]
+fn the_vertex_box_declines_a_nan_it_makes_and_answers_one_it_carries() {
+    // an infinite coordinate: the unit rows' zeros times it are invalid products
+    for fz in [0, 1] {
+        let _g = test_start(Mode::On);
+        let mut c = vbox_call();
+        c.fpcr = fz << 24;
+        fake::write(VBOX_VERTICES, &f32s(&[f32::INFINITY]));
+        nan_case("physics.vertexBox", Piece::VertexBox, &mut c, 5);
+    }
+    // opposite products that overflow: their sum is infinity minus infinity
+    let _g = test_start(Mode::On);
+    let mut c = vbox_call();
+    let rows = HEAP + 0xa00;
+    fake::write(rows, &f32s(&[2f32.powi(100), 0.0, 0.0, 0.0, -2f32.powi(100), 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
+    fake::write(rows + 48, &fake::read(TRANSFORM + 48, 28));
+    fake::write(VBOX_VERTICES, &f32s(&[2f32.powi(40), 2f32.powi(40), 1.0]));
+    c.x[1] = rows;
+    nan_case("physics.vertexBox", Piece::VertexBox, &mut c, 5);
+    drop(_g);
+
+    // a NaN coordinate: every product it enters has one NaN operand, so the box carries it, as on main
+    let _g = test_start(Mode::On);
+    let mut c = vbox_call();
+    fake::write(VBOX_VERTICES, &NAN_IN.to_le_bytes());
+    let got = answers_as_its_kernel("physics.vertexBox", Piece::VertexBox, &mut c, vbox_kernel);
+    let words: Vec<u32> = got[0].chunks(4).map(|w| u32::from_le_bytes(w.try_into().unwrap())).collect();
+    assert!(words.iter().all(|w| w & 0x7fff_ffff > 0x7f80_0000), "the box carries the NaN: {words:x?}");
+    drop(_g);
+
+    // an ordinary call: answered as before
+    let _g = test_start(Mode::On);
+    let mut c = vbox_call();
+    answers_as_its_kernel("physics.vertexBox", Piece::VertexBox, &mut c, vbox_kernel);
+}

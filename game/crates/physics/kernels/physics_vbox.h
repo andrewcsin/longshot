@@ -17,7 +17,8 @@ enum PhysicsVBoxAnswer {
     PHYSICS_VBOX_RANGE = -1,
     PHYSICS_VBOX_COUNT = -2,
     PHYSICS_VBOX_FLOAT = -3,      /* required under FZ for a product in [2^-126 - 2^-150, 2^-126) */
-    PHYSICS_VBOX_LIFT_NARROW = -4
+    PHYSICS_VBOX_LIFT_NARROW = -4,
+    PHYSICS_VBOX_NAN = -5         /* a product or sum makes a NaN (main's lift gives it x86's bits) */
 };
 
 /* Set *raised to zero. Only DONE may modify guest memory. */

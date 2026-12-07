@@ -946,6 +946,198 @@ signature_offset = 0x20
 signature = "91005008 aa0103f3 b8bfc109 35000009/ff00001f b9406808 f9403809"
 builds.e0f3ccfa = { fn = "f_802a67c0" }
 
+[[site]]
+name = "compute.nngfxDispatch"
+engine = "game_compute_nngfxDispatch"
+doc = "List-gated nn::gfx::CommandBuffer::Dispatch wrapper calling nvnCommandBufferDispatchCompute"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:gfxCmd", "w1:u32:groupsX", "w2:u32:groupsY", "w3:u32:groupsZ"]
+signature_offset = 0x0
+signature = "90000008/9f00001f f9406800 f9448908 f9400104 d61f0080"
+builds.e0f3ccfa = { fn = "f_812bd7f0" }
+
+[[site]]
+name = "compute.nngfxBindProgram"
+engine = "game_compute_nngfxBindProgram"
+doc = "List-gated nn::gfx::CommandBuffer::SetShader wrapper calling nvnCommandBufferBindProgram"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:gfxCmd", "x1:ptr:gfxShader", "w2:u32:stageBits"]
+signature_offset = 0x0
+signature = "d503237f a9be7bfd a9014ff4 910003fd aa0003f3 b4000001/ff00001f f9400434 39400428"
+builds.e0f3ccfa = { fn = "f_812bd9d0" }
+
+[[site]]
+name = "compute.nngfxBindUbo"
+engine = "game_compute_nngfxBindUbo"
+doc = "List-gated nn::gfx::CommandBuffer::SetConstantBuffer wrapper calling nvnCommandBufferBindUniformBuffer"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:gfxCmd", "w1:u32:slot", "w2:u32:gfxStage", "x3:ptr:gpuAddr", "x4:u64:size"]
+signature_offset = 0x40
+signature = "aa0003e3 aa1603e0 2a1703e1 2a1503e2 aa1303e4 f9459d08"
+builds.e0f3ccfa = { fn = "f_8002d440" }
+
+[[site]]
+name = "compute.nngfxBindSsbo"
+engine = "game_compute_nngfxBindSsbo"
+doc = "List-gated nn::gfx::CommandBuffer::SetUnorderedAccessBuffer wrapper calling nvnCommandBufferBindStorageBuffer"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:gfxCmd", "w1:u32:slot", "w2:u32:gfxStage", "x3:ptr:gpuAddr", "x4:u64:size"]
+signature_offset = 0x40
+signature = "aa0003e3 aa1603e0 2a1703e1 2a1503e2 aa1303e4 f945a108"
+builds.e0f3ccfa = { fn = "f_812be080" }
+
+[[site]]
+name = "compute.nngfxBindTexture"
+engine = "game_compute_nngfxBindTexture"
+doc = "List-gated nn::gfx::CommandBuffer::SetTextureAndSampler wrapper calling nvnCommandBufferBindTexture"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:gfxCmd", "w1:u32:slot", "w2:u32:gfxStage", "x3:ptr:texId", "x4:ptr:sampId"]
+signature_offset = 0x10
+signature = "910003fd f9400408 aa0003f5 2a0203f3 2a0103f4 b9400061"
+builds.e0f3ccfa = { fn = "f_80104de0" }
+
+[[site]]
+name = "compute.bindUbo583170"
+engine = "game_compute_bindUbo583170"
+doc = "List-gated F60 program-indexed UBO/SSBO bind helper"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:context", "x1:ptr:program", "x2:ptr:name", "w3:u32:index", "x4:ptr:block"]
+signature_offset = 0x1c
+signature = "910103fd 91005028 b8bfc109 35000009/ff00001f b9404828 f9402829"
+builds.e0f3ccfa = { fn = "f_80583170" }
+
+[[site]]
+name = "compute.bindUbo29f590"
+engine = "game_compute_bindUbo29f590"
+doc = "List-gated F60 location-pointer UBO/SSBO bind helper"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:block", "x1:ptr:context", "x2:ptr:locationPtr", "w3:u32:index"]
+signature_offset = 0x1c
+signature = "910003fd f9400008 9000001b/9f00001f 39412814 f9404013 aa0003f6"
+builds.e0f3ccfa = { fn = "f_8029f590" }
+
+[[site]]
+name = "compute.bindTex298a70"
+engine = "game_compute_bindTex298a70"
+doc = "List-gated F30 descriptor-pointer texture bind helper"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:context", "w1:u32:location", "x2:ptr:texId", "x3:ptr:sampId"]
+signature_offset = 0x18
+signature = "910003fd aa0103f5 b9400041 3100043f 54000000/ff00001f 79c00062"
+builds.e0f3ccfa = { fn = "f_80298a70" }
+
+[[site]]
+name = "compute.bindImg0662e0"
+engine = "game_compute_bindImg0662e0"
+doc = "List-gated F52 image bind helper (nvnDeviceGetImageHandle + nvnCommandBufferBindImage)"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:texObj", "x1:ptr:context", "w2:u32:location", "w3:i32:baseSlot"]
+signature_offset = 0x20
+signature = "910303fd aa0203f4 3100069f 54000000/ff00001f 91030008 2a0303fb"
+builds.e0f3ccfa = { fn = "f_800662e0" }
+
+[[site]]
+name = "compute.bindSsbo100210"
+engine = "game_compute_bindSsbo100210"
+doc = "List-gated F8 embedded-block (+0xc0) storage/uniform bind helper"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:owner", "x1:ptr:context", "w2:u32:location"]
+signature_offset = 0x20
+signature = "aa0003f6 f84c0ec8 90000018/9f00001f 2a0203e9 39412ad5 f94042d3"
+builds.e0f3ccfa = { fn = "f_80100210" }
+
+[[site]]
+name = "compute.bindUbo101060"
+engine = "game_compute_bindUbo101060"
+doc = "List-gated F8 stage-remapped UBO/SSBO bind helper"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:owner", "x1:ptr:block", "w2:u32:location"]
+signature_offset = 0x1c
+signature = "910043fd b940bc08 aa0103f6 7100811f 54000000/ff00001f f94002c9"
+builds.e0f3ccfa = { fn = "f_80101060" }
+
+[[site]]
+name = "compute.bindSsbo1060f0"
+engine = "game_compute_bindSsbo1060f0"
+doc = "List-gated F8 stage-remapped SSBO/UBO bind helper"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:owner", "x1:ptr:block", "w2:u32:location"]
+signature_offset = 0x1c
+signature = "b940bc08 aa0103f6 7100811f 54000000/ff00001f f94002c9 f9405813"
+builds.e0f3ccfa = { fn = "f_801060f0" }
+
+[[site]]
+name = "compute.bindTexDefStage0"
+engine = "game_compute_bindTexDefStage0"
+doc = "List-gated BindTexturesDeferred dispatch in 0x80101ec0 (stage 0 when fastpath is bypassed)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:first", "w3:i32:count", "x4:ptr:handles", "x8:ptr:bindFn"]
+signature_offset = 0xc80
+signature = "f9400388 52800282 52800023 aa1503e0 2a1f03e1 aa1603e4 d63f0100"
+builds.e0f3ccfa = { fn = "f_80101ec0", offset = 0xc98, to = 0xc9c }
+
+[[site]]
+name = "compute.bindTexDefStage1"
+engine = "game_compute_bindTexDefStage1"
+doc = "List-gated BindTexturesDeferred dispatch in 0x80101ec0 (stage 1 when fastpath is bypassed)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:first", "w3:i32:count", "x4:ptr:handles", "x8:ptr:bindFn"]
+signature_offset = 0xcb0
+signature = "f9400388 52800021 52800282 52800023 aa1503e0 aa1603e4 d63f0100"
+builds.e0f3ccfa = { fn = "f_80101ec0", offset = 0xcc8, to = 0xccc }
+
+[[site]]
+name = "compute.bindTexDefStages"
+engine = "game_compute_bindTexDefStages"
+doc = "List-gated BindTexturesDeferred loop dispatch in 0x80101ec0 (stages 2,5,6,7 including compute)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:stage", "w2:u32:first", "w3:i32:count", "x4:ptr:handles", "x8:ptr:bindFn"]
+signature_offset = 0xcf0
+signature = "f9400388 52800282 52800023 aa1503e0 aa1603e4 d63f0100"
+builds.e0f3ccfa = { fn = "f_80101ec0", offset = 0xd04, to = 0xd08 }
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"

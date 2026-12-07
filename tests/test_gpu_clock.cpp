@@ -259,11 +259,18 @@ int main() {
         expect(one.state == STANDARD && summed.state == PEAK,
                "waits: two threads over the same 30 ms a tick: 6 % of the time as one span (the standard), not 12 % (the peak)");
     }
-    {   // (the waits' clock from the process's start, gpu_clock_origin set before main: within the test's own time of it, not
-        // the system's uptime)
-        const int64_t t = mkwvk::gpu_clock_now(), ran = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                        std::chrono::steady_clock::now() - test_start).count();
-        expect(t >= 0 && t <= ran + 10'000'000'000, "waits: the clock counts from the process's start");
+    {   // (the waits' clock from the process's start: gpu_clock_origin set before main, and gpu_clock_now the steady clock's time
+        // from it, between the steady clock's own reads around the call, however long anything paused; the steady clock's
+        // own origin (the system's boot) is that far behind by the uptime the process began at)
+        const auto ns = [](std::chrono::steady_clock::duration d) {
+            return int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count());
+        };
+        const auto r0 = std::chrono::steady_clock::now();
+        const int64_t t = mkwvk::gpu_clock_now();
+        const auto r1 = std::chrono::steady_clock::now();
+        expect(mkwvk::gpu_clock_origin <= test_start && ns(r0 - mkwvk::gpu_clock_origin) <= t &&
+                   t <= ns(r1 - mkwvk::gpu_clock_origin),
+               "waits: the clock counts from the process's start");
     }
     {   // (a begin refused at 255 under way: gpu_clock_timed makes no end for it, which would end another's wait)
         mkwvk::gpu_clock_adapting = true;

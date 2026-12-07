@@ -60,11 +60,24 @@ def check_source():
     # (the Deck as auto_profile tells it: the same names, the same flag)
     profile = body(main, "void auto_profile() {")
     need("auto_profile", profile, ['"Custom GPU 0405"', '"Custom GPU 0932"', 'getenv("SteamDeck")', "hw.integrated"])
-    need("gpu_clock.h", (ROOT / "gpu/vk/gpu_clock.h").read_text(encoding="utf-8"), ['"Custom GPU 0405"', '"Custom GPU 0932"',
-         # (WaitSpan: one swap of the word, then one atomic add; a load and a store in its place loses another thread's add,
-         # which tests/test_gpu_clock.cpp's threads find only where the scheduler interleaves them)
-         "} while (!word.compare_exchange_weak(old, next, std::memory_order_relaxed, std::memory_order_relaxed));",
-         "if (counted) total.fetch_add(counted, std::memory_order_relaxed);"])
+    rules = (ROOT / "gpu/vk/gpu_clock.h").read_text(encoding="utf-8")
+    need("gpu_clock.h", rules, ['"Custom GPU 0405"', '"Custom GPU 0932"'])
+    # (WaitSpan: one swap of the word, then the total written by one atomic add and nothing else, comments aside; a load and
+    # a store in its place loses another thread's add, which tests/test_gpu_clock.cpp's threads find only where the
+    # scheduler interleaves them)
+    span = code_only(body(rules, "struct WaitSpan {"))
+    need("WaitSpan", span, ["} while (!word.compare_exchange_weak(old, next, std::memory_order_relaxed, std::memory_order_relaxed));",
+                            "if (counted) total.fetch_add(counted, std::memory_order_relaxed);"])
+    if span.count("total.") != 1 or "/*" in span:
+        raise SystemExit("WaitSpan: its total is written other than by its one atomic add")
+    # (gpu_clock_timed: the span's begin, the wait, its end, and nothing else counted: a count of each wait's own time beside
+    # them counts nested waits twice, which the timed checks find only where no thread pauses inside the outer call)
+    timed = code_only(body((ROOT / "gpu/vk/vk_gpu_clock.h").read_text(encoding="utf-8"), "int gpu_clock_timed(uint64_t timeout_ns,"))
+    in_order("gpu_clock_timed", timed, "if (!timeout_ns || !gpu_clock_adapting.load(std::memory_order_relaxed)) return wait();",
+             "if (gpu_clock_waits.begin(gpu_clock_now()) < 0) return wait();", "const int r = wait();",
+             "gpu_clock_waits.end(gpu_clock_now());", "return r;")
+    if timed.count("gpu_clock_waits.") != 2 or "total" in timed or "/*" in timed or timed.count("wait()") != 3:
+        raise SystemExit("gpu_clock_timed: no longer the span's begin, the wait and its end alone")
 
     clock = (ROOT / "gpu/vk/vk_gpu_clock.cpp").read_text(encoding="utf-8")
     need("vk_gpu_clock.cpp", clock, ["static_assert(sizeof(Ctx) == 16", "kOpAllocCtx = 1;", "kOpSetStablePstate = 6;",
@@ -81,7 +94,10 @@ def check_source():
                                             '{nullptr, "0", "peak", "standard", "adaptive"}', 'char path[96], level[48] = "";'])
     in_order("gpu_clock_device_created", held, "f.auto_adapt = dev.policy.gpu_clock_adapt;",
              "f.env = setting_word(settings_start().gpu_clock,", "if (!gpu_clock::looked_at(f)) return;",
-             "if (drm) {", "p2.pNext = &node;", "vkGetPhysicalDeviceProperties2(dev.physical, &p2);", "if (!node.hasRender) {", "power_dpm_force_performance_level", "f.level = read_line(path, level, sizeof level)",
+             "VkPhysicalDeviceDrmPropertiesEXT node{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};", "if (drm) {",
+             "VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};", "p2.pNext = &node;",
+             "vkGetPhysicalDeviceProperties2(dev.physical, &p2);", "if (!node.hasRender) {", "power_dpm_force_performance_level",
+             "f.level = read_line(path, level, sizeof level)",
              "f.render_thread = replay_render_thread_on();", "const gpu_clock::Choice c = gpu_clock::choose(f);",
              "a.in.op = kOpAllocCtx;", "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {",
              "a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = c.pstate;", "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {")

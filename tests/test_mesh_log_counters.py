@@ -24,6 +24,7 @@ from srccut import between, block
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 PRELUDE = r'''
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 struct NvnState {};
@@ -31,7 +32,8 @@ struct DrawMesh { int kind, x, y, z; unsigned long long indirect, count_addr; in
 int stage_logs = 0, args_logs = 0;
 void log_program_stages(const NvnState&, const char*) { ++stage_logs; }
 void logf(const char*, ...) { ++args_logs; }
-int logged, logged_mesh;   // (the counters, out of their functions)
+int logged;   // (the counters, out of their functions)
+std::atomic<int> logged_mesh{0};
 void shader_draw(const NvnState& s) {
 '''
 
@@ -46,7 +48,7 @@ int main() {
  eq(stage_logs, 6, "mesh_program_locked's stage lines");
  eq(logged, 6, "mesh_program_locked's counter after 1000 mesh draws");
  eq(args_logs, 8, "the replay's mesh draw lines");
- eq(logged_mesh, 8, "the replay's counter after 1000 mesh draws");
+ eq(logged_mesh.load(), 8, "the replay's counter after 1000 mesh draws");
  if (!failures) std::printf("mesh log counter checks passed\n");
  return failures ? 1 : 0;
 }
@@ -63,8 +65,8 @@ def main():
     replay = (root / 'gpu/vk/vk_replay.cpp').read_text(encoding='utf-8')
     locked = block(shader, 'const Program* mesh_program_locked(')
     stages = between(locked, 'static int logged;', 'if (!mesh)').replace('static int logged;', '', 1)
-    draw = between(block(replay, 'case NOP_DRAW_MESH: {'), 'static int logged_mesh;', 'DrawArgs da;')
-    draw = draw.replace('static int logged_mesh;', '', 1)
+    draw = between(block(replay, 'case NOP_DRAW_MESH: {'), 'static std::atomic<int> logged_mesh{0};', 'DrawArgs da;')
+    draw = draw.replace('static std::atomic<int> logged_mesh{0};', '', 1)
     text = PRELUDE + stages + '\n}\nvoid replay_draw() {\n const DrawMesh d{};\n' + draw + '\n}\n' + CHECKS
     with tempfile.TemporaryDirectory(prefix='longshot-mesh-log-counters-') as tmp:
         src = Path(tmp) / 'check.cpp'

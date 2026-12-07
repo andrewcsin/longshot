@@ -91,7 +91,7 @@
 namespace mkwvk {
 extern std::recursive_mutex settings_mu;
 extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie networks left out)
-int64_t presents_now;   // (the presents so far, for SlowWatch)
+std::atomic<int64_t> presents_now{0};   // (the presents so far, for SlowWatch)
 /// (longshot) The last present confirmed *shown* by VK_KHR_present_wait, in microseconds from vkQueuePresentKHR to the
 /// frame reaching the screen: written by the presenter thread, taken by the frame trace. -1 when no present was waited
 /// for (no extension, or not FIFO), so a row says whether it has a presentation clock at all
@@ -349,9 +349,10 @@ const bool rec_wait_hooks = [] {
 VkSemaphore batch_tl = VK_NULL_HANDLE;
 uint64_t batch_next = 0, batch_flushed = 0;
 struct { std::vector<VkCommandBufferSubmitInfo> cbs; uint64_t signal = 0; bool any_signal = false; uint64_t rec = 0; uint64_t reflex = 0; } pend;   // (rec: the recordings' timeline value the held ones reach; reflex: the game frame of the first, vk_reflex.h)
-int64_t st_flushes, st_batched_cbs;
+int64_t st_flushes;
+std::atomic<int64_t> st_batched_cbs{0};
 enum { FR_OTHER, FR_POLL, FR_WAIT, FR_SLOT, FR_PRESENT, FR_CAP, FR_VALUE, FR_COUNT };
-int64_t st_reason[FR_COUNT];
+std::atomic<int64_t> st_reason[FR_COUNT]{};
 int flush_reason = FR_OTHER;
 std::chrono::steady_clock::time_point pend_since;
 // (longshot) whether any submit is held (pend.cbs not empty; written under dev.present_mu only), for the flushes that come
@@ -549,8 +550,8 @@ void queue_flush_locked() {   // (dev.present_mu held)
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
     if (res == VK_SUCCESS && pend.any_signal) note_timeline_sent(pend.signal);
     batch_flushed = batch_next;
-    st_flushes++, st_batched_cbs += (int64_t)pend.cbs.size();
-    st_reason[flush_reason]++;
+    st_flushes++, st_batched_cbs.fetch_add((int64_t)pend.cbs.size(), std::memory_order_relaxed);
+    st_reason[flush_reason].fetch_add(1, std::memory_order_relaxed);
     flush_reason = FR_OTHER;
     pend.cbs.clear(), pend.any_signal = false, pend.signal = 0, pend.rec = 0, pend.reflex = 0;
     pend_held.store(false, std::memory_order_release);
@@ -827,7 +828,29 @@ std::vector<OccSlot> occ_slots(kOccSlots);
 std::atomic<uint64_t> occ_seq{0};
 OccSlot& occ_slot(uint64_t addr) { return occ_slots[(size_t)((addr >> 4) * 0x9E3779B97F4A7C15ull >> 50)]; }
 struct {
-    uint64_t real, zero, unknown, stale, lag, calls, polls, ns, sum, small, creal, czero, split, ahead, walks, walk_ns, copies, copied, fell_back;
+    std::atomic<uint64_t> real{0}, zero{0}, unknown{0}, stale{0}, lag{0}, calls{0}, polls{0}, ns{0}, sum{0}, small{0},
+        creal{0}, czero{0}, split{0}, ahead{0}, walks{0}, walk_ns{0}, copies{0}, copied{0}, fell_back{0};
+    void reset() {
+        real.store(0, std::memory_order_relaxed);
+        zero.store(0, std::memory_order_relaxed);
+        unknown.store(0, std::memory_order_relaxed);
+        stale.store(0, std::memory_order_relaxed);
+        lag.store(0, std::memory_order_relaxed);
+        calls.store(0, std::memory_order_relaxed);
+        polls.store(0, std::memory_order_relaxed);
+        ns.store(0, std::memory_order_relaxed);
+        sum.store(0, std::memory_order_relaxed);
+        small.store(0, std::memory_order_relaxed);
+        creal.store(0, std::memory_order_relaxed);
+        czero.store(0, std::memory_order_relaxed);
+        split.store(0, std::memory_order_relaxed);
+        ahead.store(0, std::memory_order_relaxed);
+        walks.store(0, std::memory_order_relaxed);
+        walk_ns.store(0, std::memory_order_relaxed);
+        copies.store(0, std::memory_order_relaxed);
+        copied.store(0, std::memory_order_relaxed);
+        fell_back.store(0, std::memory_order_relaxed);
+    }
 } occ_st;
 
 /// (longshot) occlusion_copy: the queries' results copied by the GPU at the end of the recording that ran them
@@ -963,7 +986,7 @@ void occ_begin_buffer(NvnState& s, uint64_t value, uint64_t oldest_open) {
         if (s.occ_on) {
             if (s.occ_next > s.occ_first)
                 rstream().occ_pending.push_back({0, 0, s.occ_first, s.occ_next - s.occ_first, value, rec_part_next});
-            if (s.occ_next > s.occ_first || !s.occ_overflow) occ_st.split++;
+            if (s.occ_next > s.occ_first || !s.occ_overflow) occ_st.split.fetch_add(1, std::memory_order_relaxed);
             s.occ_overflow = true;
             s.occ_first = occ_next_all;
         }
@@ -1048,7 +1071,7 @@ void occ_slot_visible(uint64_t addr) {
     // (no memory_cpu_owned: the slot was made the CPU's when it was last reported, and will be again when this report is
     // replayed; ~1,500 more words a frame made every write-back's cut dearer)
     guest_cpu_write(addr, &kOccVisible, 8);
-    occ_st.ahead++;
+    occ_st.ahead.fetch_add(1, std::memory_order_relaxed);
 }
 /// The reports whose queries are done, written into the game's slots (the replay thread, as a recording begins). The
 /// queries of every waiting report are asked for at once, as one run of the ring (two calls where it wraps), without a wait;
@@ -1141,20 +1164,22 @@ void occ_collect() {
         if (!all && occ_host && o.value && done >= o.value) {   // (its submission done: what its copy did not have, from the pool)
             std::fill(got.begin() + 2 * from, got.begin() + 2 * to, 0);
             pool_read(from, to);
-            occ_st.fell_back += o.n;
+            occ_st.fell_back.fetch_add(o.n, std::memory_order_relaxed);
         }
         if (!all && !(o.value && done >= o.value)) break;   // (still on the GPU: it and those after it wait)
         ready++;
     }
-    occ_st.polls++;
+    occ_st.polls.fetch_add(1, std::memory_order_relaxed);
     if (!ready) {
         const OccReport& o = occ_pending.front();
-        static int logged;
-        if (rec_part_next - o.part > 200 && logged++ < 4)
+        static std::atomic<int> logged{0};
+        if (rec_part_next - o.part > 200 && logged.load(std::memory_order_relaxed) < 4 &&
+            logged.fetch_add(1, std::memory_order_relaxed) < 4)
             logf("vk: occlusion queries: a report has waited %llu recordings (value %llu, done %llu, %zu waiting)",
                  (unsigned long long)(rec_part_next - o.part), (unsigned long long)o.value, (unsigned long long)done,
                  occ_pending.size());
-        occ_st.ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+        occ_st.ns.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
+                            std::memory_order_relaxed);
         return;
     }
     end = occ_pending[ready - 1].first + occ_pending[ready - 1].n;
@@ -1179,15 +1204,16 @@ void occ_collect() {
             static const bool dry = env_on("RX_VK_OCC_DRY");   // (a test: the queries made and read, the reports left at 4096)
             if (ts == o.ts && e.addr == o.addr && e.seq == o.seq) {
                 if (!dry) guest_cpu_write(o.addr, &sum, 8);
-                (sum ? occ_st.real : occ_st.zero)++;
-                occ_st.sum += sum, occ_st.small += sum && sum < 64;
-                if (o.color) (sum ? occ_st.creal : occ_st.czero)++;
-                occ_st.lag += rec_part_next - o.part;
+                (sum ? occ_st.real : occ_st.zero).fetch_add(1, std::memory_order_relaxed);
+                occ_st.sum.fetch_add(sum, std::memory_order_relaxed);
+                if (sum && sum < 64) occ_st.small.fetch_add(1, std::memory_order_relaxed);
+                if (o.color) (sum ? occ_st.creal : occ_st.czero).fetch_add(1, std::memory_order_relaxed);
+                occ_st.lag.fetch_add(rec_part_next - o.part, std::memory_order_relaxed);
             } else {
-                occ_st.stale++;   // (reported again before this one was done: the newer one stands)
+                occ_st.stale.fetch_add(1, std::memory_order_relaxed);   // (reported again before this one was done: the newer one stands)
             }
         } else if (o.addr) {
-            occ_st.unknown++;
+            occ_st.unknown.fetch_add(1, std::memory_order_relaxed);
         }
     }
     // (reset once the GPU has finished their submissions: at once when it has, else at a later call. In order of value:
@@ -1207,12 +1233,32 @@ void occ_collect() {
         occ_reset(first, end - first);
         occ_unpin_resetting(first, end);
     }
-    occ_st.calls++;
-    occ_st.ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    occ_st.calls.fetch_add(1, std::memory_order_relaxed);
+    occ_st.ns.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
+                        std::memory_order_relaxed);
     static const bool log_on = env_on("RX_VK_OCC_LOG");
-    const uint64_t n = occ_st.real + occ_st.zero + occ_st.unknown + occ_st.stale;
+    const uint64_t st_real = occ_st.real.load(std::memory_order_relaxed);
+    const uint64_t st_zero = occ_st.zero.load(std::memory_order_relaxed);
+    const uint64_t st_unknown = occ_st.unknown.load(std::memory_order_relaxed);
+    const uint64_t st_stale = occ_st.stale.load(std::memory_order_relaxed);
+    const uint64_t n = st_real + st_zero + st_unknown + st_stale;
     if (log_on && n >= 5000) {
-        const uint64_t w = occ_st.real + occ_st.zero;
+        const uint64_t w = st_real + st_zero;
+        const uint64_t st_lag = occ_st.lag.load(std::memory_order_relaxed);
+        const uint64_t st_polls = occ_st.polls.load(std::memory_order_relaxed);
+        const uint64_t st_calls = occ_st.calls.load(std::memory_order_relaxed);
+        const uint64_t st_ns = occ_st.ns.load(std::memory_order_relaxed);
+        const uint64_t st_sum = occ_st.sum.load(std::memory_order_relaxed);
+        const uint64_t st_small = occ_st.small.load(std::memory_order_relaxed);
+        const uint64_t st_creal = occ_st.creal.load(std::memory_order_relaxed);
+        const uint64_t st_czero = occ_st.czero.load(std::memory_order_relaxed);
+        const uint64_t st_split = occ_st.split.load(std::memory_order_relaxed);
+        const uint64_t st_ahead = occ_st.ahead.load(std::memory_order_relaxed);
+        const uint64_t st_walks = occ_st.walks.load(std::memory_order_relaxed);
+        const uint64_t st_walk_ns = occ_st.walk_ns.load(std::memory_order_relaxed);
+        const uint64_t st_copies = occ_st.copies.load(std::memory_order_relaxed);
+        const uint64_t st_copied = occ_st.copied.load(std::memory_order_relaxed);
+        const uint64_t st_fell_back = occ_st.fell_back.load(std::memory_order_relaxed);
         uint64_t nd[3] = {0, 0, 0};   // (vk_draw.cpp: queries left unbegun, by why)
         occ_draw_counts(nd);
         logf("vk: occlusion queries: %llu reports written (%llu of them 0, %.1f%%), %llu left visible (a draw did not draw), "
@@ -1221,16 +1267,16 @@ void occ_collect() {
              "queries not begun: %llu draws returned before drawing, %llu with vertex input not all bound, %llu task batches; "
              "%llu runs split by another queue's queries; %llu slots made visible ahead of a stopped queue (%llu walks, %.1f us each); "
              "%llu copies, %.1f queries each, %llu queries read from the pool after their copy (occlusion_copy)",
-             (unsigned long long)w, (unsigned long long)occ_st.zero, w ? 100.0 * occ_st.zero / w : 0.0,
-             (unsigned long long)occ_st.unknown, (unsigned long long)occ_st.stale, w ? (double)occ_st.lag / w : 0.0,
-             occ_pending.size(), (unsigned long long)occ_st.polls, (unsigned long long)occ_st.calls,
-             occ_st.polls ? occ_st.ns / 1e3 / occ_st.polls : 0.0, occ_st.real ? (double)occ_st.sum / occ_st.real : 0.0,
-             (unsigned long long)occ_st.small, (unsigned long long)(occ_st.creal + occ_st.czero), (unsigned long long)occ_st.czero,
-             (unsigned long long)nd[0], (unsigned long long)nd[1], (unsigned long long)nd[2], (unsigned long long)occ_st.split,
-             (unsigned long long)occ_st.ahead, (unsigned long long)occ_st.walks,
-             occ_st.walks ? occ_st.walk_ns / 1e3 / occ_st.walks : 0.0, (unsigned long long)occ_st.copies,
-             occ_st.copies ? (double)occ_st.copied / occ_st.copies : 0.0, (unsigned long long)occ_st.fell_back);
-        occ_st = {};
+             (unsigned long long)w, (unsigned long long)st_zero, w ? 100.0 * st_zero / w : 0.0,
+             (unsigned long long)st_unknown, (unsigned long long)st_stale, w ? (double)st_lag / w : 0.0,
+             occ_pending.size(), (unsigned long long)st_polls, (unsigned long long)st_calls,
+             st_polls ? st_ns / 1e3 / st_polls : 0.0, st_real ? (double)st_sum / st_real : 0.0,
+             (unsigned long long)st_small, (unsigned long long)(st_creal + st_czero), (unsigned long long)st_czero,
+             (unsigned long long)nd[0], (unsigned long long)nd[1], (unsigned long long)nd[2], (unsigned long long)st_split,
+             (unsigned long long)st_ahead, (unsigned long long)st_walks,
+             st_walks ? st_walk_ns / 1e3 / st_walks : 0.0, (unsigned long long)st_copies,
+             st_copies ? (double)st_copied / st_copies : 0.0, (unsigned long long)st_fell_back);
+        occ_st.reset();
     }
 }
 
@@ -1253,7 +1299,8 @@ void occ_copy_part(VkCommandBuffer cmd) {
         VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         di.memoryBarrierCount = 1, di.pMemoryBarriers = &mb;
         vkCmdPipelineBarrier2(cmd, &di);
-        occ_st.copies++, occ_st.copied += occ_part_hi - occ_part_lo;
+        occ_st.copies.fetch_add(1, std::memory_order_relaxed);
+        occ_st.copied.fetch_add(occ_part_hi - occ_part_lo, std::memory_order_relaxed);
     }
     occ_part_lo = UINT64_MAX, occ_part_hi = 0;
 }
@@ -1668,7 +1715,8 @@ void ev_cpu_apply() {
     ev_cpu_pending.clear();
     ev_cpu_any.store(false, std::memory_order_release);
 }
-int64_t st_waits_met, st_waits_unmet;
+int64_t st_waits_met;
+std::atomic<int64_t> st_waits_unmet{0};
 bool event_wait_met(uint32_t have, uint32_t mode, uint32_t want) {
     return mode == 0 ? have == want : (int32_t)(have - want) >= 0;   // (NVN: EQUAL, GEQUAL_WRAP)
 }
@@ -1690,7 +1738,7 @@ uint32_t event_value_in(const EvMap& ev, uint64_t gpu) {   // (one the stream ne
 // none: what the game wrote up to it is in that capture. On the submitting thread only: the render thread's capture is
 // taken at the signal itself (event_signal_queued).
 std::unordered_map<uint64_t, uint64_t> ev_cpu_captures;   // (an event: memory_captures_begun at the CPU's last signal of it; ev_cpu_mu)
-int64_t st_met_stops;
+std::atomic<int64_t> st_met_stops{0};
 bool async_on();
 bool met_wait_capture_on() {
     static const bool v = !async_on();
@@ -2111,8 +2159,10 @@ void flush_ub_updates(VkCommandBuffer cmd) {
 
 /// (mesh shading: the stages its resources are bound to, beyond NVN's six)
 void log_stage_bind(uint32_t op, int stage) {
-    static int logged[64];
-    if (stage >= 0 && stage < 64 && logged[stage]++ < 3) logf("vk: record %u binds to stage %d", op, stage);
+    static std::atomic<int> logged[64]{};
+    if (stage >= 0 && stage < 64 && logged[stage].load(std::memory_order_relaxed) < 3 &&
+        logged[stage].fetch_add(1, std::memory_order_relaxed) < 3)
+        logf("vk: record %u binds to stage %d", op, stage);
 }
 
 void maybe_split(VkCommandBuffer& cmd);
@@ -2245,7 +2295,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             if (event_wait_met(have, w.mode, w.value)) {
                 // (longshot) met by a signal of the CPU's that no capture follows: stopped here once, for resume_queue's
                 if (rc.suspend_ok && p != rc.met_resumed_at && met_wait_capture_on() && cpu_signal_uncaptured(w.gpu)) {
-                    st_met_stops++;
+                    st_met_stops.fetch_add(1, std::memory_order_relaxed);
                     rc.suspend_at = p;
                     return;
                 }
@@ -2254,12 +2304,13 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 rc.suspend_at = p;
                 return;
             } else {
-                st_waits_unmet++;
-                static int logged;
-                if (logged++ < 20 || st_waits_unmet % 5000 == 0)
+                const int64_t unmet = st_waits_unmet.fetch_add(1, std::memory_order_relaxed) + 1;
+                static std::atomic<int> logged{0};
+                if ((logged.load(std::memory_order_relaxed) < 20 && logged.fetch_add(1, std::memory_order_relaxed) < 20) ||
+                    unmet % 5000 == 0)
                     logf("vk: a wait not met in replay order: event %#llx wants %s %u, has %u (submit %llu; %lld met, %lld "
                          "not)", (unsigned long long)w.gpu, w.mode == 0 ? "==" : ">=", w.value, have,
-                         (unsigned long long)st_submits, (long long)st_waits_met, (long long)st_waits_unmet);
+                         (unsigned long long)st_submits, (long long)st_waits_met, (long long)unmet);
             }
             break;
         }
@@ -2327,10 +2378,11 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                     if (const char* e = getenv("RX_VK_WATCH_RANGE")) sscanf(e, "%llx:%llx", &lo, &hi);
                     return std::pair<uint64_t, uint64_t>{lo, hi};
                 }();
-                static int logged;
+                static std::atomic<int> logged{0};
                 const bool hit = range.second && ((c.dst < range.second && c.dst + c.size > range.first) ||
                                                   (c.src < range.second && c.src + c.size > range.first));
-                if (hit && logged++ < 400)
+                if (hit && logged.load(std::memory_order_relaxed) < 400 &&
+                    logged.fetch_add(1, std::memory_order_relaxed) < 400)
                     logf("vk: watch range buffer copy %#llx -> %#llx (%#llx bytes): source %s, destination %s", (unsigned long long)c.src,
                          (unsigned long long)c.dst, (unsigned long long)c.size, src ? "bound" : "NOT bound",
                          dst ? "bound" : "NOT bound (on the CPU)");
@@ -2374,8 +2426,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
                 unsigned long long lo = 0, hi = 0;
                 static const char* e = getenv("RX_VK_WATCH_RANGE");
                 if (e) sscanf(e, "%llx:%llx", &lo, &hi);
-                static int logged;
-                if (hi && c.dst < hi && c.dst + c.size > lo && logged++ < 400)
+                static std::atomic<int> logged{0};
+                if (hi && c.dst < hi && c.dst + c.size > lo && logged.load(std::memory_order_relaxed) < 400 &&
+                    logged.fetch_add(1, std::memory_order_relaxed) < 400)
                     logf("vk: watch range buffer clear %#llx (%#llx bytes) to %#x: %s", (unsigned long long)c.dst,
                          (unsigned long long)c.size, (unsigned)c.value, on_gpu ? "on the GPU" : "NOT all on the GPU");
             }
@@ -2582,7 +2635,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
             {   // (RX_VK_COND_ALWAYS=1 (test): every condition holds. The frame log's dark frames dump the last ones)
                 static const bool always = env_on("RX_VK_COND_ALWAYS");
                 const uint32_t at = cond_ring_at++ % (1 << 15);
-                cond_ring[at] = {presents_now, r.addr, x, y, (int)r.mode, s.render_enabled};
+                cond_ring[at] = {presents_now.load(std::memory_order_relaxed), r.addr, x, y, (int)r.mode, s.render_enabled};
                 if (always) s.render_enabled = true;
             }
             if (dump_on())
@@ -2671,8 +2724,8 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         }
         case NOP_DRAW_MESH: {
             const auto d = payload<nvn_p_draw_mesh>(a, avail);
-            static int logged_mesh;   // (counted only while it logs, as mesh_program_locked's)
-            if (logged_mesh < 8 && ++logged_mesh)
+            static std::atomic<int> logged_mesh{0};   // (counted only while it logs, as mesh_program_locked's)
+            if (logged_mesh.load(std::memory_order_relaxed) < 8 && logged_mesh.fetch_add(1, std::memory_order_relaxed) < 8)
                 logf("vk: mesh draw kind %d: %d %d %d, indirect %#llx count %#llx max %d stride %d", d.kind, d.x, d.y,
                      d.z, (unsigned long long)d.indirect, (unsigned long long)d.count_addr, d.max, d.stride);
             DrawArgs da;
@@ -3058,7 +3111,7 @@ struct SlowWatch {
     ~SlowWatch() {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         static int logged;
-        if (ms < 15.0 || logged >= 80 || presents_now < 600) return;   // (after the first load)
+        if (ms < 15.0 || logged >= 80 || presents_now.load(std::memory_order_relaxed) < 600) return;   // (after the first load)
         logged++;
         static const char* names[PROF_COUNT] = {"submit", "present", "draw", "descriptors", "texture lookups",
                                                 "uploads", "pipelines", "programs", "commands", "dispatch",
@@ -3180,7 +3233,7 @@ void sync_watch_kick() {
 }
 uint64_t done_max = 0, signaled = 0;                // (the newest value recorded whole; the timeline's last signal)
 int64_t st_stops, st_resumed, st_forced_waits, st_forced[4], st_resume_captures;   // (made to go by: presents, releases, waits, time)
-double st_stopped_max_ms;
+std::atomic<double> st_stopped_max_ms{0.0};
 int hold_ms() {
     // (50: with the replay caught up, the worker queue's submission came up to 16 ms before the one that lets it on;
     // at 3 ms it went past its waits ~80 times a race. The game never waits for it before that submit)
@@ -3209,8 +3262,9 @@ void occ_visible_ahead(const uint64_t* handles, int n, int cb, const uint8_t* p)
             if (c.type == NVN_COUNTER_TYPE_SAMPLES_PASSED) occ_slot_visible(c.addr);   // (not a flag: NVN_COUNTER_WRITTEN)
         }
     }
-    occ_st.walks++;
-    occ_st.walk_ns += (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    occ_st.walks.fetch_add(1, std::memory_order_relaxed);
+    occ_st.walk_ns.fetch_add((uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
+                             std::memory_order_relaxed);
 }
 nvn_p_wait_event wait_at(const uint8_t* p) {   // (p: a wait op)
     nvn_op_hdr h;
@@ -3280,8 +3334,9 @@ void log_order_stats() {
          "%.2f ms at most); waits met %lld, not met %lld; captures at a CPU event's wait %lld, %lld of them at a wait met "
          "on arrival", (long long)st_stops, (long long)st_resumed,
          (long long)st_forced_waits, (long long)st_forced[0], (long long)st_forced[1], (long long)st_forced[2], hold_ms(),
-         (long long)st_forced[3], st_stopped_max_ms, (long long)st_waits_met, (long long)st_waits_unmet,
-         (long long)st_resume_captures, (long long)st_met_stops);
+         (long long)st_forced[3], st_stopped_max_ms.load(std::memory_order_relaxed), (long long)st_waits_met,
+         (long long)st_waits_unmet.load(std::memory_order_relaxed),
+         (long long)st_resume_captures, (long long)st_met_stops.load(std::memory_order_relaxed));
     if (order_watch_on.load(std::memory_order_relaxed))
         logf("vk: the stopped queues' watch (RX_VK_SYNC_WATCH_EVENT on): slept %lld times with nothing stopped, %lld until a "
              "deadline or a kick, %lld a millisecond; looked %lld times; kicked %lld times",
@@ -3534,8 +3589,10 @@ void schedule() {
 void drain(int why) {
     if (oldest_unfinished() == UINT64_MAX) return;
     st_forced[why]++;
-    st_stopped_max_ms = std::max(st_stopped_max_ms,
-                                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - blocked_since).count());
+    const double stopped_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - blocked_since).count();
+    double cur_max = st_stopped_max_ms.load(std::memory_order_relaxed);
+    while (stopped_ms > cur_max &&
+           !st_stopped_max_ms.compare_exchange_weak(cur_max, stopped_ms, std::memory_order_relaxed)) {}
     burst_begin(0);
     for (;;) {
         schedule();
@@ -3961,8 +4018,9 @@ int wait_inner(uint64_t f, uint64_t timeout_ns) {
         FpsWait fw(fps_gpu_wait_kind());
         res = vkWaitSemaphores(dev.device, &wi, timeout_ns);
     }
-    static int logged;
-    if (res != VK_SUCCESS && timeout_ns > 1000000000ull && logged++ < 8)
+    static std::atomic<int> logged{0};
+    if (res != VK_SUCCESS && timeout_ns > 1000000000ull && logged.load(std::memory_order_relaxed) < 8 &&
+        logged.fetch_add(1, std::memory_order_relaxed) < 8)
         logf("vk: wait for fence %llu (done %llu, pushed %llu): %d", (unsigned long long)f,
              (unsigned long long)completed(), (unsigned long long)pushed.load(), (int)res);
     if (res == VK_ERROR_DEVICE_LOST) device_lost();
@@ -4343,13 +4401,18 @@ std::vector<RbRange> rb_ranges;
 struct GfValue {
     uint32_t frame = 0, index = 0;
 };
-GfValue gf_values[4096];
+std::atomic<uint64_t> gf_values[4096]{};
 std::atomic<uint32_t> gf_frame{0}, gf_index{0};
 std::atomic<int64_t> gf_present_ns{0};
-void gf_note_value(uint64_t value) { gf_values[value % 4096] = {gf_frame.load(), gf_index.fetch_add(1)}; }
+void gf_note_value(uint64_t value) {
+    const uint64_t packed = ((uint64_t)gf_frame.load(std::memory_order_relaxed) << 32) |
+                            gf_index.fetch_add(1, std::memory_order_relaxed);
+    gf_values[value % 4096].store(packed, std::memory_order_relaxed);
+}
 void gf_note_present() { gf_frame++, gf_index = 0, gf_present_ns = gf_now(); }
 void rb_range_age(uint64_t gpu, uint64_t size, uint64_t value) {
-    const GfValue e = gf_values[value % 4096];
+    const uint64_t packed = gf_values[value % 4096].load(std::memory_order_relaxed);
+    const GfValue e{(uint32_t)(packed >> 32), (uint32_t)packed};
     const int64_t now = gf_now();
     std::lock_guard lk(rb_ranges_mu);
     for (auto& r : rb_ranges)
@@ -4399,7 +4462,7 @@ void rb_ranges_log() {
                  top[i].sub / n, top[i].at_ns / 1e6 / n, (long long)top[i].after_wait);
         s += b;
     }
-    logf("vk: readback ranges at present %lld: %d ranges, %lld read late%s", (long long)presents_now, (int)top.size(),
+    logf("vk: readback ranges at present %lld: %d ranges, %lld read late%s", (long long)presents_now.load(std::memory_order_relaxed), (int)top.size(),
          (long long)late, s.c_str());
 }
 void readback_fell_back(int what = 0);   // (the render thread's log)
@@ -4509,13 +4572,13 @@ void ec_finish(EarlyCheck& e) {   // (ec_mu held) one check's counts
         s->noted += e.gpu_noted != 0;
         for (int k = 0; k < 3; k++) s->kinds[k] += (e.kinds >> k) & 1;
     }
-    static int told1, told2;
-    if (d1.words_gpu && told1++ < 16)
+    static std::atomic<int> told1{0}, told2{0};
+    if (d1.words_gpu && told1.load(std::memory_order_relaxed) < 16 && told1.fetch_add(1, std::memory_order_relaxed) < 16)
         logf("vk: early-read check: %#llx +%#llx (submission %llu, let go at part %llu): %lld words changed by main's release on pages "
              "the CPU did not write, the first at +%#llx (%lld on pages it wrote); GPU writes recorded after the read: %d (kinds %#x)",
              (unsigned long long)e.gpu, (unsigned long long)e.size, (unsigned long long)e.value, (unsigned long long)e.part,
              (long long)d1.words_gpu, (unsigned long long)d1.first_gpu, (long long)d1.words_cpu, e.gpu_noted, e.kinds);
-    if (d2.words_gpu && !newer && told2++ < 16)
+    if (d2.words_gpu && !newer && told2.load(std::memory_order_relaxed) < 16 && told2.fetch_add(1, std::memory_order_relaxed) < 16)
         logf("vk: early-read check: %#llx +%#llx (submission %llu, let go at part %llu): %lld words changed after main's release, before "
              "the submission's end, on pages the CPU did not write, the first at +%#llx; GPU writes recorded after the read: %d (kinds %#x)",
              (unsigned long long)e.gpu, (unsigned long long)e.size, (unsigned long long)e.value, (unsigned long long)e.part,
@@ -4644,11 +4707,12 @@ void invalidate(uint64_t gpu, uint64_t size) {
         // out, the GPU's completed value, whether the replay is behind, and the first words the CPU is about to read
         static const int64_t from = getenv("RX_VK_LOG_READBACK") ? atoll(getenv("RX_VK_LOG_READBACK")) : -1;
         static std::atomic<int> n{0};
-        if (from >= 0 && presents_now >= from && n++ < 300) {
+        const int64_t pnow = presents_now.load(std::memory_order_relaxed);
+        if (from >= 0 && pnow >= from && n++ < 300) {
             uint32_t w[8]{};
             host->gpu_read(gpu, w, sizeof w);
             logf("vk: readback %lld %#llx +%#llx: fence %llu done %llu behind %d | %08x %08x %08x %08x %08x %08x %08x %08x",
-                 (long long)presents_now, (unsigned long long)gpu, (unsigned long long)size, (unsigned long long)fence(),
+                 (long long)pnow, (unsigned long long)gpu, (unsigned long long)size, (unsigned long long)fence(),
                  (unsigned long long)completed(), (int)replay_behind(), w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
         }
     }
@@ -4792,17 +4856,18 @@ void invalidate(uint64_t gpu, uint64_t size) {
                 const int64_t d = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - w0).count();
                 ns += d;
                 static std::atomic<int> logged{0};
-                const bool line = log_each && presents_now > 4000 && logged++ < 300;
+                const int64_t pnow = presents_now.load(std::memory_order_relaxed);
+                const bool line = log_each && pnow > 4000 && logged++ < 300;
                 if (line)
                     logf("vk: readback wait %lld %#llx +%#llx: %.2f ms (catch-up %.2f) value %llu, fence %llu, done %llu, behind %d; "
                          "recordings: its part's %llu, its submission's last %llu (in place: value %llu), %llu submitted, %llu done",
-                         (long long)presents_now, (unsigned long long)gpu, (unsigned long long)size, d / 1e6,
+                         (long long)pnow, (unsigned long long)gpu, (unsigned long long)size, d / 1e6,
                          std::chrono::duration_cast<std::chrono::nanoseconds>(w1 - w0).count() / 1e6, (unsigned long long)v,
                          (unsigned long long)f0, (unsigned long long)c0, (int)behind0, (unsigned long long)l_part,
                          (unsigned long long)l_last, (unsigned long long)whole, (unsigned long long)l_sent, (unsigned long long)l_done);
-                if (presents_now > 4000) rb_diag_done(gpu, size, rbd, d / 1e6, line);
+                if (pnow > 4000) rb_diag_done(gpu, size, rbd, d / 1e6, line);
             }
-            if (rb_writers_on() && presents_now > 4000) rb_release_note(gpu, size, v, pending, early_done);
+            if (rb_writers_on() && presents_now.load(std::memory_order_relaxed) > 4000) rb_release_note(gpu, size, v, pending, early_done);
             static const bool log_ranges = env_on("RX_VK_LOG_READBACK_RANGES");
             if (log_ranges) {
                 rb_range_note(gpu, size, w,
@@ -5852,7 +5917,7 @@ void shot_ask_take() {
 void frame_info(int64_t* replayed, int64_t* draws, int* width, int* height) {
     int64_t v[4] = {0, 0, 0, 0};
     draw_stats(&v[0], &v[1], &v[2], &v[3]);   // (counters the replay's thread writes: read as they are, a sample)
-    if (replayed) *replayed = __atomic_load_n(&presents_now, __ATOMIC_RELAXED);
+    if (replayed) *replayed = presents_now.load(std::memory_order_relaxed);
     if (draws) *draws = v[0];
     if (width) *width = (int)dev.swap_extent.width;
     if (height) *height = (int)dev.swap_extent.height;
@@ -6236,7 +6301,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         texture_frame(completed());
         full_barrier(r.cmd);
         presents++;
-        presents_now = presents;
+        presents_now.store(presents, std::memory_order_relaxed);
         rec::note_frame();   // (RX_VK_RECORDER_PARTS: the recorder's stats line, a frame)
         new_refuse_test(presents);
         if (ab_running()) st_mc_frames[std::clamp(mesh_conv_mode(), 0, 2)]++;   // (RX_VK_MESH_CONV's A/B: the frame's side)
@@ -7806,15 +7871,18 @@ void present_image_with_trial(VkImage src, uint32_t sw, uint32_t sh, const int c
     queue_flush_locked();
     static int64_t presents_counted, st_flushes0, st_cbs0, r0[FR_COUNT];
     if (st_flushes && ++presents_counted % 120 == 0) {
+        const int64_t batched = st_batched_cbs.load(std::memory_order_relaxed);
+        int64_t rnow[FR_COUNT]{};
+        for (int i = 0; i < FR_COUNT; i++) rnow[i] = st_reason[i].load(std::memory_order_relaxed);
         logf("vk: batched submits: %lld flushes, %.1f command buffers each, over 120 presents; by reason: poll %lld, wait %lld, "
              "slot %lld, present %lld, cap %lld, value %lld, other %lld", (long long)(st_flushes - st_flushes0),
-             (double)(st_batched_cbs - st_cbs0) / std::max<int64_t>(1, st_flushes - st_flushes0),
-             (long long)(st_reason[FR_POLL] - r0[FR_POLL]), (long long)(st_reason[FR_WAIT] - r0[FR_WAIT]),
-             (long long)(st_reason[FR_SLOT] - r0[FR_SLOT]), (long long)(st_reason[FR_PRESENT] - r0[FR_PRESENT]),
-             (long long)(st_reason[FR_CAP] - r0[FR_CAP]), (long long)(st_reason[FR_VALUE] - r0[FR_VALUE]),
-             (long long)(st_reason[FR_OTHER] - r0[FR_OTHER]));
-        st_flushes0 = st_flushes, st_cbs0 = st_batched_cbs;
-        std::memcpy(r0, st_reason, sizeof r0);
+             (double)(batched - st_cbs0) / std::max<int64_t>(1, st_flushes - st_flushes0),
+             (long long)(rnow[FR_POLL] - r0[FR_POLL]), (long long)(rnow[FR_WAIT] - r0[FR_WAIT]),
+             (long long)(rnow[FR_SLOT] - r0[FR_SLOT]), (long long)(rnow[FR_PRESENT] - r0[FR_PRESENT]),
+             (long long)(rnow[FR_CAP] - r0[FR_CAP]), (long long)(rnow[FR_VALUE] - r0[FR_VALUE]),
+             (long long)(rnow[FR_OTHER] - r0[FR_OTHER]));
+        st_flushes0 = st_flushes, st_cbs0 = batched;
+        std::memcpy(r0, rnow, sizeof r0);
     }
     reflex_submit_ends();
     // (NVIDIA Reflex: the frame this present shows; with frame generation the set's game frame, none for a made frame)

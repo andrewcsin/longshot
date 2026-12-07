@@ -49,6 +49,7 @@ PREFIX = r'''
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>

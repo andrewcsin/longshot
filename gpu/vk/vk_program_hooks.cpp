@@ -12,7 +12,7 @@
 
 namespace mkwvk {
 
-extern int64_t presents_now;   // (vk_replay.cpp)
+extern std::atomic<int64_t> presents_now;   // (vk_replay.cpp)
 
 namespace {
 
@@ -33,7 +33,7 @@ bool ever = false;
 const program_hooks::Table* program_hooks_now() { return now_table.load(std::memory_order_acquire); }
 
 void program_hooks_drawn(uint64_t key) {
-    if (program_hooks::Seen* s = now_seen.load(std::memory_order_acquire)) s->mark(key, presents_now);
+    if (program_hooks::Seen* s = now_seen.load(std::memory_order_acquire)) s->mark(key, presents_now.load(std::memory_order_relaxed));
 }
 
 void program_hooks_poll() {
@@ -42,7 +42,7 @@ void program_hooks_poll() {
     if (program_hooks::Seen* s = now_seen.load(std::memory_order_relaxed); s && host->game_programs_seen) {
         static thread_local std::vector<int64_t> ago;
         ago.resize(s->keys().size());
-        s->ago(presents_now, ago.data());
+        s->ago(presents_now.load(std::memory_order_relaxed), ago.data());
         host->game_programs_seen(s->keys().data(), ago.data(), (uint32_t)ago.size());
     }
     if (const auto* table = program_hooks_now()) {

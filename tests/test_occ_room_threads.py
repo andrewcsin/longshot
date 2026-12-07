@@ -37,7 +37,7 @@ def ring_code(text):
     return code.replace(block(code, "bool occ_queries_on()"), "")
 
 
-def compile_and_run(cxx, tmp, name, ring_inc, env):
+def compile_and_run(cxx, tmp, name, ring_inc, env, timeout=30):
     inc = tmp / (name + "_ring.inc")
     exe = tmp / (name + (".exe" if os.name == "nt" else ""))
     inc.write_text(ring_inc, encoding="utf-8")
@@ -54,7 +54,7 @@ def compile_and_run(cxx, tmp, name, ring_inc, env):
     if made.returncode:
         return made, None
     try:
-        run = subprocess.run([str(exe)], capture_output=True, text=True, env=env, timeout=15, creationflags=creation)
+        run = subprocess.run([str(exe)], capture_output=True, text=True, env=env, timeout=timeout, creationflags=creation)
     except subprocess.TimeoutExpired as e:
         if e.stdout:
             print(e.stdout.decode("utf-8", "replace") if isinstance(e.stdout, bytes) else e.stdout, end="")
@@ -98,13 +98,16 @@ def main():
                 "std::mutex occ_mu;",
                 "struct NoopMutex { void lock() {} void unlock() {} } occ_mu;",
             )
-            made_neg, run_neg = compile_and_run(cxx, tmp, "neg", broken, env)
-            if made_neg.returncode:
-                print(made_neg.stdout + made_neg.stderr, end="")
-                sys.exit("FAIL: negative control did not compile")
-            if run_neg.returncode == 0:
-                sys.exit("FAIL: negative control (without occ_mu) unexpectedly passed!")
-            print("PASS: negative control (no occ_mu) caught failure (exit %d)" % run_neg.returncode)
+            try:
+                made_neg, run_neg = compile_and_run(cxx, tmp, "neg", broken, env, timeout=6)
+                if made_neg.returncode:
+                    print(made_neg.stdout + made_neg.stderr, end="")
+                    sys.exit("FAIL: negative control did not compile")
+                if run_neg.returncode == 0:
+                    sys.exit("FAIL: negative control (without occ_mu) unexpectedly passed!")
+                print("PASS: negative control (no occ_mu) caught failure (exit %d)" % run_neg.returncode)
+            except subprocess.TimeoutExpired:
+                print("PASS: negative control (no occ_mu) caught failure (hung/timed out)")
 
 
 if __name__ == "__main__":

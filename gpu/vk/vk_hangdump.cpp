@@ -20,7 +20,7 @@
 #include <thread>
 
 namespace mkwvk {
-extern int64_t presents_now;
+extern std::atomic<int64_t> presents_now;
 
 namespace {
 
@@ -82,7 +82,7 @@ void dump(const char* path) {
     const GetDesc get_desc = (GetDesc)(void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetThreadDescription");
     FILE* f = fopen(path, "w");
     if (!f) return;
-    fprintf(f, "# hang dump: %d threads, %lld presents\n", count, (long long)presents_now);
+    fprintf(f, "# hang dump: %d threads, %lld presents\n", count, (long long)presents_now.load(std::memory_order_relaxed));
     for (int i = 0; i < count; i++) {
         const ThreadStack& s = stacks[i];
         char name[128] = "";
@@ -132,7 +132,7 @@ void hang_watch_start() {
         bool dumped = false;
         for (;;) {
             Sleep(1000);
-            const int64_t now = presents_now;
+            const int64_t now = presents_now.load(std::memory_order_relaxed);
             if (now != last) last = now, still = 0, dumped = false;
             else if (++still >= sec && !dumped) dump(path), dumped = true;
         }

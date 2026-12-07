@@ -247,17 +247,20 @@ def main():
             if "Fossilize" not in got["SAID"] or "dropped" not in got["SAID"]:
                 problems.append("case1 SAID wrong: %r" % got["SAID"])
 
-            # Case 2: Mixed Steam app name + player custom path/RO -> drops ONLY Steam app name
+            # Case 2: Mixed Steam app name + player custom path/RO -> drops ONLY Steam app name.
+            # (the player's folder is the test's own, not there: a fixed drive letter can be an empty disc or card drive,
+            # whose "not ready" is an I/O error, which keeps the overrides)
+            player_path = str(tmp / "player" / "nvcache")
             got, _ = run(dict(
                 base,
                 SteamAppId="3383754356",
                 ENABLE_VK_LAYER_VALVE_steam_fossilize_1="1",
-                __GL_SHADER_DISK_CACHE_PATH=r"D:\MyNvCache",
+                __GL_SHADER_DISK_CACHE_PATH=player_path,
                 __GL_SHADER_DISK_CACHE_APP_NAME="steamapp_shader_cache0",
                 __GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME="player_ro_cache",
             ))
             for pfx in ("CRT_", "WIN_"):
-                if got[pfx + "__GL_SHADER_DISK_CACHE_PATH"] != r"D:\MyNvCache":
+                if got[pfx + "__GL_SHADER_DISK_CACHE_PATH"] != player_path:
                     problems.append("case2 mixed: player custom path was dropped: %r" % got[pfx + "__GL_SHADER_DISK_CACHE_PATH"])
                 if got[pfx + "__GL_SHADER_DISK_CACHE_APP_NAME"] != "(unset)":
                     problems.append("case2 mixed: Steam app name was not dropped: %r" % got[pfx + "__GL_SHADER_DISK_CACHE_APP_NAME"])
@@ -280,9 +283,9 @@ def main():
                 problems.append("case3 SAID wrong: %r" % got["SAID"])
 
             # Case 4: Non-Steam user custom cache stays completely untouched
-            got, _ = run(dict(base, __GL_SHADER_DISK_CACHE_PATH=r"D:\MyNvCache", __GL_SHADER_DISK_CACHE_APP_NAME="custom_app"))
+            got, _ = run(dict(base, __GL_SHADER_DISK_CACHE_PATH=player_path, __GL_SHADER_DISK_CACHE_APP_NAME="custom_app"))
             for pfx in ("CRT_", "WIN_"):
-                if got[pfx + "__GL_SHADER_DISK_CACHE_PATH"] != r"D:\MyNvCache" or got[pfx + "__GL_SHADER_DISK_CACHE_APP_NAME"] != "custom_app":
+                if got[pfx + "__GL_SHADER_DISK_CACHE_PATH"] != player_path or got[pfx + "__GL_SHADER_DISK_CACHE_APP_NAME"] != "custom_app":
                     problems.append("case4 custom user cache touched: %r" % got)
                 if got[pfx + "DISABLE_VK_LAYER_VALVE_steam_fossilize_1"] != "(unset)":
                     problems.append("case4 custom user env unexpectedly set DISABLE fossilize: %r" % got)

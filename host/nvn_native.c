@@ -1691,7 +1691,8 @@ static void free_dead_copies(int own_only) {   /* (copy_lock held; own_only: sub
     uint64_t first = UINT64_MAX;
     for (size_t i = 0; i < ndead;) {
         /* (a game's recording waits for its own mark too: its last submission may be pushed after the release read after, a held
-           one flushed later or one between its resolve and its push; not known yet, it is looked at again once the replay moves) */
+           one flushed later or one between its resolve and its push; not known yet, it is looked at again at the next walk: it
+           may settle without the replay moving) */
         const uint64_t mark = dead[i].own ? 0 : mark_position(__atomic_load_n(&dead[i].p->queued, __ATOMIC_ACQUIRE));
         const uint64_t at = mark > dead[i].after ? mark : dead[i].after;
         if (at <= done && (dead[i].own || !own_only)) {
@@ -1699,7 +1700,7 @@ static void free_dead_copies(int own_only) {   /* (copy_lock held; own_only: sub
             pool_put(dead[i].p, (unsigned)dead[i].p->cls);
             dead[i] = dead[--ndead];
         } else {
-            const uint64_t again = at == ~0ull ? done + 1 : at;
+            const uint64_t again = at == ~0ull ? done : at;
             if (again < first) first = again;
             i++;
         }
@@ -2754,8 +2755,9 @@ static int resolve_deferred(uint8_t *p, int write) {
 /* The handle the submission tok replays: h with its deferred binds read now, held by tok (on its mark) until submitted marks
    it, or (*made) a copy of its recording when an earlier submission of h may still wait for the replay and the arrays changed
    since, or another submission holds h. A copy is a handle of the host's alone (not in the live set); copies_after lets it go
-   once the replay passes this submit. (resolve_lock held; the line for the log into why) */
-static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, char *why, size_t cap) {
+   once the replay passes this submit. (resolve_lock held; the line for the log into why. done: how far the replay is, ~0 not
+   read yet: 0 is returned, nothing changed, when it is needed) */
+static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, uint64_t done, char *why, size_t cap) {
     uint8_t *p = (uint8_t *)(uintptr_t)h;
     copy_prefix *pre = (copy_prefix *)p - 1;
     *made = 0;
@@ -2765,7 +2767,10 @@ static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, char *why, s
         if (o & SUBMIT_MARK) break;   /* (another submission holds it) */
         queued = mark_position(o);   /* (held: once its flush went, that flush's pushes; else outstanding) */
         const int same = queued && !resolve_deferred(p, 0);   /* (the arrays as the recording has them: nothing to write) */
-        if (!same && queued && queued > rx_nvn_replayed()) break;   /* (an earlier submission waits, the arrays changed) */
+        if (!same && queued) {   /* (the arrays changed since its last submission) */
+            if (done == ~0ull) return 0;
+            if (queued > done) break;   /* (an earlier submission waits) */
+        }
         if (!__atomic_compare_exchange_n(&pre->queued, &o, tok, 0, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) continue;
         if (!same) resolve_deferred(p, 1);   /* (never submitted, or the replay has passed it: in place) */
         return h;
@@ -2780,7 +2785,7 @@ static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, char *why, s
             snprintf(when, sizeof when, "while another submission of it was between its resolve and its mark");
         else
             snprintf(when, sizeof when, "before the replay passed its last submission (%llu, replayed %llu), its deferred binds "
-                     "changed", (unsigned long long)queued, (unsigned long long)rx_nvn_replayed());
+                     "changed", (unsigned long long)queued, (unsigned long long)done);
         snprintf(why, cap, "nvn: recording %#llx submitted again %s: %s (%lld so far)", (unsigned long long)h, when, defer_copy_on ?
                  "this submission replays a copy" : "rewritten in place, HOS_NVN_DEFER_COPY=0: the earlier one replays these binds",
                  (long long)k);
@@ -2797,16 +2802,21 @@ static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, char *why, s
 static uint64_t submit_handle(uint64_t h, uint64_t tok, int *made) {
     char why[320];
     why[0] = 0;
-    AcquireSRWLockExclusive(&resolve_lock);
-    const uint64_t r = submit_resolve(h, tok, made, why, sizeof why);
-    ReleaseSRWLockExclusive(&resolve_lock);
+    uint64_t r, done = ~0ull;   /* (read outside the lock, and only when needed: rx_nvn_replayed may wait for a present's mutex) */
+    for (;;) {
+        AcquireSRWLockExclusive(&resolve_lock);
+        r = submit_resolve(h, tok, made, done, why, sizeof why);
+        ReleaseSRWLockExclusive(&resolve_lock);
+        if (r) break;
+        done = rx_nvn_replayed();
+    }
     if (why[0]) hos_log("%s", why);   /* (stderr can block: not under the lock) */
     return r;
 }
 /* The copies submit_handle made for a submission, on the dead list with the released originals, let go once the replay passes
    after: at the next submission that makes one (those the replay passed: a game that resubmits with new arrays but records
    nothing new keeps no more than the replay is behind), and with the originals, at AddControlMemory or the sweep. Only the
-   copies here: the originals keep their older timing (the sweep's after, a held original's retirement) */
+   copies here: the originals go at those (their after and their own mark) */
 static void copies_after(const uint64_t *h, const int *made, int n, uint64_t after) {
     int any = 0;
     for (int i = 0; i < n; i++) any |= made[i];
@@ -2823,8 +2833,11 @@ static void copies_after(const uint64_t *h, const int *made, int n, uint64_t aft
    one waits) */
 static void mark_held(const uint64_t *own, const int *made, int n, uint64_t tok, uint64_t to) {
     for (int i = 0; i < n; i++) {
+        int first = 1;   /* (a recording twice here is marked at its first only: once marked, a release may let it go) */
+        for (int j = 0; j < i; j++) first &= made[j] || own[j] != own[i];
+        if (!first) continue;
         if (made[i]) continue;   /* (a copy's: its recording is not read again once copied) */
-        uint64_t o = tok;   /* (a recording twice here after the first, a HOS_NVN_DEFER_COPY=0 one: not tok) */
+        uint64_t o = tok;   /* (a HOS_NVN_DEFER_COPY=0 one: not tok) */
         __atomic_compare_exchange_n(&((copy_prefix *)(uintptr_t)own[i] - 1)->queued, &o, to, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
     }
 }

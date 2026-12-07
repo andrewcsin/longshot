@@ -688,7 +688,8 @@ impl ActorList {
         }
         let controller = super::controller(a.address);
         let body = super::body(a.address);
-        // (a rigid body's transform is set whole: its rotation and position as this poll read them complete it)
+        // (a rigid body's transform is set whole, the half not written from the body's own: only for an actor whose
+        // rotation and position this poll read)
         let whole = a.pos.is_some() && a.rot.is_some() && super::has(Location::actors_bodySetTransform);
         if what.contains(WriteKinds::POS)
             && !(features.contains(Features::WRITE_POS) && (controller.is_some() || (body.is_some() && whole)))
@@ -841,26 +842,31 @@ fn write_body(g: &mut GuestCtx<'_>, body: u64, rot: &[f32; 9], pos: &[f32; 3]) -
     call::actors::body_set_transform(g, body, arg).is_ok()
 }
 
-/// The actor's rotation and position now (its frame's copy, at the entry of its update), for a body's whole transform.
-fn frame_transform(actor: u64) -> Option<([f32; 9], [f32; 3])> {
-    let rot = floats(actor, layout::ROT).filter(is_rotation)?;
-    let pos = floats(actor, layout::POS).filter(|p| finite_within(p, 1e6))?;
-    Some((rot, pos))
+/// The body's rotation and position now, as its own transform holds them, for its whole transform set again with one
+/// half changed. Not the actor's copy (`layout::POS`, `layout::ROT`): it takes the body's transform an update after
+/// the body does, so at the update after a write it still holds the one from before, and the half a second write
+/// filled from it would put the first write's back.
+fn body_transform(body: u64) -> Option<([f32; 9], [f32; 3])> {
+    let m = floats(body, layout::BODY_TRANSFORM)?;
+    let rot = [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]];
+    let pos = [m[3], m[7], m[11]];
+    (is_rotation(&rot) && finite_within(&pos, 1e6)).then_some((rot, pos))
 }
 
 /// The controller moved by its own method, called on this thread (the Debug tab's flight calls it so); without one,
-/// the main rigid body's transform with the actor's rotation now.
+/// the main rigid body's transform with its own rotation now.
 fn write_pos(g: &mut GuestCtx<'_>, e: &WriteEntry) -> bool {
     if let Some(c) = super::controller(e.actor) {
         let Some(arg) = below_stack(g, &[e.pos[0], e.pos[1], e.pos[2], 0.0]) else { return false };
         return call::actors::cct_change_position(g, c, arg).is_ok();
     }
     let Some(body) = super::body(e.actor) else { return false };
-    let Some((rot, _)) = frame_transform(e.actor) else { return false };
+    let Some((rot, _)) = body_transform(body) else { return false };
     write_body(g, body, &rot, &e.pos)
 }
 
-/// The controller's rotation method (OneShotCctChangeRotation's); without a controller, the body's transform.
+/// The controller's rotation method (OneShotCctChangeRotation's); without a controller, the body's transform with its
+/// own position now.
 fn write_rot(g: &mut GuestCtx<'_>, e: &WriteEntry) -> bool {
     let turner = super::controller_with(e.actor, layout::CCT_CHANGE_ROTATION_SLOT, Location::actors_cctChangeRotation);
     if let Some(t) = turner {
@@ -871,7 +877,7 @@ fn write_rot(g: &mut GuestCtx<'_>, e: &WriteEntry) -> bool {
         return false; // (a controller of another class: not set)
     }
     let Some(body) = super::body(e.actor) else { return false };
-    let Some((_, now)) = frame_transform(e.actor) else { return false };
+    let Some((_, now)) = body_transform(body) else { return false };
     // (moved in the same write: where it went)
     let pos = if WriteKinds(e.what).contains(WriteKinds::POS) { e.pos } else { now };
     write_body(g, body, &e.rot, &pos)

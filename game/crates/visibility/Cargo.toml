@@ -15,6 +15,7 @@ native-hook.workspace = true
 
 [build-dependencies]
 cc.workspace = true
+native-build.workspace = true
 
 [features]
 fake = ["host-sys/fake", "game-sites/fake", "native-hook/fake"]

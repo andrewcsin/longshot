@@ -29,5 +29,6 @@ returns the lift's result and reports mismatches. It runs the lift at the routin
 (`layout.rs`), so a harness for another build must check that the site resolved there first. Both modes count declines
 and report the totals at shutdown.
 
-The kernel is built as GNU C11 at the game's CPU level with contraction disabled. Run the game-free tests with
+The kernel is built as GNU C11 with clang at the game's CPU level (the target's baseline when cargo is given none) with
+contraction disabled, as `native-build` sets out. Run the game-free tests with
 `python -I scripts/dev.py cargo -- test -p visibility`.

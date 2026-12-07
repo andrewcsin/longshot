@@ -7242,6 +7242,7 @@ dependencies = [
  "game-sites",
  "guest",
  "host-sys",
+ "native-build",
  "native-hook",
 ]
 

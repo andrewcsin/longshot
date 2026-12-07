@@ -1162,13 +1162,19 @@ fn patched_or_unknown_code_runs_each_wired_piece_translated() {
     for w in &WIRED {
         let &(at, len) = w.code.spans().last().expect("a span");
         let end = at + len;
-        // (the build's patch ranges, whether the piece answers, what the case is)
-        let cases = [
-            (Some(vec![(end - 1, end)]), false, "a patch of the last span's last byte"),
+        // (the build's patch ranges, whether the piece answers, what the case is): a patch of each span's last byte
+        // (the routine's, a caller's or thunk's, a callee's the kernel stands in for)
+        let mut cases: Vec<_> = w
+            .code
+            .spans()
+            .iter()
+            .map(|&(a, n)| (Some(vec![(a + n - 1, a + n)]), false, "a patch of a span's last byte"))
+            .collect();
+        cases.extend([
             (None, false, "a build that says nothing of its patches"),
-            (Some(vec![(end, end + 1)]), true, "a patch of the byte after it"),
+            (Some(vec![(end, end + 1)]), true, "a patch of the byte after the last span"),
             (Some(Vec::new()), true, "no patch"),
-        ];
+        ]);
         for (ranges, stock, what) in cases {
             host_sys::info::set_exefs_writes(ranges);
             w.code.forget();
@@ -1183,8 +1189,12 @@ fn patched_or_unknown_code_runs_each_wired_piece_translated() {
                 assert_untouched(&c, &entry, entry.x[0]);
             }
         }
-        assert_eq!(stats::total_why(w.piece, Reason::Patched), 2, "{}", w.site);
+        let spans = w.code.spans().len() as i64;
+        assert_eq!(stats::total_why(w.piece, Reason::Patched), spans + 1, "{}", w.site);
     }
+    // the callers and callees the kit names, each a span of its piece
+    let has = |code: &native_hook::Stock, f: u64| code.spans().iter().any(|s| s.0 == f);
+    assert!(has(&WORLD_CODE, 0x8150_0960) && has(&BONES_CODE, 0x802c_8380) && has(&BONES_CODE, 0x83c6_1d40));
     // in check mode too: declined before the kernel, nothing compared
     crate::MODE.store(Mode::Check as u8, Relaxed);
     host_sys::info::set_exefs_writes(None);
@@ -1192,7 +1202,8 @@ fn patched_or_unknown_code_runs_each_wired_piece_translated() {
         w.code.forget();
         let mut c = (w.call)();
         assert_eq!(run(w.site, &mut c), 0, "{}", w.site);
-        assert_eq!(stats::total_why(w.piece, Reason::Patched), 3, "{}", w.site);
+        let spans = w.code.spans().len() as i64;
+        assert_eq!(stats::total_why(w.piece, Reason::Patched), spans + 2, "{}", w.site);
         assert_eq!(stats::total(w.piece, S::Checked), 0, "{}", w.site);
     }
 }

@@ -56,12 +56,16 @@ def wiring():
     check(loop.index("vkQueuePresentKHR(") < loop.index("present_depth::wait_target(") and
           "if (made) prev_id = id, prev_at = ts;" in loop and "next_id = 0, prev_id = 0;" in loop,
           "after its present; the present before is this swapchain's, forgotten with a new swapchain")
-    check("target == id) acknowledge_output_trial_frame(trial);" in loop,
-          "a trial frame is acknowledged only by its own present's wait")
+    check("target == id) acknowledge_output_trial_frame(trial);" in loop and
+          "generation != ids_generation" in loop and "ids_generation = generation, next_id = 0, prev_id = 0;" in loop,
+          "a trial frame is acknowledged only by its own present's wait; the ids start again with a swapchain made again "
+          "(its generation), even on the same handle")
     check("shown_ms = std::chrono::duration<double, std::milli>(tw - target_at).count();" in loop and
+          "(target == id || waited_ms > kShownBlockedMs)" in loop and
           "const auto target_at = target == id ? ts : prev_at;" in loop and "shown_wait_us.store(wait_us);" in loop and
           "shown_sum_us.fetch_add(wait_us)" in loop,
-          "the frame trace and the perf summary get the waited present's time from its own present")
+          "the frame trace and the perf summary get the waited present's time from its own present, the one before's only "
+          "from a wait that blocked (one shown already gives no sample)")
     defs = (ROOT / "gpu/vk/switches.def").read_text(encoding="utf-8")
     check("SW(RX_VK_PRESENT_SHOWN_WAIT, kill, bool," in defs, "the switch has its row")
 

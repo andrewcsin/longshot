@@ -7978,6 +7978,9 @@ void pace_present(int64_t game_at, int64_t game_wait, int64_t period) {
 /// (longshot) Under FIFO, how many presents back the presenter waits for until shown (present_depth.h): the one before its
 /// own where Skip Upscaler Wait runs (skip_tail_on: the setting on, and the device can), its own elsewhere and with
 /// RX_VK_PRESENT_SHOWN_WAIT=1. Read at the hand-over, on the thread that presents; said once, and again when it changes
+/// (presenter_loop) A wait for the present before its own that took longer than this ended at that present's showing; a
+/// shorter one came back with it shown already, when, not known
+constexpr double kShownBlockedMs = 0.2;
 int present_wait_back(bool trial) {
     static const present_depth::Switch sw = present_depth::switch_of(getenv("RX_VK_PRESENT_SHOWN_WAIT"));
     const int back = present_depth::wait_back(sw, skip_tail_on(), trial);
@@ -8003,6 +8006,7 @@ void presenter_loop() {
         ? (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(dev.device, "vkWaitForPresentKHR") : nullptr;
     static const bool frame_trace_on = getenv("RX_VK_FRAME_TRACE") && atoi(getenv("RX_VK_FRAME_TRACE"));
     VkSwapchainKHR ids_of = VK_NULL_HANDLE;   // (the swapchain the present ids count on: they start again on a new one)
+    uint64_t ids_generation = 0;              // (and its dev.swapchain_generation: a swapchain made again may get the same handle)
     uint64_t next_id = 0;
     // (the present made before on this swapchain, and when: a wait for it is that present's shown time. 0 none)
     uint64_t prev_id = 0;
@@ -8042,7 +8046,7 @@ void presenter_loop() {
         VkResult res = VK_NOT_READY;
         double shown_ms = -1, waited_ms = 0;   // (a present's time to the screen; this present's wait for it)
         if (copied) {
-            if (sc != ids_of) ids_of = sc, next_id = 0, prev_id = 0;
+            if (sc != ids_of || generation != ids_generation) ids_of = sc, ids_generation = generation, next_id = 0, prev_id = 0;
             // (under FIFO a present is waited for until shown, its own or the one before (present_depth.h, wait_back): the
             // next frame is not handed over before, as the game's own present held it at the swapchain before. Mailbox and
             // immediate: as before, the present's return)
@@ -8090,10 +8094,11 @@ void presenter_loop() {
                 if (w == VK_ERROR_DEVICE_LOST) device_lost();
                 const auto tw = std::chrono::steady_clock::now();
                 waited_ms = std::chrono::duration<double, std::milli>(tw - ts).count();
-                if (w == VK_SUCCESS) {
-                    if (res == VK_SUCCESS && target == id) acknowledge_output_trial_frame(trial);
-                    // (the present waited for: its time from its present to the screen, a present before this one's
-                    // with the one before: the frame trace's row then has the shown time of a present before it)
+                if (w == VK_SUCCESS && res == VK_SUCCESS && target == id) acknowledge_output_trial_frame(trial);
+                // (the present waited for: its time from its present to the screen. Its own: the wait ends when it is shown.
+                // The one before: only a wait that blocked ended at its showing; one that came back at once (shown already,
+                // below the refresh nearly always, or long ago after a hitch) knows no time, and gives no sample)
+                if (w == VK_SUCCESS && (target == id || waited_ms > kShownBlockedMs)) {
                     shown_ms = std::chrono::duration<double, std::milli>(tw - target_at).count();
                     const int64_t wait_us = (int64_t)(shown_ms * 1000);
                     // (no bookkeeping at all when neither consumer is on: the perf tick or the frame trace)

@@ -1035,9 +1035,9 @@ def check_source():
         ("vk_gpu_clock.cpp", "void gpu_clock_device_created(bool drm) {", ("f.auto_adapt = dev.policy.gpu_clock_adapt;",)),
     ):
         text = sources.setdefault(path, (VK / path).read_text(encoding="utf-8"))
-        body = block(text, marker)
-        code = re.sub(r"\\[ \t\v\f]*\r?\n", "", body)   # (line splices joined first, as the compiler reads)
-        code = "".join(re.sub(r"/\*.*?\*/|//[^\n]*", " ", code, flags=re.S).split())   # (then comments and spaces out)
+        # (line splices joined first, as the compiler reads, then the function's body taken; then comments and spaces out)
+        body = block(re.sub(r"\\[ \t\v\f]*\r?\n", "", text), marker)
+        code = "".join(re.sub(r"/\*.*?\*/|//[^\n]*", " ", body, flags=re.S).split())
         for need in needs:
             if "".join(need.split()) not in code:   # (as code: a row commented out is not there)
                 raise SystemExit("FAIL: %s: %s no longer has %s" % (path, marker.split("(")[0].split()[-1], need))

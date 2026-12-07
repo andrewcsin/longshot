@@ -428,6 +428,24 @@ pub fn keyboard_layout() -> i64 {
     }
 }
 
+/// (the stand-in host) Whether [`keys_by_place`] says the keys are read by their place.
+#[cfg(feature = "fake")]
+pub static FAKE_KEYS_BY_PLACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the keys are read by their place on the keyboard, whatever its layout (Linux, the Steam Deck): there the
+/// default keys stay at QWERTY's places, whichever keyboard the Keyboard layout setting names.
+#[must_use]
+pub fn keys_by_place() -> bool {
+    #[cfg(not(feature = "fake"))]
+    {
+        cfg!(not(windows))
+    }
+    #[cfg(feature = "fake")]
+    {
+        FAKE_KEYS_BY_PLACE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// The prompts' face in use (`HOS_PROMPT_*`; 0 the Switch's).
 #[must_use]
 pub fn prompts_face() -> i32 {

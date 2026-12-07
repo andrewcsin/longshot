@@ -365,6 +365,14 @@ fn a_default_whose_new_key_the_player_took_is_left_empty() {
 }
 
 #[test]
+fn a_note_sharing_the_new_key_does_not_empty_the_default() {
+    let mut t = Table::default();
+    t.set(Set::Key, NOTE_L, 0, key(b'Q')); // (a note shares its key with the rest)
+    t.set_keyboard(1, false);
+    assert_eq!((t.key(NOTE_L, 0), t.key(MOVE_LEFT, 0)), (key(b'Q'), key(b'Q')), "AZERTY's Q is both");
+}
+
+#[test]
 fn reset_and_sprint_follow_the_keyboard() {
     let mut t = Table::default();
     t.set_keyboard(3, false);

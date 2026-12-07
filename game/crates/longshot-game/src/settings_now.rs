@@ -716,7 +716,11 @@ impl DocOptions {
     }
 
     /// The keyboard the Keyboard layout setting names (`binds::KEYBOARDS`): Auto (0) the system's, else its choice's.
+    /// QWERTY where the keys are read by their place (Linux), the choice kept for the next start on Windows.
     fn keyboard(&self) -> i64 {
+        if host_sys::devices::keys_by_place() {
+            return 0;
+        }
         match self.line("keyboard_layout").map_or(0, |t| options_store::atoi(&t)) {
             0 => host_sys::devices::keyboard_layout(),
             chosen => chosen - 1,
@@ -1626,6 +1630,23 @@ mod tests {
         host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(0, Relaxed);
         launcher.set_line("keyboard_layout", "0");
         assert_eq!(move_up(&next_start(&launcher)), i32::from(b'W'));
+    }
+
+    #[test]
+    fn a_layout_chosen_on_windows_lays_nothing_out_where_keys_are_read_by_place() {
+        use binds::Set;
+        use std::sync::atomic::Ordering::Relaxed;
+        let _one = lock(&FAKE_LINK);
+        let move_up = |d: &DocOptions| d.with_binds(|t| t.binding(Set::Key, 16, 0));
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(0, Relaxed);
+        let windows = doc("keyboard_layout=2\n", &[]);
+        assert_eq!(move_up(&windows), i32::from(b'Z'), "AZERTY chosen on Windows");
+        host_sys::devices::FAKE_KEYS_BY_PLACE.store(true, Relaxed);
+        let linux = next_start(&windows);
+        host_sys::devices::FAKE_KEYS_BY_PLACE.store(false, Relaxed);
+        assert_eq!(move_up(&linux), i32::from(b'W'), "the same profile on Linux: QWERTY's places");
+        assert_eq!(linux.line("keyboard_layout").as_deref(), Some("2"), "the choice kept");
+        assert_eq!(move_up(&next_start(&linux)), i32::from(b'Z'), "and laid out again back on Windows");
     }
 
     #[test]

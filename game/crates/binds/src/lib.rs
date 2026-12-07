@@ -763,14 +763,16 @@ impl Table {
                 }
             }
         }
-        let staying: Vec<i32> = (0..N)
+        let staying: Vec<(usize, i32)> = (0..N)
             .flat_map(|b| [(b, 0), (b, 1)])
             .filter(|&(b, s)| !moving.iter().any(|m| (m.0, m.1) == (b, s)))
-            .map(|(b, s)| self.key(b, s))
-            .filter(|&code| code != 0)
+            .map(|(b, s)| (b, self.key(b, s)))
+            .filter(|&(_, code)| code != 0)
             .collect();
         for (button, slot, code) in moving {
-            self.slots.key[button][slot] = if staying.contains(&code) { 0 } else { u8::try_from(code).unwrap_or(0) };
+            // (taken only as `rebind` would take it: the notes and the HUD share their keys with the rest)
+            let taken = staying.iter().any(|&(b, c)| c == code && (b == button || (key_swaps(b) && key_swaps(button))));
+            self.slots.key[button][slot] = if taken { 0 } else { u8::try_from(code).unwrap_or(0) };
         }
         self.keyboard = to;
     }

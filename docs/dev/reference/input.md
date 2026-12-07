@@ -17,7 +17,8 @@ bindings. A saved manual layout or face-button binding keeps its choices. A star
 Keyboard layout's: Windows names a letter key by the letter the system's keyboard puts on it,
 so the default keys (W A S D and those about them, written by a US keyboard's places) move to the same places on the
 keyboard the row names (Auto: Windows' keyboard at this start, `hos_keyboard_layout`), a key the player chose staying. On
-Linux the keys are read by their place (`host/posix/display_sdl.c`) and the row is hidden.
+Linux the keys are read by their place (`host/posix/display_sdl.c`) and the row is hidden: the default keys stay at
+QWERTY's places whatever it names (`keys_by_place`), a choice made on Windows kept for that profile's next start there.
 
 The host only reads: `host/nn_hid.c` copies the table when `game_binds_generation` moves (`game_binds_read`), and a read
 of the controllers keeps the copy it began with. Sprint's row and Toggle are in the copy, published with the bindings

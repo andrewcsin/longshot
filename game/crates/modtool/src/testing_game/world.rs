@@ -589,19 +589,43 @@ impl World {
         }
     }
 
-    /// What the next hit is dealt with, as the game's external damage records it: its kinds of damage, a bit each
-    /// (game_core::rules::DAMAGE_TYPES; 0 none).
     /// A blocked hit handed to the life component of the actor that blocked, as the game's guard function takes it: a hit
-    /// with its guard type and flags, through the core's site (`actors.guard`).
-    pub fn guard(&mut self, component: u64, guard_type: u32, nayrus_love: bool) {
+    /// with its guard type and flags and its link to what dealt it (`source`, the key of what hit, `None` none: an
+    /// empty link), that actor's creator link naming `owner` (who threw or wielded it; `None` none), through the core's
+    /// site (`actors.guard`).
+    pub fn guard(
+        &mut self,
+        component: u64,
+        guard_type: u32,
+        nayrus_love: bool,
+        source: Option<&str>,
+        owner: Option<&str>,
+    ) {
         use game_core::layout::guard as gl;
+        use game_core::layout::rules as lr;
         let hit = self.alloc(0x100);
         host_sys::fake::write_u32(hit + gl::HIT_GUARD_TYPE.offset(), guard_type);
         host_sys::fake::write_u32(hit + gl::HIT_GUARDED.offset(), 2);
         host_sys::fake::write(hit + gl::HIT_GUARD_FLAGS.offset(), &[if nayrus_love { gl::NAYRUS_LOVE } else { 0 }]);
+        let src = source.and_then(|k| self.actor_address(k));
+        let own = owner.and_then(|k| self.actor_address(k));
+        self.link_to(hit + gl::HIT_SOURCE_AT, src);
+        if let Some(s) = src {
+            self.link_to(s + lr::ACTOR_CREATOR_AT, own.filter(|o| *o != s));
+        }
         game_core::guard::site(component + gl::RECORD_IN_LIFE, hit);
     }
 
+    /// An actor's address in the fake game's memory, by its key ("Player" is Link), `None` for no such actor.
+    pub fn actor_address(&self, key: &str) -> Option<u64> {
+        if key == "Player" {
+            return Some(self.link);
+        }
+        self.actor(key).map(|a| a.address)
+    }
+
+    /// What the next hit is dealt with, as the game's external damage records it: its kinds of damage, a bit each
+    /// (game_core::rules::DAMAGE_TYPES; 0 none).
     pub fn hit_with(&mut self, component: u64, damage_types: u32) {
         use game_core::layout::rules as lr;
         host_sys::fake::write_u32(component + lr::EXTERNAL_DAMAGE_TYPES.offset(), damage_types);

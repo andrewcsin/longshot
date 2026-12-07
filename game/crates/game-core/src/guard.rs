@@ -3,7 +3,9 @@
 //!
 //! The site is at the entry of the function the game hands a blocked hit to the defender's life component with: x0 the
 //! guard record inside the life component, x1 the hit. It only reads: the guard type (the reaction the block gives the
-//! defender) before the function changes it, and whether the defender's Nayru's Love took it. The site has a callback
+//! defender) before the function changes it, whether the defender's Nayru's Love took it, and who dealt the hit (the
+//! hit's link to what hit, and that actor's owner, read as the damage's write reads its attacker:
+//! [`rules::link_source`]). The site has a callback
 //! only while a mod watches ([`watch`] sets and clears its owner), so with none the game's hits cost the site's flag
 //! load and nothing more.
 //!
@@ -13,11 +15,12 @@
 //! never written again before the taker has read it, so a writer held up across a wrap cannot overwrite a newer note.
 //! A note that finds the queue full is dropped ([`lost`] counts it). No lock and no wait on either side.
 
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use game_sites::{Handler, MainThread, SiteCx, SiteId, chain};
 
 use crate::layout::guard as layout;
+use crate::rules::{self, HitSource, SourceKind};
 
 /// One block as the site saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -28,6 +31,10 @@ pub struct Guard {
     pub guard_type: u32,
     /// The defender's Nayru's Love took the hit.
     pub nayrus_love: bool,
+    /// What dealt the hit and its owner, as the hit's link names them at the block (0 each where unread).
+    pub source: HitSource,
+    /// Who dealt it ([`rules::blow_kind`]): Link, another, or `None` when its source or owner cannot be read.
+    pub from: Option<SourceKind>,
 }
 
 /// A guard type's name in the API (`GuardReaction`), `None` for one no run has seen in a block.
@@ -42,7 +49,8 @@ pub fn reaction_value(name: &str) -> Option<u32> {
     layout::REACTIONS.iter().find(|(_, n)| *n == name).map(|(v, _)| *v)
 }
 
-/// The block at the guard function's entry: the record's life component and the hit's guard fields, `None` when the hit
+/// The block at the guard function's entry: the record's life component, the hit's guard fields and who dealt it (its
+/// source unread is 0 and `from` `None`, the block still told), `None` when the hit
 /// was not blocked (the function also takes a hit that landed) or a field cannot be read (bounded reads). Pure but for
 /// the reads.
 #[must_use]
@@ -53,7 +61,11 @@ pub fn read(record: u64, hit: u64) -> Option<Guard> {
     }
     let guard_type = layout::HIT_GUARD_TYPE.read(hit)?;
     let flags = layout::HIT_GUARD_FLAGS.read(hit)?;
-    Some(Guard { target, guard_type, nayrus_love: flags & layout::NAYRUS_LOVE != 0 })
+    // (who dealt it: the hit's link to what hit, read now, while the game still holds the hit)
+    let link = hit.checked_add(layout::HIT_SOURCE_AT)?;
+    let source = rules::link_source(link);
+    let from = rules::blow_kind(&source, rules::link_empty(link));
+    Some(Guard { target, guard_type, nayrus_love: flags & layout::NAYRUS_LOVE != 0, source, from })
 }
 
 const RING: u64 = 256;
@@ -63,6 +75,13 @@ struct Slot {
     target: AtomicU64,
     guard_type: AtomicU32,
     nayrus_love: AtomicBool,
+    source: AtomicU64,
+    owner: AtomicU64,
+    source_serial: AtomicU32,
+    owner_serial: AtomicU32,
+    source_type: AtomicU32,
+    owner_type: AtomicU32,
+    from: AtomicI32,
 }
 
 /// The notes: written by any thread, taken by one (the main thread's acquire phase; a test's own).
@@ -90,6 +109,13 @@ impl Ring {
                 target: AtomicU64::new(0),
                 guard_type: AtomicU32::new(0),
                 nayrus_love: AtomicBool::new(false),
+                source: AtomicU64::new(0),
+                owner: AtomicU64::new(0),
+                source_serial: AtomicU32::new(0),
+                owner_serial: AtomicU32::new(0),
+                source_type: AtomicU32::new(0),
+                owner_type: AtomicU32::new(0),
+                from: AtomicI32::new(-1),
             }
         }; RING as usize];
         let mut i = 0;
@@ -145,6 +171,15 @@ impl Ring {
                 target: s.target.load(r),
                 guard_type: s.guard_type.load(r),
                 nayrus_love: s.nayrus_love.load(r),
+                source: HitSource {
+                    source: s.source.load(r),
+                    owner: s.owner.load(r),
+                    source_serial: s.source_serial.load(r),
+                    owner_serial: s.owner_serial.load(r),
+                    source_type: s.source_type.load(r),
+                    owner_type: s.owner_type.load(r),
+                },
+                from: SourceKind::from_code(s.from.load(r)),
             });
             s.seq.store(t + RING, Ordering::Release);
             t += 1;
@@ -161,6 +196,13 @@ impl Claim<'_> {
         s.target.store(g.target, r);
         s.guard_type.store(g.guard_type, r);
         s.nayrus_love.store(g.nayrus_love, r);
+        s.source.store(g.source.source, r);
+        s.owner.store(g.source.owner, r);
+        s.source_serial.store(g.source.source_serial, r);
+        s.owner_serial.store(g.source.owner_serial, r);
+        s.source_type.store(g.source.source_type, r);
+        s.owner_type.store(g.source.owner_type, r);
+        s.from.store(SourceKind::code(g.from), r);
         s.seq.store(self.ticket + 1, Ordering::Release);
     }
 }
@@ -247,9 +289,14 @@ mod tests {
         fake::write_u32(hit + layout::HIT_GUARDED.offset(), 2);
         fake::write(hit + layout::HIT_GUARD_FLAGS.offset(), &[0]);
         let shield = read(life + layout::RECORD_IN_LIFE, hit);
-        assert_eq!(shield, Some(Guard { target: life, guard_type: 3, nayrus_love: false }), "a shield's block");
+        assert_eq!(shield, Some(Guard { target: life, guard_type: 3, ..Guard::default() }), "a shield's block");
         fake::write(hit + layout::HIT_GUARD_FLAGS.offset(), &[layout::NAYRUS_LOVE]);
         assert_eq!(read(life + layout::RECORD_IN_LIFE, hit).map(|g| g.nayrus_love), Some(true), "Nayru's Love's");
+        // (who dealt it: a link set but unreadable is unknown, the block still told; an empty one is no attacker)
+        assert_eq!(shield.map(|g| (g.source, g.from)), Some((HitSource::default(), None)), "an unreadable link");
+        fake::write_u32(hit + layout::HIT_SOURCE_AT + crate::layout::rules::LINK_ID.offset(), u32::MAX);
+        let none = read(life + layout::RECORD_IN_LIFE, hit);
+        assert_eq!(none.map(|g| (g.source, g.from)), Some((HitSource::default(), Some(SourceKind::Other))), "empty");
         fake::write_u32(hit + layout::HIT_GUARD_TYPE.offset(), 9);
         assert_eq!(read(life + layout::RECORD_IN_LIFE, hit).map(|g| g.guard_type), Some(9), "the value at the entry");
         assert_eq!(read(0x10, hit), None, "no life component under the record");
@@ -264,7 +311,7 @@ mod tests {
     }
 
     fn block(n: u64) -> Guard {
-        Guard { target: n, guard_type: 3, nayrus_love: false }
+        Guard { target: n, guard_type: 3, ..Guard::default() }
     }
 
     /// A writer that took its slot and was held up while the others went on past a whole ring: the others cannot reuse
@@ -301,7 +348,13 @@ mod tests {
                 std::thread::spawn(move || {
                     for i in 0..50u64 {
                         let n = w * 1000 + i;
-                        RING_T.note(&Guard { target: n, guard_type: u32::try_from(n).unwrap_or(0), nayrus_love: true });
+                        RING_T.note(&Guard {
+                            target: n,
+                            guard_type: u32::try_from(n).unwrap_or(0),
+                            nayrus_love: true,
+                            source: HitSource { source: n, owner: n, owner_type: 7, ..HitSource::default() },
+                            from: Some(SourceKind::Other),
+                        });
                     }
                 })
             })
@@ -311,7 +364,15 @@ mod tests {
         }
         let got = RING_T.take(usize::MAX);
         assert_eq!(got.len(), 200, "200 notes fit in 256");
-        assert!(got.iter().all(|g| u64::from(g.guard_type) == g.target && g.nayrus_love), "no note mixed");
+        assert!(
+            got.iter().all(|g| u64::from(g.guard_type) == g.target
+                && g.nayrus_love
+                && g.source.source == g.target
+                && g.source.owner == g.target
+                && g.source.owner_type == 7
+                && g.from == Some(SourceKind::Other)),
+            "no note mixed"
+        );
         let mut targets: Vec<u64> = got.iter().map(|g| g.target).collect();
         targets.sort_unstable();
         targets.dedup();

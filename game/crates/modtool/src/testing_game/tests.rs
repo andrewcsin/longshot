@@ -1557,6 +1557,61 @@ actors.damaged.on((e) => log.info(`damaged ${e.type}`));
     assert_eq!(t.status, Status::Passed, "{r:#?}");
 }
 
+/// A blocked hit names who dealt it, as a hit does: the actor its link names (an enemy's blow, a shot rock, Link's
+/// sword) and that actor's owner (who shot or wielded it, else itself), and whether that owner is Link; none for a
+/// block the game names no attacker for.
+#[test]
+fn a_blocked_hit_names_who_dealt_it() {
+    let s = Scratch::new("guarded-source");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/g", "name": "G", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["actors.read"], "multiplayer": "all",
+  "requires": ["actors.guarded"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import actors from "longshot/actors";
+import log from "longshot/log";
+actors.guarded.on((e) => {
+  const own = e.ownerKey === null ? "none" : e.ownerKey === e.sourceKey ? "itself" : e.ownerKey === e.key ? "blocker" : "another";
+  log.info(`${e.type} ${e.sourceKind} ${e.sourceType} ${e.ownerType} ${own} ${e.sourceKey !== null}`);
+});
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "who dealt each block": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+    game.setActor("w", { type: "Enemy_Wolfos", life: 20, maxLife: 20 });
+    game.setActor("o", { type: "Enemy_Octorok", life: 8, maxLife: 8 });
+    game.setActor("rock", { type: "Octorok_Rock" });
+    game.setActor("sword", { type: "Link_Sword" });
+    await game.frames(2);
+    assert.throws(() => game.guard({ source: "nobody" }), /no actor "nobody"/);
+    game.guard({ source: "w" });
+    game.guard({ source: "rock", owner: "o" });
+    game.guard({ target: "w", source: "sword", owner: "Player" });
+    game.guard({});
+    await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text), [
+      "Player other Enemy_Wolfos Enemy_Wolfos itself true",
+      "Player other Octorok_Rock Enemy_Octorok another true",
+      "Enemy_Wolfos player Link_Sword Player another true",
+      "Player other null null none false",
+    ]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "who dealt each block");
+    assert_eq!(t.status, Status::Passed, "{r:#?}");
+}
+
 /// `actors.guarded` (order 32) fires after the frame's other events, as its order says: after `damaged` (11) and
 /// `songPlayed` (29) of the same frame.
 #[test]

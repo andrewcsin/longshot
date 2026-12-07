@@ -829,11 +829,19 @@ fn link_at(base: u64, off: u64) -> Option<u64> {
 /// Who dealt the hit at a life component's damage's write (`game_hit_source`): all 0 when it cannot be read.
 #[must_use]
 pub fn hit_source(component: u64) -> HitSource {
-    let mut out = HitSource::default();
     if component == 0 {
-        return out;
+        return HitSource::default();
     }
-    let Some(a) = link_at(component, layout::LIFE_ATTACKER_AT) else { return out };
+    component.checked_add(layout::LIFE_ATTACKER_AT).map_or_else(HitSource::default, link_source)
+}
+
+/// Who dealt a hit, from the actor link at `link` that names what hit (an attacker for a blow, a projectile for a shot)
+/// and that actor's owner (who threw or shot it, else itself): all 0 when the link is empty or cannot be read. The
+/// damage's write ([`hit_source`]) and a block (`game_core::guard`) read their links so. Bounded reads: any thread.
+#[must_use]
+pub fn link_source(link: u64) -> HitSource {
+    let mut out = HitSource::default();
+    let Some(a) = link_actor(link) else { return out };
     out.source = a;
     out.source_type = actor_type(a).map_or(0, |t| t.hash);
     out.source_serial = layout::ACTOR_SERIAL.read(a).unwrap_or(0);
@@ -872,11 +880,15 @@ pub fn hit_parts(component: u64) -> Option<HitParts> {
         internal: layout::INTERNAL_HIT.read(component)?,
         external: layout::EXTERNAL_HIT.read(component)?,
         internal_from_player: layout::INTERNAL_FROM_PLAYER.read(component)? & 1 != 0,
-        no_attacker: component
-            .checked_add(layout::LIFE_ATTACKER_AT)
-            .and_then(|link| layout::LINK_ID.read(link))
-            .is_some_and(|id| id == u32::MAX),
+        no_attacker: component.checked_add(layout::LIFE_ATTACKER_AT).is_some_and(link_empty),
     })
+}
+
+/// The actor link at `link` is empty (its id all ones): the game names no actor there, on purpose. Not so for a link
+/// that is set but stale or unreadable (nor one that cannot be read at all). Bounded reads.
+#[must_use]
+pub fn link_empty(link: u64) -> bool {
+    layout::LINK_ID.read(link).is_some_and(|id| id == u32::MAX)
 }
 
 /// Who dealt a hit (`player` or `other`), from its parts and its source as [`hit_source`] read it. The game marks only
@@ -888,24 +900,33 @@ pub fn hit_parts(component: u64) -> Option<HitParts> {
 /// an internal hit not his, a hit of neither part). Pure.
 #[must_use]
 pub fn source_kind(parts: &HitParts, source: &HitSource) -> Option<SourceKind> {
-    let player = flags::hash(layout::PLAYER_NAME.as_bytes());
     if parts.internal > 0 && parts.internal_from_player {
         return Some(SourceKind::Player);
     }
     if parts.external > 0 {
-        if source.source == 0 {
-            return parts.no_attacker.then_some(SourceKind::Other);
-        }
-        if source.owner == 0 {
-            return None;
-        }
-        return match source.owner_type {
-            0 => None,
-            t if t == player => Some(SourceKind::Player),
-            _ => Some(SourceKind::Other),
-        };
+        return blow_kind(source, parts.no_attacker);
     }
     Some(SourceKind::Other)
+}
+
+/// Who dealt a blow or a shot (`player` or `other`) from its source as [`link_source`] read it: Link's when its owner
+/// is Link, another's when its owner is another actor, or when the game names no attacker (`no_attacker`: the link is
+/// empty, [`link_empty`]); unknown when the source or its owner cannot be read (a link set but stale, being deleted or
+/// unreadable). Pure.
+#[must_use]
+pub fn blow_kind(source: &HitSource, no_attacker: bool) -> Option<SourceKind> {
+    let player = flags::hash(layout::PLAYER_NAME.as_bytes());
+    if source.source == 0 {
+        return no_attacker.then_some(SourceKind::Other);
+    }
+    if source.owner == 0 {
+        return None;
+    }
+    match source.owner_type {
+        0 => None,
+        t if t == player => Some(SourceKind::Player),
+        _ => Some(SourceKind::Other),
+    }
 }
 
 /// Whether a life component of that type name is Link's: his component's class, and its resource named "Player".

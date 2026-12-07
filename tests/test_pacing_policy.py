@@ -194,7 +194,7 @@ void host_row(char** args) {
     {
         // (a menu is presented at the cap, 60 at least, the display's refresh at most, the game's limiter with it, a movie's
         // raise kept; the title screen at 60, its limiter at 60 or a movie's 240, the Insert menu over it at the menu's
-        // rate; a movie that is not the title's at its 60 with any menu over it. HOS_MENU_CAP=0: the title and every menu
+        // rate. HOS_MENU_CAP=0: the title and every menu
         // at the display's refresh, a refresh not known leaving the cap or the movie's 60. A load comes first)
         const char* menu_cap_env = getenv("HOS_MENU_CAP");
         const bool menu_cap = !menu_cap_env || std::strcmp(menu_cap_env, "0") != 0;
@@ -208,10 +208,9 @@ void host_row(char** args) {
                 clock_ns += 1000000000LL;
                 if (movie_raised) movie_seen_ns = clock_ns;
                 realtime_step(clock_ns);
-                const bool movie_wins = menu_cap && movie_raised && !on_title;
                 const bool title = menu_cap && on_title && !insert;
                 const int want_mhz = (row_cap < 60 ? 60 : row_cap) * 1000;
-                const int menu_mhz = title || movie_wins ? 0 : !menu_cap ? mhz : mhz && mhz < want_mhz ? mhz : want_mhz;
+                const int menu_mhz = title ? 0 : !menu_cap ? mhz : mhz && mhz < want_mhz ? mhz : want_mhz;
                 const int hz = (menu_mhz + 500) / 1000;
                 const int limit = title ? (movie_raised ? 240 : 60)
                                   : !menu_mhz ? host_cap : movie_raised && hz < 240 ? 240 : hz;

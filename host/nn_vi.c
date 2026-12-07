@@ -242,14 +242,13 @@ static void fps_refresh(void) {
        is smooth under a low cap, and the display's refresh at most: drawn faster it shows nothing more, and the game
        polls the controller once a frame. The title screen and the file select, a movie behind them: 60, the movies'
        rate, under any cap (the limiter keeps a movie's raise); the Insert menu over them at its own rate. A movie
-       other than the title's: its 60 with any menu over it. A movie behind a menu keeps its raise, at least. Not while
+       behind a menu keeps its raise, at least, so its pictures are all taken. Not while
        a map loads or in a run that records or plays an input recording. HOS_MENU_CAP=0: the title and every menu at
        the display's refresh, a refresh not known leaving the cap) */
     int menu = 0, title = 0;
     if (!recorded && !game_loading()) {
         const int title_now = menu_cap && game_title_up(), insert = rx_menu_open();
-        if (menu_cap && movie && !title_now) {}   /* (a movie: its own 60) */
-        else if (title_now && !insert) title = 1;
+        if (title_now && !insert) title = 1;
         else if (insert || game_menu_up()) {
             const int refresh = rx_display_refresh_mhz();
             if (!menu_cap) menu = refresh;

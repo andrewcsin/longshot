@@ -81,7 +81,7 @@ bool vma_init(PFN_vkGetInstanceProcAddr gipa) {
 // memory type the pool's is not, are allocated as before.
 VmaPool sparse_pool = VK_NULL_HANDLE;   // (the sparse mirrors' blocks': sparse_blocks_pool)
 uint32_t sparse_pool_type = UINT32_MAX;
-std::atomic<uint32_t> sparse_pool_refused{0};   // (pages its blocks refused, then asked of VMA's own: alloc_sparse_block)
+std::atomic<uint32_t> sparse_pool_refused{0};   // (pages a new block of the pool was refused for, made in VMA's own blocks then: alloc_sparse_block)
 VmaPool image_pool = VK_NULL_HANDLE;
 bool image_pool_tried = false;
 // (the image_block_mb setting, RX_VK_IMAGE_BLOCK_MB=<n>, 16 and up: the block's size; 0 Auto, 32. VMA keeps one block empty for
@@ -975,10 +975,13 @@ bool alloc_sparse_block(const VkMemoryRequirements& req, VmaAllocation& allocati
     ai.pool = use == SparseBlock::mirror ? sparse_blocks_pool(req) : VK_NULL_HANDLE;
     VmaAllocationInfo info{};
     VkResult res = vmaAllocateMemory(vma, &r, &ai, &allocation, &info);
-    if (res != VK_SUCCESS && ai.pool) {   // (the pool's blocks refused it, a new one not made: VMA's own may still hold room)
-        sparse_pool_refused.fetch_add(1, std::memory_order_relaxed);
+    // (no room in the pool's blocks and the driver refused a new 8 MB one: VMA's own blocks may still hold a hole. VMA 3.3.0 makes
+    // a pool's block of a set size whatever the budget, WITHIN_BUDGET or not; main's pages, in the default blocks, went past it
+    // too, each a 64 KB memory object of its own once the blocks were full)
+    if (res != VK_SUCCESS && ai.pool) {
         ai.pool = VK_NULL_HANDLE;
         res = vmaAllocateMemory(vma, &r, &ai, &allocation, &info);
+        if (res == VK_SUCCESS) sparse_pool_refused.fetch_add(1, std::memory_order_relaxed);
     }
     if (res != VK_SUCCESS) {
         allocation = nullptr;
@@ -1008,7 +1011,7 @@ void vma_log_image_blocks() {
              (unsigned long long)(d.statistics.allocationBytes >> 20), d.unusedRangeCount,
              (unsigned long long)(d.unusedRangeSizeMax >> 20));
     }
-    // (the sparse mirrors' pool holds 64 KB pages, not images; and the pages its blocks refused, made in VMA's own blocks then)
+    // (the sparse mirrors' pool holds 64 KB pages, not images; and the pages the driver refused it a new block for, made in VMA's own blocks then)
     if (sparse_pool) {
         VmaDetailedStatistics d{};
         vmaCalculatePoolStatistics(vma, sparse_pool, &d);

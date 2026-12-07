@@ -235,12 +235,15 @@ std::string read_parts() {
 
 DirectCtx& eng_ctx_make() { return *eng_thread_make().ctx; }
 
+EngList* engine_list_of_ctx() { return t_eng_list; }
+
 bool engine_group_on(uint32_t group) { return group < 64 && (groups_on >> group & 1); }
 
-const MkwVkEngine* engine_table() {
-    static MkwVkEngine* const table = [] {
+const MkwVkEngine& engine_table_raw() {
+    static const MkwVkEngine table = [] {
         static MkwVkEngine t{MKWVK_ENGINE_VERSION, sizeof(MkwVkEngine), list_begin, list_end, list_discard, bind_buffers,
-                             bind_handles};
+                             bind_handles, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                             nullptr, nullptr};
         // (each entry's exceptions said and stopped on, not left to the game's Rust: renderer_guard.h's rule for the table)
 #define MKWVK_ENGINE_GUARD(m) cxx_escape::Entry<&MkwVkEngine::m>::wrap(t, "engine." #m)
         MKWVK_ENGINE_GUARD(list_begin);
@@ -248,12 +251,31 @@ const MkwVkEngine* engine_table() {
         MKWVK_ENGINE_GUARD(list_discard);
         MKWVK_ENGINE_GUARD(bind_buffers);
         MKWVK_ENGINE_GUARD(bind_handles);
+        MKWVK_ENGINE_GUARD(bind_program);
+        MKWVK_ENGINE_GUARD(dispatch);
+        MKWVK_ENGINE_GUARD(dispatch_indirect);
+        MKWVK_ENGINE_GUARD(barrier);
+        MKWVK_ENGINE_GUARD(event_signal);
+        MKWVK_ENGINE_GUARD(event_wait);
+        MKWVK_ENGINE_GUARD(report_counter);
+        MKWVK_ENGINE_GUARD(copy_texture);
+        MKWVK_ENGINE_GUARD(list_submit);
+        MKWVK_ENGINE_GUARD(wait);
 #undef MKWVK_ENGINE_GUARD
         const std::string on = read_parts();
         logf("vk: engine: table v%d, groups: %s", MKWVK_ENGINE_VERSION, on.c_str());
-        return &t;
+        return t;
     }();
     return table;
+}
+
+const MkwVkEngine* engine_table() {
+    const MkwVkEngine& t = engine_table_raw();
+    if (!t.bind_program || !t.dispatch || !t.dispatch_indirect || !t.barrier || !t.event_signal || !t.event_wait ||
+        !t.report_counter || !t.copy_texture || !t.list_submit || !t.wait) {
+        return nullptr;
+    }
+    return &t;
 }
 
 } // namespace mkwvk::engine

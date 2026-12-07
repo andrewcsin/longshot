@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 #include "engine_api.h"
 #include "vk_direct_ctx.h"
@@ -22,6 +23,20 @@ namespace mkwvk::engine {
 
 /// The frames a thread's lists may be in flight for: one command pool for each, per thread
 inline constexpr uint32_t kFramesInFlight = 3;
+
+/// An event signal or wait recorded in an engine list, and its position in the list's recorded operations
+struct EngEvent {
+    uint8_t kind = 0;
+    MkwVkEngEvent e{};
+    uint32_t position = 0;
+};
+
+/// A memory or texture write mark recorded during an engine list's execution: texture written (a = const Texture*),
+/// or pages written (a = address, b = size)
+struct Mark {
+    uint8_t kind = 0;
+    uint64_t a = 0, b = 0;
+};
 
 /// A command list (MkwVkEngList, opaque to the game)
 struct EngList {
@@ -41,6 +56,8 @@ struct EngList {
     uint8_t pool_slot = 0;   // (frame_value % kFramesInFlight: which of its thread's pools the command buffer came from)
     bool secondary = false;  // (a secondary command buffer: MkwVkEngListDesc's)
     DirectCtx* owner = nullptr;   // (the engine context of the thread that began it)
+    std::vector<EngEvent> events;
+    std::vector<Mark> marks;
 };
 
 inline EngList* eng_list(MkwVkEngList* l) { return reinterpret_cast<EngList*>(l); }
@@ -48,31 +65,45 @@ inline EngList* eng_list(MkwVkEngList* l) { return reinterpret_cast<EngList*>(l)
 /// The calling thread's engine context, once it has one (null before its first list or entry)
 // doc: docs/dev/standards.md#rules-the-checks-enforce
 inline constinit thread_local DirectCtx* t_eng_ctx = nullptr;
+/// The engine list currently bound on this thread (null unless inside an EngBind scope)
+inline constinit thread_local EngList* t_eng_list = nullptr;
 /// The calling thread's engine context, made on its first use (ctx_new), freed when the thread ends (ctx_free)
 DirectCtx& eng_ctx_make();
 inline DirectCtx& eng_ctx() {
     DirectCtx* c = t_eng_ctx;
     return c ? *c : eng_ctx_make();
 }
+/// The engine list whose EngBind scope the calling context is inside (null unless recording an engine list)
+EngList* engine_list_of_ctx();
 
 /// The scope every entry starts with: the calling thread works in its engine context, whose stream is the list's, until the
 /// scope ends (then the context and stream it had before: entries nest)
 class EngBind {
 public:
-    explicit EngBind(EngList& l) : ctx_(eng_ctx()), stream_(ctx_.stream), bind_(ctx_) { ctx_.stream = &l.stream; }
-    ~EngBind() { ctx_.stream = stream_; }
+    explicit EngBind(EngList& l) : ctx_(eng_ctx()), stream_(ctx_.stream), prev_list_(t_eng_list), bind_(ctx_) {
+        ctx_.stream = &l.stream;
+        t_eng_list = &l;
+    }
+    ~EngBind() {
+        t_eng_list = prev_list_;
+        ctx_.stream = stream_;
+    }
     EngBind(const EngBind&) = delete;
     EngBind& operator=(const EngBind&) = delete;
 
 private:
     DirectCtx& ctx_;
     StreamCtx* stream_;   // (the context's stream before: its own, or an outer entry's list's)
+    EngList* prev_list_;  // (the list before: null, or an outer entry's)
     CtxBind bind_;
 };
 
 /// The table MkwVkRenderer.engine holds when the renderer runs with RX_VK_ENGINE (vk_main.cpp): the same table every call,
-/// RX_VK_ENGINE_PARTS read and the table's line logged at the first
+/// RX_VK_ENGINE_PARTS read and the table's line logged at the first (null while any v2 entry is null)
 const MkwVkEngine* engine_table();
+
+/// The table's entries so far (for unit tests while v2 entries are still null)
+const MkwVkEngine& engine_table_raw();
 
 /// Whether a group of the port (its index in engine_api.cpp's kGroups) is on: RX_VK_ENGINE_PARTS names it, or is unset
 bool engine_group_on(uint32_t group);

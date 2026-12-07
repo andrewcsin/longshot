@@ -27,7 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
 MIRROR = ROOT / "game" / "crates" / "host-sys" / "src" / "gfx_engine.rs"
 GOLDEN = ROOT / "tests" / "data" / "effect_golden.txt"
-TUPLE_CASES = ("golden_state_lines", "golden_dispatch_line", "hash_is_xxh64_of_line", "golden_store_lines")
+TUPLE_CASES = ("golden_state_lines", "golden_dispatch_line", "golden_dispatch_after_binds", "golden_q_lines",
+               "hash_is_xxh64_of_line", "golden_store_lines")
 RUST_CONST = re.compile(r"^\s*pub const ([A-Z][A-Z0-9_]*): (?:u32|usize) = (\d+);", re.M)
 WINDOWS = os.name == "nt"
 CREATION = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if WINDOWS else 0

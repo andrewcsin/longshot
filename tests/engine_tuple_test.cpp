@@ -93,7 +93,10 @@ struct Built {
     NvnState& s = *start.s;
     uint64_t prog = 0, x0 = 0;
     bool has_op = false;
+    bool has_q = false;
+    bool has_binds = false;
     tuple::Args args;
+    std::string q_ops;
     std::vector<tuple::Byte> initial, stores;
     std::deque<nvn_tex> textures;   // (the targets' texture objects, as the recorder's copies: their addresses stay)
     nvn_p_set_rt rt{};              // (the next set_rt's targets)
@@ -170,6 +173,7 @@ void build(const Case& c, Built& b) {
         const std::vector<std::string> w = words(line, ' ');
         if (w[0] == "bind" && (w.size() == 5 || w.size() == 6)) {
             const int32_t stage = std::atoi(w[2].c_str()), slot = std::atoi(w[3].c_str());
+            b.has_binds = true;
             const char k = w[1][0];
             if (k == 'u' || k == 's') {
                 const nvn_p_bind_buf p{stage, slot, hex(w[4]), w.size() == 6 ? hex(w[5]) : 0};
@@ -210,14 +214,40 @@ void build(const Case& c, Built& b) {
             if (w[1] == "dispatch" && f.size() == 4) {
                 b.args.op = 0;
                 b.args.x = (uint32_t)at(0), b.args.y = (uint32_t)at(1), b.args.z = (uint32_t)at(2), b.args.indirect = at(3);
+                tuple::op_line(b.s, b.args, b.prog, b.q_ops);
             } else if (w[1] == "draw" && f.size() == 9) {
                 b.args.op = 1;
                 b.args.count = (uint32_t)at(0), b.args.instances = (uint32_t)at(1), b.args.first = (uint32_t)at(2);
                 b.args.base_vertex = (uint32_t)at(3), b.args.base_instance = (uint32_t)at(4);
                 b.args.primitive = (uint32_t)at(5), b.args.index_type = (uint32_t)at(6);
                 b.args.index_address = at(7), b.args.indirect = at(8);
+                tuple::op_line(b.s, b.args, b.prog, b.q_ops);
             } else {
                 std::fprintf(stderr, "FAIL: %s: bad op line: %s\n", c.name.c_str(), line.c_str()), std::exit(1);
+            }
+        } else if (w[0] == "q" && w.size() >= 2) {
+            b.has_q = true;
+            if (w[1] == "barrier" && w.size() == 3) {
+                tuple::q_barrier_line((uint32_t)hex(w[2]), b.q_ops);
+            } else if (w[1] == "signal" && w.size() == 5) {
+                tuple::q_signal_line(hex(w[2]), (uint32_t)hex(w[3]), (uint32_t)hex(w[4]), b.q_ops);
+            } else if (w[1] == "wait" && w.size() == 5) {
+                tuple::q_wait_line(hex(w[2]), (uint32_t)hex(w[3]), (uint32_t)hex(w[4]), b.q_ops);
+            } else if (w[1] == "counter" && w.size() == 4) {
+                tuple::q_counter_line((uint32_t)hex(w[2]), hex(w[3]), b.q_ops);
+            } else if (w[1] == "copy" && (w.size() == 4 || w.size() == 5) && (w.size() == 4 || w[4].size() % 2 == 0)) {
+                std::vector<uint8_t> bytes;
+                if (w.size() == 5) {
+                    bytes.reserve(w[4].size() / 2);
+                    for (size_t i = 0; i < w[4].size(); i += 2) bytes.push_back((uint8_t)hex(w[4].substr(i, 2)));
+                }
+                tuple::q_copy_line(hex(w[2]), hex(w[3]), bytes.data(), (uint32_t)bytes.size(), b.q_ops);
+            } else if (w[1] == "submit" && w.size() == 3) {
+                tuple::q_submit_line(hex(w[2]), b.q_ops);
+            } else if (w[1] == "end" && w.size() == 2) {
+                tuple::q_end_line(b.q_ops);
+            } else {
+                std::fprintf(stderr, "FAIL: %s: bad q line: %s\n", c.name.c_str(), line.c_str()), std::exit(1);
             }
         } else if (w[0] == "mem" && w.size() == 3 && w[2].size() % 2 == 0) {
             for (size_t i = 0; i < w[2].size(); i += 2)
@@ -260,19 +290,27 @@ int check(const std::vector<Case>& cases, bool (*pick)(const Built&), void (*wri
 int run(const std::string& which, const std::vector<Case>& cases) {
     int failed = 0;
     if (which == "golden_state_lines") {
-        const int n = check(cases, [](const Built& b) { return !b.has_op && b.stores.empty(); },
+        const int n = check(cases, [](const Built& b) { return !b.has_op && !b.has_q && b.stores.empty(); },
                             [](const Built& b, std::string& out) { tuple::state_lines(b.s, out); }, failed);
         if (n < 4) std::fprintf(stderr, "only %d state cases\n", n), failed++;
     } else if (which == "golden_dispatch_line") {
-        const int n = check(cases, [](const Built& b) { return b.has_op; },
+        const int n = check(cases, [](const Built& b) { return b.has_op && !b.has_q; },
                             [](const Built& b, std::string& out) { tuple::op_line(b.s, b.args, b.prog, out); }, failed);
         int dispatches = 0;
         for (const Case& c : cases) {
             Built b;
             build(c, b);
-            dispatches += b.has_op && b.args.op == 0;
+            dispatches += b.has_op && !b.has_q && b.args.op == 0;
         }
         if (n < 2 || dispatches < 1) std::fprintf(stderr, "%d op cases, %d dispatches\n", n, dispatches), failed++;
+    } else if (which == "golden_dispatch_after_binds") {
+        const int n = check(cases, [](const Built& b) { return b.has_op && !b.has_q && b.args.op == 0 && b.has_binds; },
+                            [](const Built& b, std::string& out) { tuple::op_line(b.s, b.args, b.prog, out); }, failed);
+        if (n < 2) std::fprintf(stderr, "only %d dispatch-after-binds cases\n", n), failed++;
+    } else if (which == "golden_q_lines") {
+        const int n = check(cases, [](const Built& b) { return b.has_q; },
+                            [](const Built& b, std::string& out) { out += b.q_ops; }, failed);
+        if (n < 2) std::fprintf(stderr, "only %d q_lines cases\n", n), failed++;
     } else if (which == "hash_is_xxh64_of_line") {
         // (the reference XXH64's own vectors: the empty input and "abc", seed 0)
         if (astc_reuse::xxh64(nullptr, 0, 0) != 0xef46db3751d8e999ull) std::fprintf(stderr, "XXH64(\"\")\n"), failed++;
@@ -282,7 +320,7 @@ int run(const std::string& which, const std::vector<Case>& cases) {
         for (const Case& c : cases) {
             Built b;
             build(c, b);
-            if (!b.has_op) continue;
+            if (!b.has_op || b.has_q) continue;
             n++;
             std::string line;
             tuple::op_line(b.s, b.args, b.prog, line);

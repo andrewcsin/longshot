@@ -169,6 +169,59 @@ uint64_t op_hash(const NvnState& s, const Args& a, uint64_t prog) {
     return xxh(line);
 }
 
+void q_barrier_line(uint32_t flags, std::string& out) {
+    out += "Q barrier ";
+    hex(out, flags);
+    out += '\n';
+}
+
+void q_signal_line(uint64_t addr, uint32_t value, uint32_t mode, std::string& out) {
+    out += "Q signal ";
+    hex(out, addr);
+    out += ' ';
+    hex(out, value);
+    out += ' ';
+    hex(out, mode);
+    out += '\n';
+}
+
+void q_wait_line(uint64_t addr, uint32_t value, uint32_t mode, std::string& out) {
+    out += "Q wait ";
+    hex(out, addr);
+    out += ' ';
+    hex(out, value);
+    out += ' ';
+    hex(out, mode);
+    out += '\n';
+}
+
+void q_counter_line(uint32_t type, uint64_t addr, std::string& out) {
+    out += "Q counter ";
+    hex(out, type);
+    out += ' ';
+    hex(out, addr);
+    out += '\n';
+}
+
+void q_copy_line(uint64_t src, uint64_t dst, const void* regions, uint32_t region_bytes, std::string& out) {
+    out += "Q copy ";
+    hex(out, src);
+    out += ' ';
+    hex(out, dst);
+    const uint64_t h =
+        astc_reuse::xxh64(region_bytes ? static_cast<const uint8_t*>(regions) : nullptr, region_bytes, 0);
+    char b[24];
+    out.append(b, (size_t)std::snprintf(b, sizeof b, " %016" PRIx64 "\n", h));
+}
+
+void q_submit_line(uint64_t queue, std::string& out) {
+    out += "Q submit ";
+    hex(out, queue);
+    out += '\n';
+}
+
+void q_end_line(std::string& out) { out += "Q end\n"; }
+
 void store_lines(const std::vector<Byte>& initial, const std::vector<Byte>& stores, uint64_t x0, std::string& out) {
     std::map<uint64_t, uint8_t> before, after;
     for (const Byte& b : initial) before[b.addr] = b.value;

@@ -60,6 +60,15 @@ void op_line(const NvnState& s, const Args& a, uint64_t prog, std::string& out);
 /// XXH64 (seed 0) of op_line's bytes
 uint64_t op_hash(const NvnState& s, const Args& a, uint64_t prog);
 
+/// Queue-order and compute-recording Q lines, appended to out in call order between D lines
+void q_barrier_line(uint32_t flags, std::string& out);
+void q_signal_line(uint64_t addr, uint32_t value, uint32_t mode, std::string& out);
+void q_wait_line(uint64_t addr, uint32_t value, uint32_t mode, std::string& out);
+void q_counter_line(uint32_t type, uint64_t addr, std::string& out);
+void q_copy_line(uint64_t src, uint64_t dst, const void* regions, uint32_t region_bytes, std::string& out);
+void q_submit_line(uint64_t queue, std::string& out);
+void q_end_line(std::string& out);
+
 /// One guest byte
 struct Byte {
     uint64_t addr;

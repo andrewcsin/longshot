@@ -195,9 +195,8 @@ int allocated() {
 }
 
 const MkwVkEngine& table() {
-    const MkwVkEngine* e = engine_table();
-    check(e != nullptr, "engine_table() gives a table");
-    return *e;
+    check(engine_table() == nullptr, "engine_table() refuses (null) while v2 entries are null");
+    return engine_table_raw();
 }
 
 MkwVkEngList* begin(uint64_t site, bool secondary = false) {
@@ -254,8 +253,8 @@ void binds_reach_list_state() {
     check(e.version == MKWVK_ENGINE_VERSION && e.size == sizeof(MkwVkEngine), "the table's version and size");
     {
         std::lock_guard lk(log_mu);
-        check(log_lines.size() == 1 && log_lines[0] == "vk: engine: table v1, groups: (none)",
-              "the table's line: vk: engine: table v1, groups: (none)");
+        check(log_lines.size() == 1 && log_lines[0] == "vk: engine: table v2, groups: (none)",
+              "the table's line: vk: engine: table v2, groups: (none)");
     }
     check(!engine_group_on(0) && !engine_group_on(64), "no groups when kGroups is empty");
     MkwVkEngList* h = begin(0x80123456);
@@ -342,7 +341,7 @@ void empty_parts_same_as_unset() {
     check(e.version == MKWVK_ENGINE_VERSION && e.size == sizeof(MkwVkEngine), "the table's version and size");
     {
         std::lock_guard lk(log_mu);
-        check(log_lines.size() == 1 && log_lines[0] == "vk: engine: table v1, groups: (none)",
+        check(log_lines.size() == 1 && log_lines[0] == "vk: engine: table v2, groups: (none)",
               "empty RX_VK_ENGINE_PARTS logs the same table line as unset with no ignored warning");
     }
     check(!engine_group_on(0) && !engine_group_on(64), "empty RX_VK_ENGINE_PARTS matches unset groups_on");
@@ -379,8 +378,10 @@ void two_lists_interleaved_one_thread() {
 
     int* tls_a;
     int* stream_a;
+    check(engine_list_of_ctx() == nullptr, "outside EngBind, engine_list_of_ctx() is null");
     {
         EngBind bind(a);
+        check(engine_list_of_ctx() == &a, "inside A's entry, engine_list_of_ctx() is A");
         check(&ctx() == a.owner, "inside an entry the thread works in its engine context");
         check(&stream() == &a.stream, "inside A's entry the context's stream is A's");
         tls_a = &probe_tls();
@@ -389,16 +390,21 @@ void two_lists_interleaved_one_thread() {
         check(a.stream.slots[probe_stream_slot] == stream_a, "a STREAM_OBJECT made in A's entry is A's");
         {
             EngBind inner(b);   // (an entry of B inside A's: B's stream for its scope, A's after)
+            check(engine_list_of_ctx() == &b, "inside nested B entry, engine_list_of_ctx() is B");
             check(&probe_tls() == tls_a, "B's entry has the same engine context");
             check(&probe_stream() != stream_a && b.stream.slots[probe_stream_slot] == &probe_stream(),
                   "a STREAM_OBJECT made in B's entry is B's");
         }
+        check(engine_list_of_ctx() == &a, "back in A's entry, engine_list_of_ctx() is A");
         check(&probe_stream() == stream_a, "back in A's entry, A's stream");
     }
+    check(engine_list_of_ctx() == nullptr, "after A's entry, engine_list_of_ctx() is null");
     {
         EngBind bind(b);
+        check(engine_list_of_ctx() == &b, "inside B's entry, engine_list_of_ctx() is B");
         check(&probe_tls() == tls_a && &probe_stream() != stream_a, "B's entry: the context's TLS_OBJECT, B's STREAM_OBJECT");
     }
+    check(engine_list_of_ctx() == nullptr, "after B's entry, engine_list_of_ctx() is null");
     check(ctx().kind == CtxKind::Thread && &stream() == &replay_stream(), "out of the entries, the thread's own context");
     check(probe_tls_made() == nullptr, "the thread's own context made no probe");
     check(a.owner->stream != &a.stream && a.owner->stream != &b.stream, "the engine context's stream is its own again");

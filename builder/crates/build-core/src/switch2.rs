@@ -379,6 +379,15 @@ impl Restarts {
     /// The interface's lock `m` taken for a command with `ticket` ([`Restarts::ticket`]): waited for while another
     /// command holds it, `None` as soon as a start-up is sent again, so a command never waits through one.
     pub fn hold<'a, T>(&self, ticket: u32, m: &'a std::sync::Mutex<T>) -> Option<std::sync::MutexGuard<'a, T>> {
+        self.hold_with_wait(ticket, m, || std::thread::sleep(std::time::Duration::from_millis(1)))
+    }
+
+    fn hold_with_wait<'a, T>(
+        &self,
+        ticket: u32,
+        m: &'a std::sync::Mutex<T>,
+        mut wait: impl FnMut(),
+    ) -> Option<std::sync::MutexGuard<'a, T>> {
         loop {
             let held = match m.try_lock() {
                 Ok(g) => Some(g),
@@ -391,7 +400,7 @@ impl Restarts {
             if held.is_some() {
                 return held;
             }
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            wait();
         }
     }
 }
@@ -2292,38 +2301,38 @@ mod tests {
         let after = r.ticket().expect("done");
         assert!(r.still(after), "one asked after it is sent");
         // (the interface's lock: a command waits for another's, never through a start-up sent again)
-        let lock = std::sync::Arc::new(std::sync::Mutex::new(()));
-        let t = r.ticket().unwrap();
-        assert!(r.hold(t, &lock).is_some(), "free: taken");
-        // (another thread holds it 300 ms: a start-up sent again, then another command)
-        let hold_for = |r: std::sync::Arc<Restarts>, restart: bool| {
-            let (other, (tx, rx)) = (lock.clone(), std::sync::mpsc::channel());
-            let thread = std::thread::spawn(move || {
+        let lock = std::sync::Mutex::new(());
+        assert!(r.hold(after, &lock).is_some(), "free: taken");
+        let timeout = std::time::Duration::from_secs(5);
+        for restart in [true, false] {
+            let t = r.ticket().unwrap();
+            std::thread::scope(|scope| {
+                let guard = lock.lock().unwrap();
+                let (waiting, first_wait) = std::sync::mpsc::channel();
+                let (done, result) = std::sync::mpsc::channel();
+                let (r, lock) = (&r, &lock);
+                scope.spawn(move || {
+                    let mut waiting = Some(waiting);
+                    let held = r.hold_with_wait(t, lock, || {
+                        if let Some(waiting) = waiting.take() {
+                            let _ = waiting.send(());
+                        }
+                        std::thread::yield_now();
+                    });
+                    let _ = done.send(held.is_some());
+                });
+                first_wait.recv_timeout(timeout).expect("the command tried the held lock");
                 if restart {
                     r.begin();
-                }
-                let g = other.lock().unwrap();
-                tx.send(()).unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                drop(g);
-                if restart {
+                    assert!(!result.recv_timeout(timeout).expect("the command gave up while the lock was held"));
                     r.end();
+                    drop(guard);
+                } else {
+                    drop(guard);
+                    assert!(result.recv_timeout(timeout).expect("the command waited for the lock"));
                 }
             });
-            rx.recv().unwrap();
-            thread
-        };
-        let r = std::sync::Arc::new(r);
-        let t = r.ticket().unwrap();
-        let loop_thread = hold_for(r.clone(), true);
-        let asked = std::time::Instant::now();
-        assert!(r.hold(t, &lock).is_none(), "its lock held through a start-up sent again: not taken");
-        assert!(asked.elapsed() < std::time::Duration::from_millis(150), "given up at once, not waited through");
-        loop_thread.join().unwrap();
-        let t = r.ticket().unwrap();
-        let command = hold_for(r.clone(), false);
-        assert!(r.hold(t, &lock).is_some(), "another command's: waited for");
-        command.join().unwrap();
+        }
     }
 
     #[test]

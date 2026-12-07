@@ -100,6 +100,49 @@ int main() {
         os_text(line, sizeof line, n);
         CHECK(strstr(line, "over 2 links: narrowest now 8 GT/s x4 (3.9 GB/s, 0000:01:00.0)"));
     }
+    {   // (behind a switch, the upstream leg unreadable: the GPU and the switch port facing it read, the switch's upstream
+        // port and the root port not; two links, not one, and the narrowest is only the read ends')
+        Negotiated n;
+        n.add(16, 16, 16, 16, "0000:03:00.0");
+        n.add(16, 16, 16, 16, "0000:02:00.0");
+        n.add(0, 0, 0, 0, "0000:01:00.0");
+        n.add(0, 0, 0, 0, "0000:00:01.1");
+        os_text(line, sizeof line, n);
+        CHECK(!strstr(line, "over 1 link") && !strstr(line, "over 2 links"));
+        CHECK(strstr(line, "2 of the path's 4 ends read"));
+    }
+    {   // (a PCIe 5.0 GPU in a 4.0 slot: both ends' current link read, the root port's maximum not; the GPU's 32 GT/s must
+        // not be the link's at most)
+        Negotiated n;
+        n.add(16, 16, 32, 16, "0000:01:00.0");
+        n.add(16, 16, 0, 0, "0000:00:01.1");
+        os_text(line, sizeof line, n);
+        CHECK(!strstr(line, "over 1 link"));
+        CHECK(strstr(line, "now 16 GT/s x16 (31.5 GB/s, 0000:01:00.0)"));
+        CHECK(strstr(line, "1 end gave no maximum"));
+    }
+    {   // (behind a switch, every maximum read but two ends' current link not: no link count, no "narrowest now" end to end)
+        Negotiated n;
+        n.add(0, 0, 16, 16, "0000:03:00.0");
+        n.add(16, 16, 16, 16, "0000:02:00.0");
+        n.add(0, 0, 8, 4, "0000:01:00.0");
+        n.add(16, 16, 16, 16, "0000:00:01.1");
+        os_text(line, sizeof line, n);
+        CHECK(!strstr(line, "over 2 links") && strstr(line, "2 ends gave no current link"));
+    }
+    {   // (Linux: the GPU unreadable, its root port read: one end of a path of two, not the OS giving one end alone)
+        Negotiated n;
+        n.add(0, 0, 0, 0, "0000:01:00.0");
+        n.add(8, 8, 16, 16, "0000:00:01.1");
+        os_text(line, sizeof line, n);
+        CHECK(strstr(line, "one end of the path's 2 read") && strstr(line, "the other ends gave no speed"));
+    }
+    {   // (Windows: the other end is not queried at all, so the line must not say the OS gave nothing for it)
+        Negotiated n;
+        n.add(16, 16, 32, 16, "the GPU");
+        os_text(line, sizeof line, n);
+        CHECK(strstr(line, "the other end is not read") && !strstr(line, "the OS gives no speed"));
+    }
     {
         Negotiated n;
         n.why = "sysfs gives no link speed";

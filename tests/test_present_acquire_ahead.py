@@ -64,6 +64,7 @@ FIXTURE_HEAD = r'''
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -127,6 +128,7 @@ int64_t fps_clock() { return now_ns; }
 thread_local int64_t present_shown_at = 0, present_shown_wait = 0;   // (do_present's: the game's present, for the pacer)
 int64_t pace_cap_period() { return 0; }   // (the pacer's period at the hand-over: none in this model)
 bool async_on() { return true; }   // (Threaded rendering: the pacer's game_wait is the job's, present_shown_wait)
+int present_wait_back(bool) { return 0; }   // (under FIFO the present waited for, at the hand-over: its own in this model)
 std::vector<std::string> logs;
 template<class... T> void logf(const char* f, T... a) {
     char b[1024];

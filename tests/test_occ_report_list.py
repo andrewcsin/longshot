@@ -25,7 +25,13 @@ END), at each command buffer's start and past the last one:
   slots are past 4 GiB);
 - a deliberately different list supplies the slots in mode 1;
 - the job fixture compiles the submit and replay handoff, a cold submit, the first stop, the already stopped queue and resume, with
-  stand-ins for recording and the job queue's synchronization. Focused source checks cover the queue moves.
+  stand-ins for recording and the job queue's synchronization. Focused source checks cover the queue moves;
+- where the fixture cannot reach (schedule, resume_queue, the render thread's loop, job_wait, enqueue, bh_note_waits),
+  each of seven groups' own write or condition is read in the source without comments, strings or white space: a
+  queue's state never erased, replaced or assigned; its stopped value set at run_submit's stop only; a job's handles
+  never cut; each job taken to the render thread's switch; a queued job only read; bh_note_waits' 64-bit offsets; the
+  submit job's handoff in no condition. 19 breakages made in the source must each fail their own group; the source
+  spaced otherwise, with a comment on each line, must read the same;
 - --benchmark prints timings over a submission of 20,000 ops.
 
     python -I -B tests/test_occ_report_list.py [--cxx clang++]
@@ -670,6 +676,127 @@ CHECK_BROKEN = {
 MODES = [(None, 1), ("", 1), ("1", 1), ("yes", 1), ("2", 1), ("0", 0), ("off", 0), (" False ", 0), ("no", 0), ("check", 2)]
 
 
+# ---- where the fixture cannot reach (schedule, resume_queue, the render thread's loop, job_wait, enqueue, bh_note_waits):
+# each group's own write or condition, read without comments, string contents or white space ----
+def flat(text):
+    """the code without comments, the contents of string and character literals, or white space"""
+    text = re.sub(r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])+\'|//[^\n]*|/\*.*?\*/',
+                  lambda m: '""' if m.group(0)[0] in "\"'" else " ", text, flags=re.S)
+    return re.sub(r"\s+", "", text)
+
+
+def inner(code, head):
+    """what the braces after head's one place in code hold (both flat)"""
+    assert code.count(head) == 1, "the source has %r %d times" % (head, code.count(head))
+    at, depth = code.index("{", code.index(head)), 0
+    for i in range(at, len(code)):
+        depth += {"{": 1, "}": -1}.get(code[i], 0)
+        if not depth:
+            return code[at + 1:i]
+    raise AssertionError("%r: its braces do not close" % head)
+
+
+def top_level(body, stmt):
+    """where stmt is a whole statement of body itself (in no condition or braces of its own)"""
+    out = []
+    for m in re.finditer(re.escape(stmt), body):
+        head = body[:m.start()]
+        if head.count("{") == head.count("}") and head[-1:] in ("", ";", "{", "}"):
+            out.append(m.start())
+    return out
+
+
+WRITE = r"(?:[-+*/%|&^]|<<|>>)?=(?!=)"
+
+
+def wiring_problems(f):
+    """the groups whose write or condition f (vk_replay.cpp, flat) breaks"""
+    p = set()
+    sched, resume = inner(f, "voidschedule(){"), inner(f, "voidresume_queue(uint64_tqueue,boolforced){")
+    loop = inner(f, "for(;;){Jobj;")
+    case, idle = inner(loop, "caseJOB_SUBMIT:{"), inner(loop, "if(!have){")
+    bh = inner(f, "boolbh_note_waits(")
+    # 1. a queue's state: none erased, replaced or assigned; schedule reads its waiting and p only
+    if re.search(r"\bqruns(?:\.(?:erase|clear|swap|extract|insert|emplace)\w*\(|\[[^\]]*\](?:\.\w+)?" + WRITE + ")", f) or \
+            re.search(r"(?<![\w.>&*])q" + WRITE, sched + resume) or \
+            re.findall(r"(?<![\w.>])q\b(?!\.(?:waiting|p)\b)", sched.replace("for(auto&[queue,q]:qruns)", "", 1)):
+        p.add(1)
+    # 2. a queue's stopped value: q.value = value at run_submit's stop only; each resume given the submission's own
+    writes = re.findall(r"(?<![\w.>])[qs]\.value" + WRITE + r"|(?:\+\+|--)[qs]\.value\b|(?<![\w.>])[qs]\.value(?:\+\+|--)", f)
+    if writes != ["q.value="] or "q.value=value;" not in f or \
+            "run_submit(handles.data(),(int)handles.size(),q.value,queue," not in resume or \
+            "run_submit(s.handles.data(),(int)s.handles.size(),s.value,queue," not in resume:
+        p.add(2)
+    # 3. a job's handles: none erased, removed or cut
+    if re.search(r"\b(?:erase|erase_if|remove|remove_if|unique)\([^;]*\bhandles\b|\bhandles\.(?:erase|pop_back|resize)\(", f):
+        p.add(3)
+    # 4. the render thread: each job taken (have only job_wait's) goes to the switch at the loop's top level (one continue,
+    # the idle one's; no return or goto; its breaks the switch's); a job's kind never written; held only as a present while
+    # the CPU's wait is unmet
+    if re.search(r"\bj\.kind" + WRITE, f) or len(top_level(loop, "switch(j.kind){")) != 1 or \
+            re.findall(r"(?<![\w.>])have" + WRITE, loop) != ["have="] or "have=job_wait(" not in loop or \
+            len(top_level(loop, "if(!have){")) != 1 or loop.count("continue;") != 1 or idle.count("continue;") != 1 or \
+            re.search(r"\b(?:goto|return)\b", loop) or \
+            loop.count("break;") != inner(loop, "switch(j.kind){").count("break;") or \
+            f.count("held_present=std::move(j)") != 1 or "if(cpu_wait_unmet()){held_present=std::move(j)," not in loop:
+        p.add(4)
+    # 5. a queued job (q_jobs' front or back): only its queued time read
+    if re.search(r"\bq_jobs(?:\.(?:front|back)\(\)|\[[^\]]*\])\.(?!queued\b)\w+|\bq_jobs\.(?:front|back)\(\)\.queued" + WRITE +
+                 r"|&\w+=q_jobs\b", f):
+        p.add(5)
+    # 6. bh_note_waits: each report's offset appended in 64 bits; the list cleared once; no word written after
+    if bh.count("occ_list->push_back((uint64_t)(o-base))") != 1 or bh.count("occ_list->clear()") != 1 or \
+            "(*occ_list)[" in bh or not set(re.findall(r"occ_list->(\w+)", bh)) <= {"clear", "capacity", "size", "push_back"}:
+        p.add(6)
+    # 7. the submit job: submit_job, then occ_list_give, in no condition; its case's one break at its end
+    call = top_level(case, "submit_job(j.handles,j.value,j.queue,j.turf_actor,j.occ_listed?&j.occ_list:nullptr);")
+    give = top_level(case, "occ_list_give(j.occ_list);")
+    if len(call) != 1 or len(give) != 1 or call[0] > give[0] or case.count("break;") != 1 or not case.endswith("break;"):
+        p.add(7)
+    return p
+
+
+# (breakages each group must catch, made in the flat source: its group, the text there, the new)
+WIRING_BROKEN = (
+    (1, "burst_begin(0);for(;;){", "burst_begin(0);qruns.erase(0);for(;;){"),
+    (1, "schedule();burst_end();update_blocked();}", "qruns[0]={};schedule();burst_end();update_blocked();}"),
+    (1, "(q.p)){resume_queue(queue,false);", "(q.p)){q={};resume_queue(queue,false);"),
+    (2, "(q.p)){resume_queue(queue,false);", "(q.p)){q.value=std::max(q.value,burst_value);resume_queue(queue,false);"),
+    (2, "(int)s.handles.size(),s.value,queue,", "(int)s.handles.size(),std::max(s.value,burst_value),queue,"),
+    (2, "q.p=stop,q.value=value;", "q.p=stop,q.value=burst_value;"),
+    (3, "q_jobs.push_back(std::move(j));", "std::erase(j.handles,0);q_jobs.push_back(std::move(j));"),
+    (4, "if(j.kind==JOB_SUBMIT)fa_window={};", "if(present_held&&j.kind==JOB_SUBMIT)j.kind=JOB_PRESENT;if(j.kind==JOB_SUBMIT)fa_window={};"),
+    (4, "releases++;switch(j.kind){", "releases++;if(present_held&&j.kind==JOB_SUBMIT)continue;switch(j.kind){"),
+    (4, "releases++;switch(j.kind){", "releases++;if(present_held&&j.kind==JOB_SUBMIT)break;switch(j.kind){"),
+    (4, "releases++;switch(j.kind){", "releases++;if(!present_held||j.kind!=JOB_SUBMIT)switch(j.kind){"),
+    (4, "drain(3);if(!have){", "drain(3);if(present_held&&j.kind==JOB_SUBMIT)have=false;if(!have){"),
+    (4, "if(cpu_wait_unmet()){held_present=std::move(j),", "if(true){held_present=std::move(j),"),
+    (5, "if(have)j=std::move(q_jobs.front())", "if(have)q_jobs.front().occ_list.clear();if(have)j=std::move(q_jobs.front())"),
+    (5, "if(have)j=std::move(q_jobs.front())", "if(have)q_jobs.front().occ_listed=false;if(have)j=std::move(q_jobs.front())"),
+    (6, "occ_list->push_back((uint64_t)(o-base))", "occ_list->push_back((uint32_t)(o-base))"),
+    (6, "occ_list->push_back(addr);", "occ_list->push_back(addr);if(occ_list)occ_list->clear();"),
+    (7, ";submit_job(j.handles,j.value,", ";if(j.queue)submit_job(j.handles,j.value,"),
+    (7, "switch(j.kind){caseJOB_SUBMIT:{", "switch(j.kind){caseJOB_SUBMIT:{if(present_held)break;"),
+)
+
+
+def wiring_controls(replay):
+    f = flat(replay)
+    assert not wiring_problems(f), "the wiring the fixture cannot reach, groups %s" % sorted(wiring_problems(f))
+    spaced = re.sub(r"\n", " // (a comment)\n", replay.replace(" ", "  ").replace(";", " /* ; */ ;"))
+    assert flat(spaced) == f, "the source spaced otherwise, a comment on each line, reads otherwise"
+    for group, old, new in WIRING_BROKEN:
+        assert f.count(old) == 1, "the source changed (update the breakage %r): %d places" % (new, f.count(old))
+        got = wiring_problems(f.replace(old, new))
+        if group not in got:
+            raise SystemExit("FAIL: group %d's check passed with %r (groups %s failed)" % (group, new, sorted(got)))
+    print("PASS: the wiring the fixture cannot reach, in the source (%d breakages, each caught by its own group; spaced "
+          "otherwise, it reads the same): a queue's state never erased, replaced or assigned; its stopped value set at "
+          "run_submit's stop only, resumed with its own; a job's handles never cut; each job taken to the render thread's "
+          "switch, its kind never written, held only as a present; a queued job only read; bh_note_waits' 64-bit offsets; "
+          "the submit job's handoff in no condition" % len(WIRING_BROKEN))
+
+
 def cuts(replay):
     submit = block(replay, "void submit_q(")
     dispatch = block(replay, "void replay_thread_main() {")
@@ -748,6 +875,7 @@ def main():
     args = parser.parse_args()
     replay = REPLAY.read_text(encoding="utf-8")
     parts = cuts(replay)
+    wiring_controls(replay)
     env = {k: v for k, v in os.environ.items() if k not in ("RX_VK_OCC_LIST", "RX_VK_OCC_QUERIES", "RX_VK_OCC_FIXED")}
     env["PATH"] = str(Path(args.cxx).resolve().parent) + os.pathsep + env.get("PATH", "")   # (llvm-mingw's C++ library)
     with tempfile.TemporaryDirectory(prefix="occ-report-list-") as tmp:

@@ -12,7 +12,8 @@ The fixture is vk_memory.cpp's own code, cut out: GuestPool, import_evict, impor
 the evicted pools' wait at the head of imports_give_back, with stand-ins for the page table, the clock, the timeline and the
 switches. It runs submissions over tables of pools and imports and checks which imports go, when, and how: one in a pool never;
 one outside after its wait and not before; a mirrored one never, one whose mirror was refused as an unmirrored one; none while the
-GPU is short of its last binding, nor before the replay reaches what the game had queued; one covered again starts its wait anew;
+GPU is short of its last binding, nor before the replay reaches what the game had queued, nor while a queue stopped at an event
+wait holds back a submission queued before then (other queues record on past it); one covered again starts its wait anew;
 the short wait under either kind of pressure; nothing with RX_VK_KEEP_RETIRED=1, with RX_VK_DEAD_IMPORTS=0 or with no pool table;
 at once where retired imports go at once, after the wait where they wait. The evicted pools' wait ends after 30 s, or 2 s under
 pressure, and with RX_VK_KEEP_RETIRED=1 they wait too (they went at once before); the idle valve counts every one
@@ -55,7 +56,7 @@ struct Pool {   // (the fields the cut code reads)
     int64_t retired_ms = 0;
     uint64_t dead_value = 0, dead_pushed = 0;
 };
-uint64_t mem_rec_value = 0, mem_completed = 0, mem_rec_high = 0;
+uint64_t mem_rec_value = 0, mem_completed = 0, mem_rec_high = 0, mem_replayed = 0;
 std::map<uint64_t, Pool> imported;
 
 /*@GUEST_POOL@*/;
@@ -134,10 +135,14 @@ static Pool& import(uint64_t lo, uint64_t hi, decltype(Pool::mstate) mstate = Po
 }
 static bool live(uint64_t lo) { return imported.count(lo) != 0; }
 static bool frozen = false;   // (the GPU stopped: mem_completed stays)
+// (a queue stopped at an event wait in the submission of this value, 0: none. The replay is whole only up to the one before it,
+// as vk_replay.cpp's signaled: other queues' submissions record on)
+static uint64_t held = 0;
 static void submit(uint64_t n) {   // (n submissions, the GPU one behind)
     for (uint64_t i = 0; i < n; i++) {
         mem_rec_value++;
         mem_rec_high = std::max(mem_rec_high, mem_rec_value);
+        mem_replayed = held ? std::min(mem_rec_value, held - 1) : mem_rec_value;
         if (!frozen) mem_completed = mem_rec_value - 1;
         imports_dead_give_back();
     }
@@ -248,6 +253,17 @@ static void run_on() {
     expect(live(B), "an import first seen outside in a resumed recording counted its wait from that recording's older value");
     submit(440);
     expect(!live(B), "an import first seen outside in a resumed recording stays past its wait from the newest");
+
+    // (a queue stopped at an event wait in a submission the game had queued before the import was first seen outside: other
+    // queues record on past every wait, and the stopped work, which can still bind it, is not replayed yet)
+    fresh(), pools({{A, A + 64 * MB}});
+    import(B, B + 8 * MB);
+    held = mem_rec_value + 1;
+    submit(2000);
+    expect(live(B), "an import went while a submission queued before it was seen outside was stopped at a wait");
+    held = 0;
+    submit(32);
+    expect(!live(B), "an import stays once the stopped queue went on");
 
     // (memory pressure: the short wait, from the system heap's probe or from the RAM hold)
     for (int kind = 0; kind < 2; kind++) {

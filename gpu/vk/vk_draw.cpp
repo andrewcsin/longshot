@@ -13090,14 +13090,8 @@ static Texture* upscale_picture(const NvnState& s, const Program& p, uint32_t* l
             *scene_format = known_view ? view_format_of(in->format, in->astc, in->bc, view_nvn_format(&t, hv ? &v : nullptr),
                                                         ViewUse::Sample, VK_FORMAT_UNDEFINED)
                                        : VK_FORMAT_UNDEFINED;
-        if (scene_swizzled) {   // (the view's red, green and blue as texture_view takes them: the texture's, or the view's own)
-            *scene_swizzled = false;
-            if (known_view) {
-                unsigned sw[3] = {t.d.swizzle_r, t.d.swizzle_g, t.d.swizzle_b};
-                if (hv && v.set_swizzle) sw[0] = v.swz[0], sw[1] = v.swz[1], sw[2] = v.swz[2];
-                *scene_swizzled = sw[0] != NVN_TEXTURE_SWIZZLE_R || sw[1] != NVN_TEXTURE_SWIZZLE_G || sw[2] != NVN_TEXTURE_SWIZZLE_B;
-            }
-        }
+        // (the view's red, green and blue as texture_view samples them: its swizzle and the renderer's changes to it)
+        if (scene_swizzled) *scene_swizzled = known_view && texture_sampled_moves_rgb(in, &t, hv ? &v : nullptr);
     }
     return out;
 }

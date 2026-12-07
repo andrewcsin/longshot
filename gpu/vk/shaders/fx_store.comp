@@ -16,10 +16,31 @@ layout(binding = 1, r11f_g11f_b10f) uniform writeonly image2D dst;
 layout(push_constant) uniform P { ivec2 size; } pc;
 layout(constant_id = 0) const bool kRoot = false;
 
+// The effects' colour as the picture keeps it (tests/test_fx_rgb9e5.py runs it): finite, not below 0 nor past what the
+// picture holds, square-root encoded again for the upscale's input
+vec3 from_linear(vec3 c) {
+#ifdef FX_RGB9E5
+    const float hi = 4278206464.0;   // (65408 squared, exact: the largest RGB9E5 value once square-root encoded again)
+#else
+    const float hi = 65000.0;
+#endif
+    c = mix(c, vec3(0.0), isnan(c));
+    c = clamp(c, vec3(0.0), vec3(hi));
+    if (kRoot) c = sqrt(c);
+    return c;
+}
+
 #ifdef FX_RGB9E5
 // The Vulkan specification's shared exponent conversion (N = 9 mantissa bits, B = 15, Emax = 31), as
-// tests/fx_rgb9e5_test.cpp checks it against the specification's decode: R in bits 0 to 8, G 9 to 17, B 18 to 26, the
-// exponent 27 to 31. c is finite and not below 0 here
+// tests/test_fx_rgb9e5.py checks it against the specification's decode: R in bits 0 to 8, G 9 to 17, B 18 to 26, the
+// exponent 27 to 31. c is finite and not below 0 here. The specification's floor(x + 0.5) is taken as floor(x) plus one
+// where x's fraction is a half or more: x + 0.5 in floats rounds a value just under a half up to the next step. The
+// scaling is ldexp, by a power of 2, exact (exp2 need not be), so x is the value scaled exactly
+uint round_half_up(float x) {
+    const float f = floor(x);
+    return uint(f) + ((x - f) >= 0.5 ? 1u : 0u);
+}
+
 uint pack_rgb9e5(vec3 c) {
     const float kMax = 65408.0;   // ((2^9 - 1) / 2^9) * 2^(31 - 15)
     c = min(c, vec3(kMax));
@@ -28,8 +49,8 @@ uint pack_rgb9e5(vec3 c) {
     // subnormal give -127 and less, which the max takes to -16)
     const int fl = int((floatBitsToUint(m) >> 23) & 0xffu) - 127;
     int e = max(-16, fl) + 16;
-    if (uint(floor(m / exp2(float(e - 24)) + 0.5)) == 512u) e++;
-    const uvec3 s = uvec3(floor(c / exp2(float(e - 24)) + 0.5));
+    if (round_half_up(ldexp(m, 24 - e)) == 512u) e++;
+    const uvec3 s = uvec3(round_half_up(ldexp(c.r, 24 - e)), round_half_up(ldexp(c.g, 24 - e)), round_half_up(ldexp(c.b, 24 - e)));
     return min(s.r, 511u) | (min(s.g, 511u) << 9) | (min(s.b, 511u) << 18) | (uint(e) << 27);
 }
 #endif
@@ -37,10 +58,7 @@ uint pack_rgb9e5(vec3 c) {
 void main() {
     const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(g, pc.size))) return;
-    vec3 c = texelFetch(src, g, 0).rgb;
-    c = mix(c, vec3(0.0), isnan(c));
-    c = clamp(c, vec3(0.0), vec3(65000.0));
-    if (kRoot) c = sqrt(c);
+    const vec3 c = from_linear(texelFetch(src, g, 0).rgb);
 #ifdef FX_RGB9E5
     imageStore(dst, g, uvec4(pack_rgb9e5(c), 0u, 0u, 0u));
 #else

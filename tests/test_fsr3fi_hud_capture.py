@@ -57,16 +57,15 @@ bool world_layer_any() { return world_on; }
 bool sharpen_now = false;   // (the Sharpness row: vk_sharpen.h)
 bool sharpen_on() { return sharpen_now; }
 // (the scene's view format: its texture's NVN format, here the same as the image's)
-// (and its swizzle, which upscale_picture reports for the effects: the texture's own, identity)
-enum { NVN_TEXTURE_SWIZZLE_R = 2, NVN_TEXTURE_SWIZZLE_G = 3, NVN_TEXTURE_SWIZZLE_B = 4 };
-struct nvn_texdesc { unsigned swizzle_r = NVN_TEXTURE_SWIZZLE_R, swizzle_g = NVN_TEXTURE_SWIZZLE_G, swizzle_b = NVN_TEXTURE_SWIZZLE_B; };
-struct nvn_tex { int format; nvn_texdesc d{}; };
-struct nvn_view { bool set_swizzle = false; unsigned swz[4]{}; };
+struct nvn_tex { int format; };
+struct nvn_view {};
 constexpr int NVN_SCENE = 7;
-bool swap_rb = false;   // (the scene's texture with red and blue swapped)
+// (and whether its sampled view moves the colour channels, which upscale_picture reports for the effects: vk_texture.cpp's,
+// tests/test_fx_rgb9e5.py checks it; here the scene's texture with red and blue swapped or not)
+bool swap_rb = false;
+bool texture_sampled_moves_rgb(const Texture* tex, const nvn_tex* t, const nvn_view*) { return tex && t && swap_rb; }
 bool texture_of(int id, nvn_tex* t, nvn_view*, bool* has_view) {
     *t = {id == 1 ? NVN_SCENE : 0};
-    if (swap_rb) t->d.swizzle_r = NVN_TEXTURE_SWIZZLE_B, t->d.swizzle_b = NVN_TEXTURE_SWIZZLE_R;
     *has_view = false;
     return id == 1;
 }

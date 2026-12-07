@@ -419,7 +419,7 @@ def check_wiring(c):
     c.true("Mods tab: a mod's page lists its screen effects, each with the player's switch (the renderer's fx_player_set)",
            '<Section title={t("Screen effects")}>' in tab and 'edit("effect", {' in tab and "fx_player_set(" in menu)
     c.true("Mods tab: an effect's help gives its GPU time", 't("{ms} ms of the GPU a frame.", { ms: ' in tab)
-    for src, header in (("fx.vert", "fx_vert_spv.h"), ("fx_load.comp", "fx_load_comp_spv.h"),
+    for src, header in (("fx.vert", "fx_vert_spv.h"), ("fx_load.comp", "fx_load_comp_spv.h"), ("fx_load.comp", "fx_load32_comp_spv.h"),
                         ("fx_store.comp", "fx_store_comp_spv.h"), ("fx_store.comp", "fx_store_rgba_comp_spv.h"),
                         ("fx_store.comp", "fx_store_e5_comp_spv.h"),
                         ("fx_copy.frag", "fx_copy_frag_spv.h")):
@@ -440,6 +440,7 @@ def check_headers(glslang, tmp, c):
     vk = ROOT / "gpu/vk/shaders"
     for src, header, vn, extra in (("fx.vert", "fx_vert_spv.h", "FX_VERT_SPV", []),
                                    ("fx_load.comp", "fx_load_comp_spv.h", "FX_LOAD_COMP_SPV", []),
+                                   ("fx_load.comp", "fx_load32_comp_spv.h", "FX_LOAD32_COMP_SPV", ["-DFX_LOAD32"]),
                                    ("fx_store.comp", "fx_store_comp_spv.h", "FX_STORE_COMP_SPV", []),
                                    ("fx_store.comp", "fx_store_rgba_comp_spv.h", "FX_STORE_RGBA_COMP_SPV", ["-DFX_RGBA16F"]),
                                    ("fx_store.comp", "fx_store_e5_comp_spv.h", "FX_STORE_E5_COMP_SPV", ["-DFX_RGB9E5"]),

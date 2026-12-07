@@ -98,11 +98,16 @@ built (the `gen-shaders` crate), and the system mods' trust hash covers them ([s
 - They run only where the game draws its 3D scene through the gameplay upscale: not over menus, movies or loading
   screens (`info().state` is `waiting` there).
 - **`beforeUpscale` at every Render resolution.** With the game's own tone map the game keeps the scene as RGB9E5 bits
-  in its image, and its upscale reads them so (seen at Auto, 100%, 75% and the fixed shares, with every upscaler): the
-  renderer reads those bits for your shader and packs them again after it, so you see the same linear colour. It is
-  **not reached** on a GPU whose upscale network does not translate (the renderer's own stand-in then draws it), nor
-  with Native HDR's PsychoV35 scene and the game's own upscaler. `info()` says `unsupported` with the reason, and the
-  effect runs when the path changes. `afterUpscale` has no such limit.
+  in its image, and its upscale reads them so (seen in runs with the game's own upscaler at Auto, 100%, 75%, 67% and 50%,
+  DLSS and FSR 3.1 at 67%, and Off at 75%): the renderer reads those bits for your shader and packs them again after it,
+  so you see the same linear colour, and an effect that returns what it samples leaves the picture as it was. Your
+  shader's picture there is in full floats where the GPU has them (RGBA32F; half floats elsewhere, which can lose the
+  darkest values). Where the renderer cannot write that input back (a GPU that lacks the formats), `info()` says
+  `unsupported` with the reason.
+- **Where `beforeUpscale` is not reached at all**: on a GPU whose upscale network does not translate (the renderer's
+  own stand-in then draws the upscale), and with Native HDR's PsychoV35 scene and the game's own upscaler. The effect
+  is never offered the picture there, so `info()` says `waiting`, with no reason, as on a menu; it runs when the path
+  changes. `afterUpscale` has no such limit.
 
 ## The scene's depth
 

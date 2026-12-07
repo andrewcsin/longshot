@@ -1618,6 +1618,62 @@ actors.guarded.on((e) => {
     assert_eq!(t.status, Status::Passed, "{r:#?}");
 }
 
+/// An actor the mod spawned (its id given by the game as it is made) can be what dealt a blocked hit: the link to it
+/// names its handle by that id, so the block names it.
+#[test]
+fn a_blocked_hit_names_an_actor_the_mod_spawned() {
+    let s = Scratch::new("guarded-spawned");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/gs", "name": "GS", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["actors.read", "actors.spawn", "state.read"], "multiplayer": "all",
+  "requires": ["actors.guarded", "actors.spawn", "game.mapLoaded"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import actors from "longshot/actors";
+import { mapLoaded } from "longshot/game";
+import log from "longshot/log";
+mapLoaded.on(async () => {
+  const key = await actors.spawn({ type: "Enemy_Octorok", position: { x: 0, y: 0, z: 6 } });
+  log.info(`spawned ${key !== null}`);
+});
+const named = (key) => (key === null ? "none" : actors.list().find((a) => a.key === key)?.type ?? "unlisted");
+actors.guarded.on((e) => {
+  log.info(`${e.type} ${e.sourceKind} source=${named(e.sourceKey)} owner=${named(e.ownerKey)}`);
+});
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "a spawned Octorok as what dealt a block, and as a rock's owner": async (game, assert) => {
+    game.enterMap("HyruleField_Child").setPlayer({ position: { x: 0, y: 0, z: 0 } });
+    await game.frames(1);
+    game.enterMap("KokiriForest_Child");
+    await game.frames(130);
+    const [o] = game.spawned.live;
+    assert.equal(o.type, "Enemy_Octorok");
+    game.setActor("rock", { type: "Octorok_Rock" });
+    await game.frames(1);
+    game.guard({ source: o.testKey });
+    game.guard({ source: "rock", owner: o.testKey });
+    await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text).filter((t) => t.startsWith("Player")), [
+      "Player other source=Enemy_Octorok owner=Enemy_Octorok",
+      "Player other source=Octorok_Rock owner=Enemy_Octorok",
+    ]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "a spawned Octorok as what dealt a block, and as a rock's owner");
+    assert_eq!(t.status, Status::Passed, "{r:#?}");
+}
+
 /// `actors.guarded` (order 32) fires after the frame's other events, as its order says: after `damaged` (11) and
 /// `songPlayed` (29) of the same frame.
 #[test]

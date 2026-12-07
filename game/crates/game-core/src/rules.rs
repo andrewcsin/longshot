@@ -980,8 +980,15 @@ fn owner_of(a: u64, serial: u32, reads: Reads) -> Option<(u64, u32)> {
 /// [`Reads::Copied`]) read their links so. Any thread.
 #[must_use]
 pub fn link_source(link: u64, reads: Reads) -> HitSource {
+    source_of(link_state(link, reads), reads)
+}
+
+/// [`link_source`] from a link already resolved ([`link_state`]): for a caller that also needs the link's state (a
+/// block tells "no attacker" from it).
+#[must_use]
+pub fn source_of(state: Linked, reads: Reads) -> HitSource {
     let mut out = HitSource::default();
-    let Linked::Actor { actor: a, serial } = link_state(link, reads) else { return out };
+    let Linked::Actor { actor: a, serial } = state else { return out };
     out.source = a;
     out.source_serial = serial;
     out.source_type = actor_type_hash(a, reads).unwrap_or(0);

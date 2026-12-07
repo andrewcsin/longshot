@@ -1150,6 +1150,10 @@ impl World {
             host_sys::fake::write(a.address + la::ROT.offset(), &rot);
             host_sys::fake::write_u32(a.address + ls2::ACTOR_STATE.offset(), ls2::STATE_IN_MAP);
             host_sys::fake::write_u32(a.address + ls2::ACTOR_ID.offset(), self.serial);
+            // (its handle names it by the same id, as the game's handles do: a link to it is checked against both)
+            if let Some(handle) = game_core::layout::attach::ACTOR_HANDLE.read(a.address) {
+                host_sys::fake::write_u32(handle + game_core::layout::attach::HANDLE_ID.offset(), self.serial);
+            }
             host_sys::fake::write_u64(ask.request + 0x20, a.address);
             host_sys::fake::write_u32(ask.request + ls2::REQUEST_STATE.offset(), ls2::REQUEST_MADE);
             self.spawns.push((key, ask.name.clone(), None));

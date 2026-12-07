@@ -433,7 +433,7 @@ Radeon RX 7800 XT, 2026-12-05):
   Master Sword (19) read `player`, source `Weapon_Sword_Master`, owner `Player`; his shield on a Wolfos's blow (5)
   `other`, source and owner `Enemy_Wolfos`; his shield or Nayru's Love on an Octorok's rock (3) `other`, source
   `ScrubDeku_DekuNut`, owner `Enemy_Octorok`; Nayru's Love on a Tektite (4) `other`, source and owner
-  `Enemy_Tektite_Blue`. Not run: a hit with no attacker at a block (an empty link, read as `other` with no source), a
+  `Enemy_Tektite_Blue`. Not run: a hit with no attacker at a block (an empty link: its id all ones, or no handle; read as `other` with no source), a
   stale link (unknown), Linux.
 - Not told: what it was dealt with. At every block of the logging runs the defender's external damage (its attacker
   link, its hit and its kinds of damage) was empty, so `damageType` has nothing fresh to read there.

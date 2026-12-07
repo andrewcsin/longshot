@@ -70,9 +70,12 @@ pub fn read(record: u64, hit: u64) -> Option<Guard> {
     let flags = layout::HIT_GUARD_FLAGS.read(hit)?;
     // (who dealt it: the hit's link to what hit, read now, while the game still holds the hit)
     // (copies: the attacker and its creator may be gone and their pages given back; the hit itself the game holds)
+    // (one resolution of the link decides both who dealt it and whether the game named no one: empty, an id all ones or
+    // no handle, is `other`; stale or unreadable is unknown)
     let link = hit.checked_add(layout::HIT_SOURCE_AT)?;
-    let s = rules::link_source(link, Reads::Copied);
-    let from = rules::blow_kind(&s, rules::link_empty(link, Reads::Copied));
+    let state = rules::link_state(link, Reads::Copied);
+    let s = rules::source_of(state, Reads::Copied);
+    let from = rules::blow_kind(&s, state == rules::Linked::Empty);
     Some(Guard {
         target,
         guard_type,
@@ -296,14 +299,25 @@ mod tests {
         fake::write_u32(hit + layout::HIT_GUARDED.offset(), 2);
         fake::write(hit + layout::HIT_GUARD_FLAGS.offset(), &[0]);
         let shield = read(life + layout::RECORD_IN_LIFE, hit);
-        assert_eq!(shield, Some(Guard { target: life, guard_type: 3, ..Guard::default() }), "a shield's block");
+        let blow = Guard { target: life, guard_type: 3, from: Some(SourceKind::Other), ..Guard::default() };
+        assert_eq!(shield, Some(blow), "a shield's block (its link zeroed: no attacker named)");
         fake::write(hit + layout::HIT_GUARD_FLAGS.offset(), &[layout::NAYRUS_LOVE]);
         assert_eq!(read(life + layout::RECORD_IN_LIFE, hit).map(|g| g.nayrus_love), Some(true), "Nayru's Love's");
-        // (who dealt it: a link set but unreadable is unknown, the block still told; an empty one is no attacker)
-        assert_eq!(shield.map(|g| (g.source, g.owner, g.from)), Some((0, 0, None)), "an unreadable link");
-        fake::write_u32(hit + layout::HIT_SOURCE_AT + crate::layout::rules::LINK_ID.offset(), u32::MAX);
-        let none = read(life + layout::RECORD_IN_LIFE, hit);
-        assert_eq!(none.map(|g| (g.source, g.owner, g.from)), Some((0, 0, Some(SourceKind::Other))), "empty");
+        // (who dealt it, the block told either way: a link with no handle or an id all ones names no attacker,
+        // `other`; one set but stale or unreadable is unknown)
+        use crate::layout::rules as lr;
+        let at = |g: Option<Guard>| g.map(|g| (g.source, g.owner, g.from));
+        let link = hit + layout::HIT_SOURCE_AT;
+        assert_eq!(at(shield), Some((0, 0, Some(SourceKind::Other))), "a zeroed link: no handle, no attacker");
+        fake::write_u32(link + lr::LINK_ID.offset(), u32::MAX);
+        assert_eq!(at(read(life + layout::RECORD_IN_LIFE, hit)), Some((0, 0, Some(SourceKind::Other))), "id all ones");
+        fake::write_u32(link + lr::LINK_ID.offset(), 5);
+        fake::write_u64(link + lr::LINK_HANDLE.offset(), 0x2000_0000);
+        assert_eq!(at(read(life + layout::RECORD_IN_LIFE, hit)), Some((0, 0, None)), "a handle that can't be read");
+        let handle = hit + 0x80;
+        fake::write_u64(link + lr::LINK_HANDLE.offset(), handle);
+        fake::write_u32(handle + lr::HANDLE_ID.offset(), 6);
+        assert_eq!(at(read(life + layout::RECORD_IN_LIFE, hit)), Some((0, 0, None)), "a stale link: another's handle");
         fake::write_u32(hit + layout::HIT_GUARD_TYPE.offset(), 9);
         assert_eq!(read(life + layout::RECORD_IN_LIFE, hit).map(|g| g.guard_type), Some(9), "the value at the entry");
         assert_eq!(read(0x10, hit), None, "no life component under the record");

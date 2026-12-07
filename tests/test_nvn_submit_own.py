@@ -45,7 +45,8 @@ fixture replays the queue when a case says, as the render thread does behind the
     walk of the dead list once the mark settled, though the replay has not moved since.
   - unheld: HOS_NVN_DEFER_COPY=0, the arrays rewritten while the first submission waits: the second rewrites the recording in
     place without holding it, so after its push it does not read the recording's mark (counted by the fixture): a release once
-    the replay passed both could have let it go, as on main, where the push is a submit's last access.
+    the replay passed both could have let it go, as on main, where the push is a submit's last access. Nor is the recording
+    taken for a copy of its own: once the replay passed both, a walk of the dead list lets nothing go.
   - unheld-twice: HOS_NVN_DEFER_COPY=0, the arrays rewritten while the first submission waits, then one submission names the
     recording twice: the first rewrites it in place without holding it, the second then finds the arrays it has and holds it.
     The submission marks it at that second one, so no token stays on it (a released recording would be kept forever).
@@ -79,7 +80,7 @@ Broken builds, one per change, each must fail its case: a recording another subm
 (concurrent-same); the submit's lock left out (concurrent-write); how far the replay is read under that lock (resubmit); a
 game's recording let go at its release's after alone (release-held, release-submitting, release-pushed); a dead recording whose
 mark had not settled looked at again only once the replay moves (release-pushed); a recording twice in a submission marked at
-both (twice); a recording rewritten in place without its token marked (unheld); an earlier occurrence rewritten in place
+both (twice); a recording rewritten in place without its token marked, or let go as a copy (unheld); an earlier occurrence rewritten in place
 without its token taken for the marked one (unheld-twice); the copies not let go at a submission that makes one (concurrent); the inlined bind charged its
 whole record (inline); a first submit's binds not resolved (first); every handle's recording marked, a copy's too (settle); a copy's submission marking its recording (copied); a held mark read as outstanding while anything is held (held-settle) or as the last flush's (held-behind); the bind after a release not noted, let go while still
 bound, or kept after a null bind (program-released); a program bound at its release not noted, or a null bind not recorded
@@ -585,7 +586,12 @@ int main(int argc, char **argv) {
         CHECK(fx_job(1, &n)[0] == r, "FAIL: the second submission replays a copy, though HOS_NVN_DEFER_COPY=0");
         CHECK(fx_late_marks() == 0, "FAIL: own: the second submission read the recording's mark after its push though it did not "
               "hold it (%ld times): a release once the replay passed both could have let it go", fx_late_marks());
-        if (!fails) std::printf("PASS: %s: a recording rewritten in place without its token is not read after the push\n", k);
+        replay_job(0);
+        replay_job(1);
+        fx_free_dead();   // (the replay passed both: a copy would go now, the game's recording must not)
+        CHECK(fx_frees == 0, "FAIL: own: the game's recording, rewritten in place without its token, was let go as a copy once the "
+              "replay passed it (%d let go)", fx_frees);
+        if (!fails) std::printf("PASS: %s: a recording rewritten in place without its token is not read after the push, nor let go\n", k);
         return fails ? 1 : 0;
     }
     if (!std::strcmp(k, "unheld-twice")) {   // (HOS_NVN_DEFER_COPY=0: twice in one submission, the first not held)
@@ -893,6 +899,10 @@ BROKEN = [
     ("if (!first) continue;", "(void)first;", ["twice"]),
     ("first &= made[j] || own[j] != own[i];", "first &= made[j] == 1 || own[j] != own[i];", ["unheld-twice"]),
     ("        *made = 2;\n", "", ["unheld"]),
+    ("any |= made[i] == 1;\n    if (!any) return;\n    AcquireSRWLockExclusive(&copy_lock);\n    free_dead_copies(1);\n"
+     "    for (int i = 0; i < n; i++)\n        if (made[i] == 1) dead_copy_add",
+     "any |= made[i];\n    if (!any) return;\n    AcquireSRWLockExclusive(&copy_lock);\n    free_dead_copies(1);\n"
+     "    for (int i = 0; i < n; i++)\n        if (made[i]) dead_copy_add", ["unheld"]),
     ("        if (made[i]) continue;   /* (a copy's, or not held: its recording is not read again after the push) */\n", "",
      ["copied", "unheld"]),
     ("    free_dead_copies(1);\n", "", ["concurrent"]),

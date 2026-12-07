@@ -576,9 +576,11 @@ mod imp {
     }
 
     /// [`tree_resident`] for a compiler: None when no child of `pid` is counted, even in a list read just now (the
-    /// driver alone, before its compiler started or after it ended, is no reading of the compile's peak).
+    /// driver alone, before its compiler started or after it ended, is no reading of the compile's peak). It sums
+    /// each process's peak committed memory, not its working set: Windows trims working sets when the memory runs
+    /// low, and a peak learnt from a trimmed reading would let the gate admit too many compilers next build.
     pub(super) fn compiler_resident(pid: u32) -> Option<u64> {
-        compiler_sum(pid, &list(pid), held)
+        compiler_sum(pid, &list(pid), held_peak)
     }
 
     /// [`tree_sum`] only when it counts a child of `pid` (one listed but ended since, or not its own, is none).
@@ -643,6 +645,18 @@ mod imp {
 
     /// A process's working set and when it was made (FILETIME's 100 ns ticks), for [`tree`].
     fn held(pid: u32) -> Option<(u64, u64)> {
+        counted(pid, |c| c.WorkingSetSize)
+    }
+
+    /// As [`held`], with the most committed memory the process has had (its peak, which trimming does not lower).
+    fn held_peak(pid: u32) -> Option<(u64, u64)> {
+        counted(pid, |c| c.PeakPagefileUsage)
+    }
+
+    fn counted(
+        pid: u32,
+        pick: impl Fn(&windows_sys::Win32::System::ProcessStatus::PROCESS_MEMORY_COUNTERS) -> usize,
+    ) -> Option<(u64, u64)> {
         use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
         use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
         use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -663,7 +677,7 @@ mod imp {
         // SAFETY: the handle opened above, closed once.
         unsafe { CloseHandle(h) };
         let made = (u64::from(made.dwHighDateTime) << 32) | u64::from(made.dwLowDateTime);
-        (ok && timed).then_some((c.WorkingSetSize as u64, made))
+        (ok && timed).then_some((pick(&c) as u64, made))
     }
 
     pub(super) fn lower_priority() -> bool {
@@ -1085,7 +1099,7 @@ mod tests {
     #[test]
     #[ignore = "a helper: a_tree_reading_counts_what_a_descendant_holds runs it"]
     fn tree_holder() {
-        use std::io::Read;
+        use std::io::{BufRead, Read};
         match std::env::var(ROLE).as_deref() {
             Ok("parent") => {
                 // (the holder gets this process's input and output: its input ending ends it, then this one)
@@ -1097,8 +1111,11 @@ mod tests {
                 // (every byte written, so every page is in the working set)
                 let held = std::hint::black_box(vec![1u8; HOLD_MB << 20]);
                 println!("holding");
-                let _ = std::io::stdin().read_to_end(&mut Vec::new());
+                // (a line lets it go: it lives on without the memory, as a trimmed compiler)
+                let _ = std::io::stdin().lock().read_until(b'\n', &mut Vec::new());
                 drop(held);
+                println!("released");
+                let _ = std::io::stdin().read_to_end(&mut Vec::new());
             }
             _ => {}
         }
@@ -1123,6 +1140,31 @@ mod tests {
         drop(parent.stdin.take());
         parent.wait().unwrap();
         assert!(read.is_some_and(|b| b >= (HOLD_MB as u64) << 20), "the parent's tree holds the child's: {read:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_compiler_s_reading_keeps_the_peak_after_its_memory_is_given_back() {
+        use std::io::{BufRead, Write};
+        let mut parent = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["sys::tests::tree_holder", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+            .env(ROLE, "parent")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = std::io::BufReader::new(parent.stdout.take().unwrap()).lines();
+        assert!(lines.any(|l| l.is_ok_and(|l| l.trim_end().ends_with("holding"))), "the holder holds its memory");
+        let mut stdin = parent.stdin.take().unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+        assert!(lines.any(|l| l.is_ok_and(|l| l.trim_end() == "released")), "the holder gave it back");
+        let read = compiler_resident(parent.id());
+        let now = tree_resident(parent.id());
+        drop(stdin);
+        parent.wait().unwrap();
+        assert!(read.is_some_and(|b| b >= (HOLD_MB as u64) << 20), "the peak outlives the memory held: {read:?}");
+        assert!(now.is_some_and(|b| b < (HOLD_MB as u64) << 20), "what it holds now is lower: {now:?}");
     }
 
     #[cfg(windows)]

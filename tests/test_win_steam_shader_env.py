@@ -223,9 +223,10 @@ def main():
                 return dict(line.split("=", 1) for line in out.stdout.splitlines()), out.stderr
 
             base = scrub_env(os.environ)
+            base["LOCALAPPDATA"] = str(tmp / "local")
 
             # Case 1: Full Steam launch -> drops Fossilize and all Steam NVIDIA cache overrides
-            steam_path = r"C:\Program Files (x86)\Steam\steamapps\shadercache\3383754356\nvidiav1"
+            steam_path = str(tmp / "empty" / "shadercache" / "3383754356" / "nvidiav1")
             got, _ = run(dict(
                 base,
                 SteamAppId="3383754356",
@@ -294,6 +295,79 @@ def main():
                 problems.append("case5 Fossilize-only Steam launch did not disable Fossilize: %r" % got)
             if "Fossilize" not in got["SAID"] or "GLCache" in got["SAID"]:
                 problems.append("case5 Fossilize-only Steam launch SAID wrong: %r" % got["SAID"])
+
+            # A Steam-only player may have no prepared default cache. Preserve the entire
+            # override set, including read-only names, while disabling Fossilize.
+            steam_dir = tmp / "steamapps" / "shadercache" / "123" / "nvidiav1"
+            (steam_dir / "GLCache").mkdir(parents=True)
+            cache = steam_dir / "GLCache" / "steamapp_shader_cache0.bin"
+            with cache.open("wb") as f:
+                f.truncate(512 * 1024 * 1024)
+            env = dict(base, SteamAppId="123", ENABLE_VK_LAYER_VALVE_steam_fossilize_1="1",
+                       __GL_SHADER_DISK_CACHE_PATH=str(steam_dir),
+                       __GL_SHADER_DISK_CACHE_APP_NAME="steamapp_shader_cache0",
+                       __GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME="steamapp_merged_shader_cache")
+            got, _ = run(env)
+            for pfx in ("CRT_", "WIN_"):
+                for var in ("__GL_SHADER_DISK_CACHE_PATH", "__GL_SHADER_DISK_CACHE_APP_NAME",
+                            "__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME"):
+                    if got[pfx + var] != env[var]:
+                        problems.append("warm Steam cache: %s%s was not preserved" % (pfx, var))
+                if got[pfx + "DISABLE_VK_LAYER_VALVE_steam_fossilize_1"] != "1":
+                    problems.append("warm Steam cache: Fossilize still enabled")
+            nested = steam_dir / "GLCache" / "nested"
+            nested.mkdir()
+            nested_cache = nested / "entry.bin"
+            cache.rename(nested_cache)
+            got, _ = run(env)
+            if got["WIN___GL_SHADER_DISK_CACHE_PATH"] != str(steam_dir):
+                problems.append("nested warm Steam cache was not preserved")
+            nested_cache.rename(cache)
+            # A partial Steam cache must not hide the prepared default cache.
+            default_dir = tmp / "local" / "NVIDIA" / "GLCache"
+            default_dir.mkdir(parents=True)
+            prepared = default_dir / "prepared.bin"
+            with prepared.open("wb") as f:
+                f.truncate(512 * 1024 * 1024)
+            cache.write_bytes(b"partial")
+            got, _ = run(env)
+            for pfx in ("CRT_", "WIN_"):
+                if got[pfx + "__GL_SHADER_DISK_CACHE_PATH"] != "(unset)":
+                    problems.append("partial Steam cache hides prepared cache: %s" % pfx)
+            prepared.unlink()
+            cache.unlink()
+            got, _ = run(env)
+            if got["WIN___GL_SHADER_DISK_CACHE_PATH"] != "(unset)":
+                problems.append("removed Steam cache still keeps overrides")
+
+            # An app-name-only override uses the default folder but a different file.
+            default_dir = tmp / "local" / "NVIDIA" / "GLCache"
+            default_dir.mkdir(parents=True, exist_ok=True)
+            named_cache = default_dir / "steamapp_shader_cache0.bin"
+            named_cache.write_bytes(b"warm")
+            got, _ = run(dict(base, __GL_SHADER_DISK_CACHE_APP_NAME="steamapp_shader_cache0"))
+            if got["WIN___GL_SHADER_DISK_CACHE_APP_NAME"] != "steamapp_shader_cache0":
+                problems.append("warm Steam app-name cache was not preserved")
+            named_cache.unlink()
+            got, _ = run(dict(base, __GL_SHADER_DISK_CACHE_APP_NAME="steamapp_shader_cache0"))
+            if got["WIN___GL_SHADER_DISK_CACHE_APP_NAME"] != "(unset)":
+                problems.append("removed app-name cache still keeps override")
+
+            # Each read-only name is a separate cache, including the second name.
+            ro_cache = default_dir / "steamapp_b.bin"
+            ro_cache.write_bytes(b"warm")
+            for var in ("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME", "__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME_2"):
+                ro_env = dict(base, **{var: "steamapp_a;steamapp_b"})
+                got, _ = run(ro_env)
+                for pfx in ("CRT_", "WIN_"):
+                    if got[pfx + var] != ro_env[var]:
+                        problems.append("read-only list cache was not preserved: %s%s" % (pfx, var))
+                ro_cache.unlink()
+                got, _ = run(ro_env)
+                if got["WIN_" + var] != "(unset)":
+                    problems.append("empty read-only list still keeps override: %s" % var)
+                ro_cache.write_bytes(b"warm")
+            ro_cache.unlink()
 
     if problems:
         raise SystemExit("FAIL:\n- " + "\n- ".join(problems))

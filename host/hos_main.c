@@ -38,7 +38,6 @@ void hos_tracy_start(void) {
 #include "ws_floor.h"        /* (the game's memory kept in RAM: HOS_WS_FLOOR_MB) */
 #include "../gpu/vk/vk_api.h"
 #include "longshot_profile.h"
-#include "steam_shader_env.h"
 #include <errno.h>
 #include <math.h>
 #include <stdio.h>
@@ -66,6 +65,7 @@ const char *hos_version(void);   /* (host/version.c: the one file builder/crates
 #include <sys/syscall.h>
 #include <sys/stat.h>
 #endif
+#include "steam_shader_env.h"
 #include "hos_atomic_file.h"   /* (the files the saves' move copies, saves-moved.txt and the stand-ins' clean-up: whole or not at all) */
 /* (linux) the separator of the paths the executable's folder is joined with */
 #ifdef _WIN32
@@ -507,10 +507,8 @@ static void win_unset_env(const char *name) {
     char buf[128];
     if (snprintf(buf, sizeof buf, "%s=", name) < (int)sizeof buf) _putenv(buf);
 }
-/* (longshot, Windows) Drop Steam's Fossilize layer activation and Steam-injected NVIDIA GLCache
-   overrides before Vulkan loads, so a Steam library launch reuses the prepared NVIDIA GLCache
-   instead of compiling ~42k pipelines from scratch into steamapp_shader_cache0 / .foz.
-   Each NVIDIA variable is classified individually so player-chosen settings stay intact. */
+/* Disable Fossilize before Vulkan loads. Prefer the prepared cache over an empty Steam
+   cache, but keep a populated Steam cache when it may be the only warm copy. */
 static void win_steam_driver_env_choose(void) {
     const SteamShaderEnvPlan plan = steam_shader_env_classify(
         getenv("SteamAppId"),
@@ -520,26 +518,33 @@ static void win_steam_driver_env_choose(void) {
         getenv("__GL_SHADER_DISK_CACHE_APP_NAME"),
         getenv("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME"),
         getenv("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME_2"));
-    const int dropped_nv = steam_shader_env_has_nv_drops(&plan);
-    if (!plan.drop_fossilize && !dropped_nv) return;
+    const int keep_nv = steam_shader_env_has_nv_drops(&plan) && steam_shader_env_keep_nv(&plan);
+    const int dropped_nv = steam_shader_env_has_nv_drops(&plan) && !keep_nv;
+    if (!plan.drop_fossilize && !dropped_nv && !keep_nv) return;
     if (plan.drop_fossilize) {
         SetEnvironmentVariableA("DISABLE_VK_LAYER_VALVE_steam_fossilize_1", "1");
         _putenv("DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1");
         win_unset_env("ENABLE_VK_LAYER_VALVE_steam_fossilize_1");
     }
-    if (plan.drop_nv_path) win_unset_env("__GL_SHADER_DISK_CACHE_PATH");
-    if (plan.drop_nv_app_name) win_unset_env("__GL_SHADER_DISK_CACHE_APP_NAME");
-    if (plan.drop_nv_ro_app_name) win_unset_env("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME");
-    if (plan.drop_nv_ro_app_name_2) win_unset_env("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME_2");
+    if (dropped_nv && plan.drop_nv_path) win_unset_env("__GL_SHADER_DISK_CACHE_PATH");
+    if (dropped_nv && plan.drop_nv_app_name) win_unset_env("__GL_SHADER_DISK_CACHE_APP_NAME");
+    if (dropped_nv && plan.drop_nv_ro_app_name) win_unset_env("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME");
+    if (dropped_nv && plan.drop_nv_ro_app_name_2) win_unset_env("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME_2");
     if (plan.drop_fossilize && dropped_nv) {
         snprintf(driver_env_said, sizeof driver_env_said,
                  "vk: Steam Fossilize layer disabled and Steam NVIDIA shader cache overrides dropped so NVIDIA reuses the prepared GLCache");
+    } else if (plan.drop_fossilize && keep_nv) {
+        snprintf(driver_env_said, sizeof driver_env_said,
+                 "vk: Steam Fossilize layer disabled; NVIDIA cache overrides kept to preserve the Steam cache");
     } else if (plan.drop_fossilize) {
         snprintf(driver_env_said, sizeof driver_env_said,
                  "vk: Steam Fossilize layer disabled (DISABLE_VK_LAYER_VALVE_steam_fossilize_1=1)");
-    } else {
+    } else if (dropped_nv) {
         snprintf(driver_env_said, sizeof driver_env_said,
                  "vk: Steam NVIDIA shader cache overrides dropped so NVIDIA reuses the prepared GLCache");
+    } else {
+        snprintf(driver_env_said, sizeof driver_env_said,
+                 "vk: Steam NVIDIA cache overrides kept to preserve the Steam cache");
     }
     fprintf(stderr, "%s\n", driver_env_said);
 }

@@ -540,9 +540,14 @@ void a64_svc(Ctx *c, uint32_t imm) {
         c->x[0] = R_OK;
         return;
     case 0x2D:   /* UnmapPhysicalMemory(address, size): the pages read as zero if mapped again */
-        /* A zero-length MEM_DECOMMIT at the allocation base frees the entire Windows reservation. */
-        if (!c->x[1]) {
-            c->x[0] = 0xCA01;
+        /* A zero-length MEM_DECOMMIT at the allocation base frees the entire Windows reservation. (longshot) Whole pages only,
+           as Horizon: part of a page would be zeroed or decommitted, and not marked given back (hos_mem.c) */
+        if (c->x[0] & 0xFFF) {
+            c->x[0] = 0xCC01;   /* svc::ResultInvalidAddress */
+            return;
+        }
+        if (!c->x[1] || (c->x[1] & 0xFFF)) {
+            c->x[0] = 0xCA01;   /* svc::ResultInvalidSize */
             return;
         }
         if (!hos_guest_range(c->x[0], c->x[1]) || !hos_output_page_change_begin(c->x[0], c->x[1])) {

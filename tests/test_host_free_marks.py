@@ -179,12 +179,6 @@ int main(void) {
     Ctx c = {{0}};
     const uint64_t a = WIN_BASE + 0x10000, n = 0x8000;   /* (eight pages, above 4 GB: FreeMemoryPages' own branch) */
 
-    /* the first mark in a GB finds no memory for its leaf: no mark lost, every range answers given back */
-    fx_calloc_fail = 1;
-    hos_pages_mark_given_back(a, 0x1000, 1);
-    CHECK(hos_pages_given_back(a + n, 0x1000) && hos_pages_given_back(WIN_BASE, 1));
-    given_lost = 0;                       /* (hos_mem.c's: the checks below start over) */
-
     /* a heap: a smaller one gives back the pages wholly past its end, marked before they are zeroed; a larger one maps them again */
     c.x[0] = 0x8000;
     imp__ZN2nn2os17SetMemoryHeapSizeEm(&c);
@@ -201,6 +195,11 @@ int main(void) {
     c.x[0] = 0x5000;
     imp__ZN2nn2os17SetMemoryHeapSizeEm(&c);
     CHECK(c.x[0] == 0 && !hos_pages_given_back(HOS_HEAP_BASE, 0x5000) && hos_pages_given_back(HOS_HEAP_BASE + 0x5000, 0x3000));
+    c.x[0] = 0x3000;
+    imp__ZN2nn2os17SetMemoryHeapSizeEm(&c);
+    c.x[0] = 0x3800;                      /* (part of a given-back page mapped again: that page is the game's again) */
+    imp__ZN2nn2os17SetMemoryHeapSizeEm(&c);
+    CHECK(c.x[0] == 0 && !hos_pages_given_back(HOS_HEAP_BASE + 0x3000, 0x1000) && hos_pages_given_back(HOS_HEAP_BASE + 0x4000, 0x1000));
 
     /* a free not on page edges gives back the one page wholly in it; a map of no bytes maps no page again */
     stale(a, n);
@@ -294,6 +293,12 @@ int main(void) {
     hos_region_free(r3);
     hos_region_free(r4);
     CHECK(hos_mem_region(lo, 8) == 0);
+
+    /* the first mark in a GB finds no memory for its leaf: no mark lost, every range answers given back from then on */
+    CHECK(!hos_pages_given_back(HOS_HEAP_BASE, 0x1000));   /* (the heap's first page: never given back) */
+    fx_calloc_fail = 1;
+    hos_pages_mark_given_back(1ULL << 30, 0x1000, 1);
+    CHECK(hos_pages_given_back(1ULL << 30, 0x1000) && hos_pages_given_back(HOS_HEAP_BASE, 0x1000));
     printf("PASS: FreeMemoryPages and a freed region zero imported pages in place and mark them written\n");
     printf("PASS: pages given back are known as such (whole pages, marked before the zeros, a heap's tail too) until mapped again\n");
     printf("PASS: the control bridge's memory bound answers a range wholly in one region, and none past it\n");
@@ -331,6 +336,8 @@ int hos_commit(uint64_t addr, uint64_t size) {
     (void)addr, (void)size;
     return commit_ok;
 }
+static int hos_trace;   /* (MapPhysicalMemory's log line) */
+void hos_log(const char *fmt, ...) { (void)fmt; }
 static int VirtualFree(void *p, SIZE_T n, int how) {
     (void)p, (void)n, (void)how;
     decommits++;
@@ -388,6 +395,14 @@ int main(void) {
     CHECK(c.x[0] == 0xCA01);
     CHECK(decommits == 1);
     CHECK(given_calls == 2);              /* (refused: nothing given back) */
+
+    c.x[0] = a + 1, c.x[1] = 0xFFF;       /* (not whole pages: refused, as Horizon, nothing zeroed or given back) */
+    svc(&c, 0x2D);
+    CHECK(c.x[0] == 0xCC01);
+    c.x[0] = a, c.x[1] = 0x1800;
+    svc(&c, 0x2D);
+    CHECK(c.x[0] == 0xCA01);
+    CHECK(decommits == 1 && given_calls == 2 && bytes_are(a, n, 0xAB) && !page_change_active);
 
     /* svc MapPhysicalMemory: the pages mapped again are the game's; a map that failed maps none */
     commit_ok = 0;

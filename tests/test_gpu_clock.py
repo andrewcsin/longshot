@@ -18,15 +18,20 @@ RUN_ALL_ARGS = ["--cxx", "g++"]
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def squash(text):
+    """Text with no spaces at all: a pin's text and the source's compared so, a correct reformatting keeps the pin"""
+    return "".join(text.split())
+
+
 def need(where, text, needles):
     for needle in needles:
-        if needle not in text:
+        if squash(needle) not in squash(text):
             raise SystemExit(where + " no longer has: " + needle)
 
 
 def code_only(text):
-    """Text without its // comments, its spaces as one."""
-    return " ".join(re.sub(r"//[^\n]*", "", text).split())
+    """Text without its comments (// and /* */), its spaces as one."""
+    return " ".join(re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", " ", text, flags=re.S)).split())
 
 
 def body(text, marker):
@@ -42,12 +47,12 @@ def body(text, marker):
 def in_order(where, text, *needles):
     """Each needle in text, each after the one before it"""
     need(where, text, needles)
-    at = 0
+    at, flat = 0, squash(text)
     for n in needles:
-        at = text.find(n, at)
+        at = flat.find(squash(n), at)
         if at < 0:
             raise SystemExit(where + ": not in this order: " + " < ".join(needles) + " (from: " + n + ")")
-        at += len(n)
+        at += len(squash(n))
 
 
 def check_source():
@@ -68,16 +73,19 @@ def check_source():
     span = code_only(body(rules, "struct WaitSpan {"))
     need("WaitSpan", span, ["} while (!word.compare_exchange_weak(old, next, std::memory_order_relaxed, std::memory_order_relaxed));",
                             "if (counted) total.fetch_add(counted, std::memory_order_relaxed);"])
-    if span.count("total.") != 1 or "/*" in span:
-        raise SystemExit("WaitSpan: its total is written other than by its one atomic add")
-    # (gpu_clock_timed: the span's begin, the wait, its end, and nothing else counted: a count of each wait's own time beside
-    # them counts nested waits twice, which the timed checks find only where no thread pauses inside the outer call)
+    if squash(span).count("total") != 2 or "#" in span:   # (its declaration and its add; nothing hidden from the compiler)
+        raise SystemExit("WaitSpan: its total is named other than in its declaration and its one atomic add")
+    # (gpu_clock_timed, whole: the span's begin, the wait, its end, and nothing else; a count of each wait's own time beside
+    # them, by any name, counts nested waits twice, which the timed checks find only where no thread pauses inside the outer
+    # call)
     timed = code_only(body((ROOT / "gpu/vk/vk_gpu_clock.h").read_text(encoding="utf-8"), "int gpu_clock_timed(uint64_t timeout_ns,"))
-    in_order("gpu_clock_timed", timed, "if (!timeout_ns || !gpu_clock_adapting.load(std::memory_order_relaxed)) return wait();",
-             "if (gpu_clock_waits.begin(gpu_clock_now()) < 0) return wait();", "const int r = wait();",
-             "gpu_clock_waits.end(gpu_clock_now());", "return r;")
-    if timed.count("gpu_clock_waits.") != 2 or "total" in timed or "/*" in timed or timed.count("wait()") != 3:
-        raise SystemExit("gpu_clock_timed: no longer the span's begin, the wait and its end alone")
+    whole = """{ if (!timeout_ns || !gpu_clock_adapting.load(std::memory_order_relaxed)) return wait();
+                  if (gpu_clock_waits.begin(gpu_clock_now()) < 0) return wait();
+                  const int r = wait();
+                  gpu_clock_waits.end(gpu_clock_now());
+                  return r; }"""
+    if squash(timed[timed.index("{"):]) != squash(whole):
+        raise SystemExit("gpu_clock_timed: no longer the span's begin, the wait and its end alone: " + timed)
 
     clock = (ROOT / "gpu/vk/vk_gpu_clock.cpp").read_text(encoding="utf-8")
     need("vk_gpu_clock.cpp", clock, ["static_assert(sizeof(Ctx) == 16", "kOpAllocCtx = 1;", "kOpSetStablePstate = 6;",
@@ -99,6 +107,9 @@ def check_source():
              "vkGetPhysicalDeviceProperties2(dev.physical, &p2);", "if (!node.hasRender) {", "power_dpm_force_performance_level",
              "f.level = read_line(path, level, sizeof level)",
              "f.render_thread = replay_render_thread_on();", "const gpu_clock::Choice c = gpu_clock::choose(f);",
+             "const int fd = open(node_path, O_RDWR | O_CLOEXEC);",
+             "if (fd < 0 || fstat(fd, &st) != 0 || !S_ISCHR(st.st_mode) ||"
+             " st.st_rdev != makedev((unsigned)node.renderMajor, (unsigned)node.renderMinor)) {",
              "a.in.op = kOpAllocCtx;", "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {",
              "a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = c.pstate;", "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0) {")
     after = held[held.index("a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = c.pstate;"):]

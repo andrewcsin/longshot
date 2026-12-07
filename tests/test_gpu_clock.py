@@ -255,7 +255,10 @@ def check_source():
     need("vk_gpu_clock.cpp", clock, ["constexpr size_t kLevelPath = 96, kNodePath = 48;",
                                      'static_assert(kLevelPath >= sizeof "/sys/dev/char/4294967295:4294967295/device/'
                                      'power_dpm_force_performance_level" && kNodePath >= sizeof "/dev/dri/renderD4294967295",'])
-    need("DrmIo", io, ["std::array<char, kLevelPath> path;", "static int64_t now() { return gpu_clock_now(); }","return gpu_clock_waits.total.load(std::memory_order_relaxed);", "return read_line(path.data(), out, n);",
+    # (the thread's clock and the waits' total in ns, 64 bits, with their types: a total narrowed goes back past 2^31 ns)
+    need("DrmIo", io, ["std::array<char, kLevelPath> path;", "static int64_t now() { return gpu_clock_now(); }",
+                       "static int64_t waited() { return gpu_clock_waits.total.load(std::memory_order_relaxed); }",
+                       "return read_line(path.data(), out, n);",
                        "q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;",
                        "if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0) return true; err = errno; return false;"])
 

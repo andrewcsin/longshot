@@ -3446,8 +3446,9 @@ uint64_t stamp_address(const Pool& p, uint64_t guest, bool use = false) {   // (
 // merge from it, the block's stamps all read "not written since". So a block made again filled with that (back - 1) and
 // read from back (its since, page_since and last use + 1, the most of them) has the history the one let go had, if no
 // diff write-back of its pages went unstamped in between: stamp_come_back makes it again before the first one is recorded,
-// and stamp_block_make before then (a block made ahead, a late page's own) keeps it as well. Dropped with its pool or its
-// shadow, as main drops the block
+// and stamp_block_make before then (a block made ahead, a late page's own) keeps it as well. So that it can come back, its
+// 64 KB are kept from other pools' blocks while it is let go (stamp_block_make), and room is kept for it when it goes
+// (stamp_blocks_reclaim). Dropped with its pool or its shadow, as main drops the block
 struct StampLetGo { VkBuffer shadow; uint64_t back; };
 std::unordered_map<uint64_t, std::unordered_map<uint64_t, StampLetGo>> stamp_let_go;   // (pool's lo -> key ->; pools_mu)
 size_t stamp_let_go_n = 0;   // (the keys in it)
@@ -3517,10 +3518,11 @@ enum class StampMake { own, ahead, back };   // (a late page's own block; one ma
 // (pools_mu held) room for one more block in the budget, the blocks let go and not destroyed yet counted. For a late
 // page's own block at the full budget, the idle blocks let go when that makes room (RX_VK_LATE_STAMPS_RECLAIM): the room
 // is there once stamps_reap destroys them. Not for a block made ahead (stamp_blocks_around's): it lets none go, as before.
-// A block let go coming back at a write-back (stamp_come_back) has room past the budget, up to as much again: its
-// history is lost if it is not made then, and a late page's own block at the budget lets the excess go as it goes idle
+// A block let go coming back at a write-back (stamp_come_back) has the room kept for it when it went, past the budget if
+// need be (stamp_blocks_reclaim: the blocks, the ones let go not destroyed yet and the ones to come back within twice the
+// budget), and a late page's own block at the budget lets the excess go as it goes idle
 bool stamp_room(StampMake kind) {
-    if (kind == StampMake::back) return stamp_bytes + stamp_dying + kStampBlock <= 2 * kStampMax;
+    if (kind == StampMake::back) return true;   // (its room kept: stamp_blocks_reclaim)
     if (stamp_bytes + stamp_dying + kStampBlock <= kStampMax) return true;
     if (late_stamps_reclaim_on() && kind == StampMake::own && stamp_bytes + kStampBlock > kStampMax)
         stamp_blocks_reclaim();   // (else: room coming)
@@ -3528,7 +3530,10 @@ bool stamp_room(StampMake kind) {
 }
 bool stamp_block_make(Pool& p, uint64_t guest, StampMake kind = StampMake::own) {
     const uint64_t key = guest >> kStampShift;
-    if (!p.shadow || stamp_blocks.count(key) || !stamp_room(kind)) return false;
+    if (!p.shadow || stamp_blocks.count(key)) return false;
+    for (const auto& [lo, keys] : stamp_let_go)   // (64 KB let go from another pool: kept for its block to come back)
+        if (lo != p.lo && keys.count(key)) return false;
+    if (!stamp_room(kind)) return false;
     StampBlock b;
     if (!create_device_buffer(kStampBlock, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                                                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, b.buf, b.alloc))
@@ -3609,7 +3614,8 @@ uint64_t late_pages_min_fix = UINT64_MAX;
 // once the recordings so far are done (a write-back recorded before may still stamp them); the rest of the idle ones stay
 // for the next looks. None that a late page's fix reads before it is done (not recorded yet, or its recording not done),
 // and none when too few are idle to make room within the budget (past it by blocks come back, stamp_come_back: as many
-// more, a batch a look). Only for a late page's own block, at the full budget: the blocks made ahead let none go, so no
+// more, a batch a look), nor more than room is kept for to come back: the blocks, the ones let go not destroyed yet and
+// the ones to come back within twice the budget (none when it is taken: they stay, as on main). Only for a late page's own block, at the full budget: the blocks made ahead let none go, so no
 // block a capture could merge from goes for one made ahead, nor before the budget is full. True when one went. No look
 // before stamp_reclaim_next, the first recording a block can be idle in, nor again in a recording whose look came short.
 // Nor one used after stamp_taken_done: a capture not taken yet may merge from its stamps (looked at again in the next
@@ -3640,11 +3646,15 @@ bool stamp_blocks_reclaim() {
     const bool kept = idle.size() < found;
     const size_t need = stamp_bytes + kStampBlock > kStampMax ? (size_t)((stamp_bytes + kStampBlock - kStampMax) / kStampBlock)
                                                               : 0;   // (more than one past the budget: blocks come back)
-    if (idle.size() < need) {   // (too few to make room: none let go for nothing)
+    // (room for each one let go to come back, stamp_come_back's: within twice the budget with the blocks, the ones let go
+    // not destroyed yet and the ones let go before)
+    const uint64_t held = stamp_bytes + stamp_dying + stamp_let_go_n * kStampBlock;
+    const size_t room = held < 2 * kStampMax ? (size_t)((2 * kStampMax - held) / kStampBlock) : 0;
+    if (idle.size() < need || !room) {   // (too few to make room, or none could come back: none let go for nothing)
         stamp_short_value = mem_rec_value;
         return false;
     }
-    const size_t n = std::min(idle.size(), kStampBatch);   // (the oldest first; the rest idle still, for the next looks)
+    const size_t n = std::min({idle.size(), kStampBatch, room});   // (the oldest first; the rest idle still, for the next looks)
     std::nth_element(idle.begin(), idle.begin() + (ptrdiff_t)(n - 1), idle.end());
     // (destroyed once the newest recording begun is done: after a held present's, which goes back to its older value, the
     // parts replayed past it may stamp the block)
@@ -3673,8 +3683,8 @@ bool stamp_blocks_reclaim() {
 // filled in cmd (its full barrier before the pass: the caller's), so the write-back stamps it and a capture taken before
 // that write-back is done merges from it, its CPU words as they were at its submit (with no stamps it would wait and
 // have the page copied again from guest memory, the CPU's words of a later frame in it). Past the budget if need be
-// (stamp_room's StampMake::back). The block's address for guest's stamp, or 0: not one let go, or not made (another
-// pool's block has its 64 KB, another shadow since, no room or no memory), its history then dropped, as a block never made
+// (stamp_room's StampMake::back: its room kept). The block's address for guest's stamp, or 0: not one let go, or not made
+// (another shadow since, or no memory for its buffer), its history then dropped, as a block never made
 uint64_t stamp_come_back(Pool& p, uint64_t guest, VkCommandBuffer cmd) {
     const auto pit = stamp_let_go.find(p.lo);
     if (pit == stamp_let_go.end()) return 0;
@@ -4194,7 +4204,7 @@ void late_fix_emit() {
              "a capture), waited as before: %lld no pool, %lld no stamps or shadow yet, %lld stamps too new, %lld "
              "whole copies, %lld in place or unknown, %lld a page's earlier fix not recorded yet, %lld other; %lld read on the CPU first, %lld with no table, %lld pages whose shadow changed "
              "first; stamps %zu blocks (%llu KB; %llu KB let go, not destroyed yet), %lld let go idle (at most %lld at a look), %lld "
-             "made again at a write-back (%lld not: no room, or another pool's or shadow's), %zu remembered (%zu KB); of the reads on the CPU, %lld waited for an earlier part's fix, %lld copied the page "
+             "made again at a write-back (%lld not: another shadow's, or no memory), %zu remembered (%zu KB); of the reads on the CPU, %lld waited for an earlier part's fix, %lld copied the page "
              "again instead (that part not waited for); the paths: reads on the CPU with the fix done %lld, of an earlier recording %lld, "
              "not recorded yet %lld, of this part %lld; not waited for, the fix changing none of their bytes %lld (checked %lld, "
              "changed %lld); pages fixed from stamps %lld, from snapshots %lld; the shadows: %lld pages "

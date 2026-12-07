@@ -26,7 +26,9 @@ the test's own, with stand-ins for the buffers and the GPU's progress:
     after it (late only at the replay, the write-back's part done) has the GPU's word merged into its submit's copy and
     keeps the CPU's word as it was at the submit, not the later frame's that guest memory has by then (copied again, as
     with no block, it would have that one); also with the write-back recorded in a held present's older recording. With
-    the switch at 0 nothing is let go: the same bytes.
+    the switch at 0 nothing is let go: the same bytes. Also when another pool asks for a block in its 64 KB once it is
+    let go (refused: kept for its own pool's block to come back), and when the room kept for blocks to come back is
+    taken by 64 MB let go before (the block not let go: it stays, as on main, while those come back first).
   - (ac) two late pages in one capture at a full budget, the second's block the only idle one: the first's own block (made
     by the diff path) lets it be (each late page's block marked in use before any block is made).
   - (ad) such a capture while the recording goes back (a held present's or a resumed queue's, older than the newest begun):
@@ -953,8 +955,11 @@ int main() {
     // kY as at its submit) and taken after it, late only at the replay, the write-back's part done and the CPU's kY of the
     // next frame in guest memory by then: the GPU's word merged in from the shadow, by the stamps, its kY kept (copied
     // again, as with no block, it would have the later frame's). k 1: the write-back recorded in a held present's
-    // recording, older than the newest begun. With the switch at 0 the block stays: the same bytes
-    for (int k = 0; k < 2; k++) {
+    // recording, older than the newest begun. k 2: another pool asks for a block in its 64 KB once it is let go: refused,
+    // kept for pool A's block to come back. k 3: the room kept for blocks let go to come back taken by 64 MB let go
+    // before: the block is not let go, it stays as on main, and those 64 MB come back first, past the budget. With the
+    // switch at 0 the block stays: the same bytes
+    for (int k = 0; k < 4; k++) {
         const bool on = late_stamps_reclaim_on();
         constexpr uint32_t kCpuNext = 0xc8c8c8c8;
         reset();
@@ -973,19 +978,38 @@ int main() {
         mem_rec_value = 10 + kStampIdle;                    // (pg's block idle, the rest not: a late page's own block)
         Pool third;
         third.lo = 0x5000000000ull, third.hi = third.lo + kStampBlock, third.shadow = kShadowB;
+        constexpr uint64_t kFar = 0x6000000000ull;           // (k 3: 64 MB let go before, the room kept for them)
+        if (k == 3 && on) {
+            const Pool& far = add_pool(kFar, kStampMax, kShadowB);
+            for (uint64_t a = far.lo; a < far.hi; a += kStampBlock) stamp_let_go[far.lo][a >> kStampShift] = {kShadowB, 5};
+            stamp_let_go_n = kStampMax / kStampBlock;
+        }
         stamp_block_make(third, third.lo);
         const uint64_t key = (pg << kPageShift) >> kStampShift;
-        CHECK(stamp_blocks.count(key) == (on ? 0u : 1u) && st_lf_reclaimed == (on ? 1 : 0));
-        if (on) CHECK(stamp_let_go.at(kLo).at(key).shadow == kShadowA && stamp_let_go.at(kLo).at(key).back == 11);
+        const bool gone = on && k != 3;                     // (let go: room kept for it to come back)
+        CHECK(stamp_blocks.count(key) == (gone ? 0u : 1u) && st_lf_reclaimed == (gone ? 1 : 0));
+        if (gone) CHECK(stamp_let_go.at(kLo).at(key).shadow == kShadowA && stamp_let_go.at(kLo).at(key).back == 11);
         const uint64_t D0 = 20 + kStampIdle;                // (the capture, made at its submit: the page as guest memory has it)
         Capture c = cap({(uint32_t)pg}, D0);
         std::memcpy(cap_mem, guest_words, 4096);
         const uint64_t R = D0 + 2;                          // (an earlier submission's diff write-back, recorded now)
-        mem_rec_value = R, mem_rec_high = k ? R + 3 : R;
+        mem_rec_value = R, mem_rec_high = k == 1 ? R + 3 : R;
         mem_completed = R - 2, stamps_reap();               // (the blocks let go destroyed by now)
+        if (k == 2) {   // (another pool over its 64 KB asks for a block there: kept for pool A's to come back)
+            Pool near;
+            near.lo = kLo + 0x8000, near.hi = kLo + kStampBlock, near.shadow = kShadowB;
+            CHECK(!stamp_block_make(near, near.lo) && stamp_blocks.count(key) == (gone ? 0u : 1u));   // (pool A's, or none)
+            CHECK(gone || stamp_blocks.at(key).pool == kLo);
+        }
+        if (k == 3 && on) {   // (still none let go; the 64 MB let go before come back first, past the budget)
+            CHECK(!stamp_block_make(third, third.lo) && stamp_bytes == kStampMax && st_lf_reclaimed == 0);
+            Pool& far = imported.at(kFar);
+            for (uint64_t a = far.lo; a < far.hi; a += kStampBlock) CHECK(wb_stamp(far, a) != 0);
+            CHECK(stamp_bytes == 2 * kStampMax && st_lf_back_refused == 0 && stamp_let_go.empty());
+        }
         const uint64_t st = wb_stamp(imported[kLo], pg << kPageShift);
         const auto it = stamp_blocks.find(key);
-        if (on && it != stamp_blocks.end())   // (made again: filled in the write-back's command buffer)
+        if (gone && it != stamp_blocks.end())   // (made again: filled in the write-back's command buffer)
             for (uint32_t& w : stamp_words) w = stamp_fill_word;
         guest_words[kX] = kA, shadow_words[kX] = kA, stamp_words[kX] = (uint32_t)R;   // (the pass: the word the GPU wrote)
         note(WB_DIFF, pg, R);
@@ -1000,7 +1024,8 @@ int main() {
         CHECK(words[kX] == kA && words[kY] == kCpu);        // (the GPU's word, and the CPU's as it was at the submit)
         CHECK(late_fixes.size() == 1 && late_fixes[0].after == (uint32_t)D0 && copied_pages.empty());
         CHECK(it != stamp_blocks.end() && st == it->second.address + 3 * 4096 && it->second.since == 11);
-        if (on) {   // (made again with its history: every stamp 10, read from 11)
+        if (k == 3 && on) CHECK(it->second.back == 0 && st_lf_back == (int64_t)(kStampMax / kStampBlock));   // (its own block)
+        if (gone) {   // (made again with its history: every stamp 10, read from 11)
             CHECK(stamp_fill_word == 10 && it->second.back == 11 && it->second.late == std::max(mem_rec_value, mem_rec_high) && st_lf_back == 1);
             CHECK(stamp_unfilled.empty() && !stamp_let_go.count(kLo));
         }

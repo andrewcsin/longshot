@@ -577,6 +577,7 @@ int hos_site_present_event_poll(Ctx *c);
 int hos_site_frame_limiter_wait(Ctx *c);
 /* `present.pollSleep`, the next sleep counted as the present poll's. */
 int hos_site_present_poll_sleep(Ctx *c);
+int hos_site_shadow_character_side(Ctx *c);   /* (shadow.characterSide: nvn_native.c) */
 /* `present.queueWait`, the presentation thread's idle wait watched. */
 int hos_site_present_queue_wait(Ctx *c);
 /* `present.preAcquire`, the preview window published or swapped back. */

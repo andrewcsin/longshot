@@ -160,6 +160,7 @@ render.fixedScaleApply	core
 render.fixedScaleFlags	core
 present.eventPoll	core
 present.eventPollLoop	core
+shadow.characterSide	core
 frame.limiterWait	core
 present.pollSleep	core
 present.queueWait	core

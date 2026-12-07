@@ -718,6 +718,21 @@ static int shadow_slot_layout(const nvn_texdesc *d, nvn_texlayout *out) {
     nvn_tex_layout(&slot, out);
     return 1;
 }
+/* (longshot) shadow.characterSide: the game is about to store a character's shadow map side (w8, at its shadow object's
+   +0x5e8: f_8049dd00), which its render target, viewport and matrices are made from. Rounded to a multiple of 64 (HOS_SHADOW_SIDE:
+   up, nearest or down; 0 the game's own) by shadow_slot.h hos_shadow_side_round, so the map keeps one size over many frames */
+int hos_site_shadow_character_side(Ctx *c) {
+    static int mode = -1;
+    if (mode < 0) {
+        static const char *const told[] = {"", "up", "to the nearest", "down"};
+        mode = hos_shadow_side_mode(getenv("HOS_SHADOW_SIDE"));
+        if (mode != HOS_SHADOW_SIDE_OFF)
+            hos_log("nvn: a character's shadow map side is rounded %s to a multiple of %d (HOS_SHADOW_SIDE)", told[mode],
+                    HOS_SHADOW_SIDE_STEP);
+    }
+    c->x[8] = hos_shadow_side_round((uint32_t)c->x[8], mode);
+    return 0;
+}
 NV(nvnTextureBuilderGetStorageSize) {
     if (no_builder(c, "storage size")) { RET(0); return; }
     nvn_texlayout L, slot;

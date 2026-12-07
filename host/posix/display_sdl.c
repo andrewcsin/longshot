@@ -63,6 +63,8 @@ int hos_mouse_take(int32_t *dx, int32_t *dy) {
     *dy = InterlockedExchange(&mouse_dy, 0);
     return mouse_captured;
 }
+/* (nn_hid.c, the item carousel) captured at this moment, the motion left where it is */
+int hos_mouse_captured_now(void) { return mouse_captured; }
 
 /* (nn_hid.c) the game's menus do not take the mouse here: its capture, and with it its buttons, stay the game's */
 int hos_mouse_in_game_menu(void) { return 0; }

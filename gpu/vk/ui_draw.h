@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MKW_UI_VERSION 13u
+#define MKW_UI_VERSION 14u
 
 /* a quad's kind */
 #define MKW_UI_QUAD_SHAPE 0u    /* a rounded rect: its fill, and its border inside its edge (a width a side) */
@@ -246,7 +246,9 @@ typedef struct MkwUiOutput {
     uint32_t cursor;          /* MKW_UI_CURSOR_*: the system cursor's shape for what is under the pointer */
     const MkwUiPopoutAsk *popouts;   /* (version 12) the windows popped out that are mounted: the host shows each in a
                                         system window of its own (opened, closed when no longer asked, sized as asked) */
-    uint32_t npopouts, pad;
+    uint32_t npopouts;
+    uint8_t moves[4];         /* (version 14) the keys at a US keyboard's W, A, S and D places on the Keyboard layout's
+                                 keyboard (0: that letter): the hosted page's moves, the held ones the renderer repeats */
 } MkwUiOutput;
 
 /* the Rust twins' layout (game/crates/ui/src/draw.rs and input.rs test the same numbers) */
@@ -274,7 +276,7 @@ MKW_UI_ASSERT(sizeof(MkwUiInput) == 136 && offsetof(MkwUiInput, keys) == 48 && o
                "MkwUiInput: input.rs's InputC");
 MKW_UI_ASSERT(sizeof(MkwUiOutput) == 88 && offsetof(MkwUiOutput, popouts) == 72 && offsetof(MkwUiOutput, ime_rect) == 8 && offsetof(MkwUiOutput, copy) == 24 &&
                offsetof(MkwUiOutput, nlabel) == 48 && offsetof(MkwUiOutput, focus) == 56 &&
-               offsetof(MkwUiOutput, cursor) == 68, "MkwUiOutput: input.rs's OutputC");
+               offsetof(MkwUiOutput, cursor) == 68 && offsetof(MkwUiOutput, moves) == 84, "MkwUiOutput: input.rs's OutputC");
 #undef MKW_UI_ASSERT
 #endif
 

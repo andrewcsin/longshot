@@ -293,8 +293,10 @@ pub struct OutputC {
     pub popouts: *const PopoutAskC,
     /// How many.
     pub npopouts: u32,
-    /// (padding)
-    pub pad: u32,
+    /// (version 14) the keys at a US keyboard's W, A, S and D places on the Keyboard layout's keyboard (0: that letter):
+    /// the hosted page's moves ([`Input::places`]), the held ones the renderer repeats. Set by the caller that knows the
+    /// keyboard ([`Output::c`] leaves them 0).
+    pub moves: [u8; 4],
 }
 
 impl Default for OutputC {
@@ -313,7 +315,7 @@ impl Default for OutputC {
             cursor: cursor::DEFAULT,
             popouts: std::ptr::null(),
             npopouts: 0,
-            pad: 0,
+            moves: [0; 4],
         }
     }
 }
@@ -378,7 +380,7 @@ impl Output {
             cursor: self.cursor,
             popouts: std::ptr::null(),
             npopouts: 0,
-            pad: 0,
+            moves: [0; 4],
         }
     }
 }

@@ -1,5 +1,8 @@
 """UI's confirm and back on a controller are the buttons the Switch's A and B are bound to (gpu/vk/vk_ui_keys.h), and a
-held key or D-pad direction repeats. The mapping and the repeats are compiled and run.
+held key or D-pad direction repeats. The mapping and the repeats are compiled and run, and so are the renderer's held
+keys (gpu/vk/vk_ui.cpp repeat_keys, cut out): the letters that repeat are the four at W A S D's places on the Keyboard
+layout's keyboard, as UI's output names them (MkwUiOutput.moves, repeat_moves), so AZERTY's Z and Q move held and its A,
+a tab key there, changes the tab once.
 
 The Insert menu's own keys and buttons (opening and closing, Esc, the permission prompt, the compact key, the test
 script) are the game's: api services/menu_input.rs, tested there. Checked here besides: the Menu shortcut row's
@@ -15,6 +18,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # (python -I leaves the check's own folder off the path)
 from area_settings import setting  # noqa: E402
+from srccut import between, block  # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
@@ -77,6 +81,64 @@ int main(int argc, char** argv) {
 }
 '''
 
+# the renderer's held keys (vk_ui.cpp's repeat_keys and repeat_moves, cut out at @CUT@) against stand-ins for the window
+REPEAT_FIXTURE = r'''#include "gpu/vk/ui_draw.h"
+#include "gpu/vk/vk_ui_keys.h"
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <iterator>
+#include <vector>
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
+enum { VK_PRIOR = 0x21, VK_NEXT = 0x22, VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28 };
+static bool held[256];
+static int GetAsyncKeyState(int vk) { return held[vk & 255] ? 0x8000 : 0; }
+namespace mkwvk {
+std::atomic<uint32_t> asked{0};
+@CUT@
+}  // namespace mkwvk
+using namespace mkwvk;
+static int64_t at = 0;
+/// Key vk pressed and held 0.4 s, then let go: whether a repeat of it came (and the moves it gave)
+static bool repeats(int vk, uint32_t* nav = nullptr) {
+    const int64_t ms = 1000000;
+    MkwUiInput in{};
+    std::vector<uint16_t> keys{(uint16_t)vk};
+    held[vk] = true;
+    repeat_keys(in, keys, true, (at += 1000) * ms);
+    keys.clear(), in.nav = 0;
+    repeat_keys(in, keys, true, (at += 400) * ms);
+    const bool got = std::count(keys.begin(), keys.end(), (uint16_t)vk) == 1;
+    if (nav) *nav = in.nav;
+    held[vk] = false, keys.clear();
+    repeat_keys(in, keys, true, (at += 100) * ms);
+    CHECK(keys.empty());
+    return got;
+}
+int main() {
+    uint32_t nav = 0;
+    // (QWERTY, and an older game's output, all 0: W A S D)
+    const uint8_t us[4] = {0, 0, 0, 0}, azerty[4] = {'Z', 'Q', 'S', 'D'}, dvorak[4] = {0xBC, 'A', 'O', 'E'};
+    repeat_moves(us);
+    CHECK(repeats('W') && repeats('A') && repeats('S') && repeats('D'));
+    CHECK(!repeats('Q') && !repeats('E') && !repeats('Z'));   // (the tab keys: one press)
+    CHECK(repeats(VK_UP, &nav) && nav == MKW_UI_NAV_UP);
+    repeat_moves(azerty);
+    CHECK(repeats('Z') && repeats('Q') && repeats('S') && repeats('D'));
+    CHECK(!repeats('A'));   // (AZERTY's A is the previous tab: held, one press, not the tabs flicking by)
+    CHECK(!repeats('W') && !repeats('E'));
+    repeat_moves(dvorak);
+    CHECK(repeats(0xBC) && repeats('O') && repeats('E') && repeats('A'));
+    CHECK(!repeats('W') && !repeats('S') && !repeats('D'));
+    CHECK(repeats(VK_NEXT));
+    asked = MKW_UI_OUT_LISTENS;   // (a Keybind listens: no repeat is a key chosen)
+    CHECK(!repeats('O'));
+    std::printf("PASS: the held keys that repeat are the Keyboard layout's moves\n");
+}
+'''
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -96,9 +158,18 @@ def main():
         subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), str(cpp), "-o", str(exe)],
                        check=True)
         subprocess.run([str(exe)], check=True)
+        ui = (ROOT / "gpu/vk/vk_ui.cpp").read_text(encoding="utf-8")
+        cut = "\n".join([between(ui, "int repeat_vks[] =", "bool told_version"), block(ui, "static uint32_t nav_of(int vk)"),
+                         block(ui, "static void repeat_keys("), block(ui, "static void repeat_moves(")])
+        cpp.write_text(REPEAT_FIXTURE.replace("@CUT@", cut), encoding="utf-8")
+        subprocess.run([a.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT), str(cpp), "-o", str(exe)],
+                       check=True)
+        subprocess.run([str(exe)], check=True)
     ui = (ROOT / "gpu/vk/vk_ui.cpp").read_text(encoding="utf-8")
     if not re.search(r"take_keys\(in, keys\);\s*repeat_keys\(in, keys, front, now\);", ui):
         raise SystemExit("FAIL: vk_ui.cpp: the hosted page's held keys do not repeat")
+    if not re.search(r"frame = host->ui_present\(&in, tw, th, &out\);\s*repeat_moves\(out\.moves\);", ui):
+        raise SystemExit("FAIL: vk_ui.cpp: the held letters that repeat are not those UI's output names (repeat_moves)")
     win = (ROOT / "host/display.c").read_text(encoding="utf-8")
     if "if (first && (counts || way_out)) hos_vk_note_key_press((unsigned)wp);" not in win:
         raise SystemExit("FAIL: display.c: the window does not record presses under the policy of their own moment")

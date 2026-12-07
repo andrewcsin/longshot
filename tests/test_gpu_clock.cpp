@@ -1,10 +1,56 @@
 // gpu_clock (gpu/vk/gpu_clock.h): when the renderer holds amdgpu's stable power state. tests/test_gpu_clock.py
 #include "../gpu/vk/gpu_clock.h"
+#include "../gpu/vk/vk_gpu_clock.h"   // (gpu_clock_waited: the waits' running total the rule's thread reads)
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <thread>
+#include <vector>
+
+namespace mkwvk {
+std::atomic<bool> gpu_clock_adapting{false};
+std::atomic<int64_t> gpu_clock_wait_ns{0};
+}
+
+// (Adapt's numbers, as measured and tuned on the Deck OLED (gpu_clock.h's comment): a change to one is a new tuning, with
+// these and the scene tests below changed with it)
+using A = gpu_clock::Adapt;
+static_assert(A::kSettleNs == 500'000'000 && A::kLookTicks == 4 && A::kUp == 0.10 && A::kTickCap == 1.5 * 0.10 && A::kUpLooks == 2,
+              "Adapt's look: 4 half-second ticks, each capped at 15 %, two above 10 % for the peak, half a second's settle");
+static_assert(A::kHoldNs == 30'000'000'000 && A::kHoldMaxNs == 240'000'000'000 && A::kTryNs == 6'000'000'000,
+              "Adapt's hold: 30 s at the peak, doubled to 240 s after a try back within 6 s");
+
+// (Adapt: a scene as the share of the time the game waits for the GPU, ticks alternating lo and hi at the standard state,
+// peak at the peak; ticks every half second as vk_gpu_clock.cpp's thread makes them, or late)
+struct Run {
+    gpu_clock::Adapt a;
+    int64_t now = 0, waited = 0, at_standard = 0, at_peak = 0;
+    long n = 0;
+    std::vector<std::pair<int64_t, unsigned>> changes;   // (when, to which state)
+    void go(double lo, double hi, double peak, double seconds, int64_t tick = 500'000'000) {
+        for (int64_t end = now + (int64_t)(seconds * 1e9); now < end; n++) {
+            const unsigned held = a.state;
+            waited += (int64_t)((held == gpu_clock::PEAK ? peak : n % 2 ? hi : lo) * (double)tick);
+            (held == gpu_clock::PEAK ? at_peak : at_standard) += tick;
+            now += tick;
+            if (a.step(now, waited) != held) changes.push_back({now, a.state}), a.applied(now);   // (as the worker, once made)
+        }
+    }
+    int to(unsigned s, int64_t after = 0) const {
+        int k = 0;
+        for (auto& c : changes) k += c.first > after && c.second == s;
+        return k;
+    }
+    int64_t first(unsigned s, int64_t after = 0) const {
+        for (auto& c : changes)
+            if (c.first > after && c.second == s) return c.first;
+        return -1;
+    }
+};
 
 // (the numbers vk_gpu_clock.cpp writes out, as the kernel's header has them, where the system has that header)
 #if defined(__linux__) && __has_include(<drm/amdgpu_drm.h>)
@@ -25,6 +71,10 @@ static_assert(gpu_clock::NONE == AMDGPU_CTX_STABLE_PSTATE_NONE && gpu_clock::STA
 static_assert(AMDGPU_CTX_OP_ALLOC_CTX == 1 && AMDGPU_CTX_OP_SET_STABLE_PSTATE == 6, "vk_gpu_clock.cpp's ops");
 static_assert(DRM_COMMAND_BASE == 0x40 && DRM_AMDGPU_CTX == 0x02 && DRM_IOCTL_BASE == 'd', "vk_gpu_clock.cpp's ioctl number");
 static_assert(sizeof(union drm_amdgpu_ctx) == 16, "vk_gpu_clock.cpp's Ctx");
+// (and CtxIn's fields in the kernel's order, which tests/test_gpu_clock.py reads in vk_gpu_clock.cpp: op, flags, ctx_id, priority)
+static_assert(offsetof(struct drm_amdgpu_ctx_in, op) == 0 && offsetof(struct drm_amdgpu_ctx_in, flags) == 4 &&
+                  offsetof(struct drm_amdgpu_ctx_in, ctx_id) == 8 && offsetof(struct drm_amdgpu_ctx_in, priority) == 12,
+              "vk_gpu_clock.cpp's CtxIn");
 #define HAVE_AMDGPU_HEADER 1
 #endif
 
@@ -95,8 +145,9 @@ int main() {
     Facts asked = apu;
     asked.env = "peak";
     expect(choose(asked).pstate == PEAK, "RX_VK_GPU_CLOCK=peak on another AMD GPU");
+    expect(!choose(asked).adapt, "RX_VK_GPU_CLOCK=peak: held, not adaptive");
     asked.env = "standard";
-    expect(choose(asked).pstate == STANDARD, "RX_VK_GPU_CLOCK=standard");
+    expect(choose(asked).pstate == STANDARD && !choose(asked).adapt, "RX_VK_GPU_CLOCK=standard: held, not adaptive");
     asked.level = "manual", asked.env = "peak";
     expect(choose(asked).pstate == PEAK, "asked by name: whatever the level");
     asked.env = "1";
@@ -109,6 +160,256 @@ int main() {
     expect(choose(nvidia).pstate == NONE, "not AMD: nothing, even asked");
 
     expect(!strcmp(name(PEAK), "peak") && !strcmp(name(STANDARD), "standard"), "the names for the log");
+
+    {   // (the waits add up, from threads at once: 4 threads of 200,000 waits of 1,000 to 1,003 ns lose none of them)
+        mkwvk::gpu_clock_wait_ns = 0;
+        std::vector<std::thread> threads;
+        for (int k = 0; k < 4; k++)
+            threads.emplace_back([k] {
+                for (int i = 0; i < 200'000; i++) mkwvk::gpu_clock_waited(1'000 + k);
+            });
+        for (auto& th : threads) th.join();
+        expect(mkwvk::gpu_clock_wait_ns.load() == 200'000LL * (1'000 + 1'001 + 1'002 + 1'003),
+               "adaptive: the game's waits add up in the running total, their nanoseconds, from threads at once");
+    }
+
+    // (RX_VK_GPU_CLOCK=adaptive: asked by name on an AMD GPU whose level is auto; from the standard. The default stays the peak)
+    asked = apu;
+    asked.env = "adaptive";
+    expect(choose(asked).pstate == STANDARD && choose(asked).adapt && looked_at(asked), "adaptive on an AMD GPU: from the standard");
+    Facts on_deck = deck;   // (and on the Deck itself, its APU and SteamOS as they are)
+    on_deck.env = "adaptive";
+    expect(choose(on_deck).pstate == STANDARD && choose(on_deck).adapt && looked_at(on_deck), "adaptive on the Steam Deck: from the standard");
+    on_deck.render_thread = true;
+    expect(choose(on_deck).pstate == PEAK && !choose(on_deck).adapt, "adaptive on the Steam Deck with the render thread: the peak");
+    for (const char* level : {"manual", "high", "low", "profile_standard", "profile_peak", "profile_min_sclk", "profile_min_mclk", "profile_exit", "perf_determinism"}) {
+        asked.level = level;
+        expect(choose(asked).pstate == NONE && !choose(asked).adapt, "adaptive with a level someone chose: left alone");
+    }
+    asked.level = nullptr;
+    expect(choose(asked).pstate == NONE && !choose(asked).adapt, "adaptive, the level unread: left alone");
+    nvidia.env = "adaptive";
+    expect(choose(nvidia).pstate == NONE && !choose(nvidia).adapt, "adaptive, not AMD: nothing");
+    asked = apu;
+    asked.env = "adaptive", asked.render_thread = true;
+    expect(choose(asked).pstate == PEAK && !choose(asked).adapt, "adaptive with the render thread: the peak, not adaptive");
+    for (const char* level : {"manual", "high", "low", "profile_standard", "profile_peak", "profile_min_sclk", "profile_min_mclk", "profile_exit", "perf_determinism"}) {   // (and a level someone chose stays theirs then too)
+        asked.level = level;
+        expect(choose(asked).pstate == NONE && !choose(asked).adapt, "adaptive with the render thread and a level someone chose: left alone");
+    }
+    asked.level = nullptr;
+    expect(choose(asked).pstate == NONE && !choose(asked).adapt, "adaptive with the render thread, the level unread: left alone");
+    asked = nvidia, asked.render_thread = true;
+    expect(choose(asked).pstate == NONE && !choose(asked).adapt, "adaptive with the render thread, not AMD: nothing");
+    Facts by_default = deck;
+    by_default.env = nullptr;
+    expect(choose(by_default).pstate == PEAK && !choose(by_default).adapt, "unset on the Deck: still the peak, not adaptive");
+
+    const int64_t s = 1'000'000'000;
+    {   // (Market and Hyrule Field as measured, their ticks spread around their share: never the peak)
+        Run market, hyrule;
+        market.go(0.03, 0.084, 0.039, 600);
+        hyrule.go(0.04, 0.102, 0.067, 600);
+        expect(market.changes.empty() && hyrule.changes.empty(), "adaptive: a scene that waits for the CPU stays at the standard");
+    }
+    {   // (Kokiri Forest as measured: 15 % at the standard, its ticks 10 and 20 %; 7.7 % at the peak)
+        Run kokiri;
+        kokiri.go(0.10, 0.20, 0.077, 900);
+        const int64_t p0 = kokiri.first(PEAK);
+        // (a settling half second, then two looks of four half-second ticks)
+        expect(p0 == 4'500'000'000, "adaptive: a scene that waits for the GPU: the peak in 4.5 s");
+        // (each try of the standard after a hold of 30, 60, 120, 240 and 240 s, and back at the peak within 6 s of it)
+        int64_t at = p0;
+        bool ladder = true;
+        for (int64_t hold : {30, 60, 120, 240, 240}) {
+            const int64_t tried = kokiri.first(STANDARD, at), back = kokiri.first(PEAK, tried);
+            ladder = ladder && tried == at + hold * s && back - tried == 4'500'000'000;
+            at = back;
+        }
+        expect(ladder, "adaptive: the standard tried after 30, 60, 120, 240, 240 s at the peak, each try back at the peak in 4.5 s");
+        expect(kokiri.at_standard < kokiri.at_peak / 15, "adaptive: under ~7 % of the time at the standard in a scene that waits for the GPU");
+    }
+    {   // (a second of 60 % waits, a load or a hitch, wherever it falls, over Hyrule Field's share: not the scene)
+        for (double at : {20.0, 20.5, 21.0, 21.5, 22.0}) {
+            Run burst;
+            burst.go(0.071, 0.071, 0.067, at);
+            burst.go(0.60, 0.60, 0.60, 1);
+            burst.go(0.071, 0.071, 0.067, 60);
+            expect(burst.changes.empty(), "adaptive: a second's burst of waits does not move the clock");
+        }
+        // (and two ticks a second late with it, as a thread held up by the same hitch would make them)
+        for (double at : {20.0, 20.5, 21.0, 21.5, 22.0}) {
+            Run late;
+            late.go(0.071, 0.071, 0.067, at);
+            late.go(0.60, 0.60, 0.60, 2, s);
+            late.go(0.071, 0.071, 0.067, 60);
+            expect(late.changes.empty(), "adaptive: a late tick counts as one tick, its share capped");
+        }
+    }
+    {   // (the cap is 15 % a tick: ticks of 5.2 and 16 %, 10.1 % a look once capped, go to the peak in 4.5 s; with a cap of
+        // 14.8 % or less they would be 10 % or less and stay)
+        Run capped;
+        capped.go(0.052, 0.16, 0.08, 10);
+        expect(capped.first(gpu_clock::PEAK) == 4'500'000'000, "adaptive: a tick's share capped at 15 %, not lower");
+    }
+    {   // (a tick's share is of the time it took: a steady 9 % scene, one tick in four a second long, stays a 9 % scene)
+        Run slow;
+        for (int k = 0; k < 40; k++) {
+            slow.go(0.09, 0.09, 0.09, 1.5);
+            slow.go(0.09, 0.09, 0.09, 1, s);
+        }
+        expect(slow.changes.empty(), "adaptive: a long tick's waits are over its own length, not half a second");
+        Run busy;   // (and a steady 10.5 % scene with the same long ticks is a 10.5 % scene: the peak, at its second look)
+        for (int k = 0; k < 4; k++) {
+            busy.go(0.105, 0.105, 0.08, 1.5);
+            busy.go(0.105, 0.105, 0.08, 1, s);
+        }
+        expect(busy.first(gpu_clock::PEAK) == 5'500'000'000, "adaptive: a long tick's waits count whole, up to the cap");
+    }
+    {   // (a second of 60 % waits over a scene's 8.3 %, the most Adapt's comment says it holds for (Hyrule Field's is 7.1 %),
+        // wherever it falls within the ticks: every 50 ms of offset)
+        bool held = true;
+        for (int64_t off = -500'000'000; off < 1'000'000'000; off += 50'000'000) {   // (from 19.5 s: either side of a look's end)
+            Adapt a;
+            int64_t waited = 0;
+            const int64_t b0 = 20 * s + off, b1 = b0 + s;
+            for (int64_t t = 500'000'000; t <= 60 * s; t += 500'000'000) {
+                const int64_t t0 = t - 500'000'000, in = std::max<int64_t>(0, std::min(t, b1) - std::max(t0, b0));
+                waited += (int64_t)(0.083 * 5e8 + (0.60 - 0.083) * (double)in);
+                held = held && a.step(t, waited) == STANDARD;
+            }
+        }
+        expect(held, "adaptive: a second's burst, at any offset within the ticks, does not move the clock");
+        // (and a share of 10 % exactly, as floating point sums it, is not above it)
+        Adapt a;
+        int64_t t = 0, waited = 0;
+        for (int i = 0; i < 40; i++) {
+            const int64_t ms[] = {40, 20, 70, 70};   // (the first tick is no look's: each look sums 20, 70, 70, 40 ms, 0.10000000000000002)
+            t += 500'000'000, waited += ms[i % 4] * 1'000'000;
+            a.step(t, waited);
+        }
+        expect(a.state == STANDARD, "adaptive: 10 % exactly is not above the line");
+    }
+    {   // (the scene changes: Kokiri, then Hyrule Field, then Kokiri again)
+        Run trip;
+        trip.go(0.10, 0.20, 0.077, 500);
+        const int64_t hold_kokiri = trip.a.hold;
+        trip.go(0.04, 0.102, 0.067, 300);
+        expect(hold_kokiri == Adapt::kHoldMaxNs && trip.a.state == STANDARD,
+               "adaptive: back at the standard by the next try once the GPU is not what the frame waits for");
+        const int64_t left = trip.now;
+        trip.go(0.10, 0.20, 0.077, 20);
+        const int64_t again = trip.first(PEAK, left);
+        expect(again > left && again - left <= 6 * s && trip.a.hold == Adapt::kHoldNs,
+               "adaptive: the peak again within 6 s, its hold back to 30 s (the standard had held)");
+    }
+    {   // (a try back at the peak later than 4.5 s, its ticks late: straight back still within 6 s; after one look below: not)
+        Adapt a;
+        a.change(PEAK, 0);
+        a.step(Adapt::kHoldNs, 0);   // (the try of the standard: the hold was 30 s)
+        int64_t t = Adapt::kHoldNs, w = 0;
+        const int64_t ticks[] = {500, 500, 1500, 500, 500, 500, 500, 500, 500};   // (one tick a second late: back at 5.5 s)
+        for (int64_t ms : ticks) t += ms * 1'000'000, w += ms * 150'000, a.step(t, w);
+        expect(a.state == PEAK && t - Adapt::kHoldNs == 5'500'000'000 && a.hold == 2 * Adapt::kHoldNs,
+               "adaptive: a try back at the peak in 5.5 s came straight back: the hold doubled");
+        Adapt b;
+        b.change(PEAK, 0);
+        b.step(Adapt::kHoldNs, 0);
+        t = Adapt::kHoldNs, w = 0;
+        for (int i = 0; i < 13; i++) t += 500'000'000, w += (i >= 1 && i <= 4 ? 25 : 75) * 1'000'000, b.step(t, w);   // (one look of 5 %)
+        expect(b.state == PEAK && t - Adapt::kHoldNs == 6'500'000'000 && b.hold == Adapt::kHoldNs,
+               "adaptive: a try back at the peak in 6.5 s, after a look below the line, had held: the hold stays 30 s");
+    }
+    {   // (a try back at the peak in 6.5 s, both looks above the line, a tick 2.5 s late: later than 6 s, so not straight back)
+        Adapt a;
+        a.change(PEAK, 0);
+        a.step(Adapt::kHoldNs, 0);
+        int64_t t = Adapt::kHoldNs, w = 0;
+        const int64_t ticks[] = {500, 500, 500, 500, 500, 500, 500, 500, 2500};
+        for (int64_t ms : ticks) t += ms * 1'000'000, w += ms * 150'000, a.step(t, w);
+        expect(a.state == PEAK && t - Adapt::kHoldNs == 6'500'000'000 && a.hold == Adapt::kHoldNs,
+               "adaptive: a try back at the peak in 6.5 s, every look above the line: the hold stays 30 s");
+    }
+    {   // (a try back at the peak in 6.0 s exactly, a tick 1.5 s late: straight back, the hold doubled)
+        Adapt a;
+        a.change(PEAK, 0);
+        a.step(Adapt::kHoldNs, 0);
+        int64_t t = Adapt::kHoldNs, w = 0;
+        const int64_t ticks[] = {500, 500, 500, 500, 500, 500, 500, 500, 2000};
+        for (int64_t ms : ticks) t += ms * 1'000'000, w += ms * 150'000, a.step(t, w);
+        expect(a.state == PEAK && t - Adapt::kHoldNs == Adapt::kTryNs && a.hold == 2 * Adapt::kHoldNs,
+               "adaptive: a try back at the peak in 6.0 s exactly came straight back");
+    }
+    {   // (a change not made, the level not read: what the looks saw is dropped, so a scene that waits for the CPU by the
+        // time the level can be read does not get the peak from it)
+        Adapt a;
+        int64_t t = 0, w = 0;
+        for (int i = 0; i < 8; i++) t += 500'000'000, w += 75'000'000, a.step(t, w);   // (one look of 15 %, three ticks of the next)
+        const Adapt before = a;
+        t += 500'000'000, w += 300'000'000;   // (the tick whose change is not made: 60 % waits)
+        expect(a.step(t, w) == PEAK, "adaptive: the peak asked for");
+        a.not_made(before);
+        expect(a.state == STANDARD && a.look_n == 0 && a.ups == 0, "adaptive: a change not made: the state held, the looks begun again");
+        // (from here a look of 9 %, then one of 10.5 %: one fresh look above, not two. The tick not made, counted in the first,
+        // would make it 10.5 % too: the peak)
+        bool moved = false;
+        for (int i = 0; i < 8; i++) t += 500'000'000, w += i < 4 ? 45'000'000 : 52'500'000, moved |= a.step(t, w) != STANDARD;
+        expect(!moved, "adaptive: no peak from looks, or the tick, before a change not made");
+        // (and the ticks after it timed from the tick not made: eight of 10.5 %, the peak at the eighth)
+        Adapt b = before;
+        int64_t tb = before.tick_t + 500'000'000, wb = before.tick_w + 300'000'000;
+        b.step(tb, wb);
+        b.not_made(before);
+        int at = 0;
+        for (int i = 1; i <= 8 && !at; i++) tb += 500'000'000, wb += 52'500'000, at = b.step(tb, wb) == PEAK ? i : 0;
+        expect(at == 8, "adaptive: after a change not made, the ticks timed from it: the peak at the eighth of 10.5 %");
+    }
+    {   // (a try of the standard not made at the end of a 60 s hold: the peak, its hold still 60 s, the try asked again)
+        Adapt a;
+        a.hold = 2 * Adapt::kHoldNs;
+        a.change(PEAK, 0);
+        a.step(1 * s, 0);
+        const Adapt before = a;
+        expect(a.step(2 * Adapt::kHoldNs, 0) == STANDARD, "adaptive: the try asked for after 60 s");
+        a.not_made(before);
+        expect(a.state == PEAK && a.hold == 2 * Adapt::kHoldNs && a.step(2 * Adapt::kHoldNs + 500'000'000, 0) == STANDARD,
+               "adaptive: a try not made: the peak, its hold kept, the try asked again at the next tick");
+    }
+    {   // (a change made late, the thread held up between the choice and the driver's answer: the hold from the change)
+        Adapt a;
+        a.change(PEAK, 0);
+        a.applied(30 * s);
+        expect(a.step(31 * s, 0) == PEAK && a.step(59 * s, 0) == PEAK && a.step(60 * s, 0) == STANDARD,
+               "adaptive: the peak's hold counted from the change made");
+        a.applied(70 * s);
+        a.step(70 * s + 400'000'000, 0);
+        expect(!a.looking, "adaptive: the settling counted from the change made");
+    }
+    {   // (looks above and below in turn, 12 %, 7 %, 12 %, 7 %...: never two above in a row)
+        Adapt a;
+        int64_t t = 0, w = 0;
+        bool moved = false;
+        for (int i = 0; i < 81; i++) t += 500'000'000, w += ((i - 1) / 4 % 2 ? 35 : 60) * 1'000'000, moved |= a.step(t, w) != STANDARD;
+        expect(!moved, "adaptive: a look below the line begins the count again");
+    }
+    {   // (the half second after a change is the frames in flight: not looked at)
+        Adapt a;
+        a.change(PEAK, 0);
+        a.step(Adapt::kHoldNs, 0);   // (the try of the standard begins)
+        expect(a.state == STANDARD && a.trying, "adaptive: the try of the standard after the peak's hold");
+        a.step(Adapt::kHoldNs + 400'000'000, 80'000'000);
+        expect(!a.looking, "adaptive: no look within the settling time");
+        a.step(Adapt::kHoldNs + 900'000'000, 100'000'000);
+        expect(a.looking && a.look_n == 0 && a.look_sum == 0, "adaptive: the look begins after it, its waits from there");
+    }
+    {   // (a clock that goes back, or stands still: nothing counted)
+        Adapt a;
+        a.step(1 * s, 0);   // (looking from here)
+        a.step(2 * s, 0);   // (one tick of no waits)
+        a.step(1 * s, 1 * s);
+        a.step(1 * s, 2 * s);
+        expect(a.look_n == 1 && a.look_sum == 0 && a.state == STANDARD, "adaptive: no time since the last tick: nothing counted");
+    }
 
     if (failures) return EXIT_FAILURE;
 #if defined(HAVE_AMDGPU_HEADER) && defined(AMDGPU_HEADER_WITHOUT_PSTATE)

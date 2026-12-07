@@ -11,6 +11,8 @@
 // SteamOS's GPU clock) goes over it.
 #pragma once
 
+#include <algorithm>
+#include <cstdint>
 #include <cstring>
 
 namespace gpu_clock {
@@ -35,10 +37,12 @@ struct Facts {
     bool deck_apu = false;         // (deck_apu: the Deck's own APU by its name; the default holds only there, as measured)
     const char* level = nullptr;   // (the device's power_dpm_force_performance_level, its newline cut; null: not read)
     const char* env = nullptr;     // (RX_VK_GPU_CLOCK)
+    bool render_thread = false;    // (the render thread replays the game's frames: vk_internal.h replay_render_thread_on)
 };
 struct Choice {
     unsigned pstate = NONE;
     const char* why = "";
+    bool adapt = false;   // (RX_VK_GPU_CLOCK=adaptive: pstate is where it starts, Adapt moves it)
 };
 
 /// Whether a set RX_VK_GPU_CLOCK asks for anything: empty, 0 or off do not (the clocks stay the driver's, nothing is read).
@@ -51,14 +55,24 @@ inline bool asked(const char* env) {
 /// profile) stays theirs. It costs about 4 W where the APU is under its 15 W limit (the same where it is at it), for +19% to
 /// +46% (the OLED) and +8% to +20% (the LCD) against automatic clocks. Unset or 1: that rule; elsewhere the driver's own, where
 /// it was not measured (on a discrete card the peak state may sit below the clock the driver boosts to). peak or standard:
-/// that state on any AMD GPU, whatever its level (asked by name: what to measure elsewhere). Empty, 0 or off: the driver's own
+/// that state on any AMD GPU, whatever its level (asked by name: what to measure elsewhere); adaptive: Adapt's rule from the
+/// standard state on any AMD GPU whose level is auto (a test: the Deck's default stays the peak until measured; the level
+/// the driver gives back at the end is auto, so a level someone chose is never taken). Empty, 0 or off: the driver's own
 inline Choice choose(const Facts& f) {
     const char* e = f.env;
     if (e && !asked(e)) return {NONE, "RX_VK_GPU_CLOCK=0"};
     if (!f.amd) return {NONE, "not an AMD GPU"};
     if (e && !strcmp(e, "peak")) return {PEAK, "RX_VK_GPU_CLOCK=peak"};
     if (e && !strcmp(e, "standard")) return {STANDARD, "RX_VK_GPU_CLOCK=standard"};
-    if (e && strcmp(e, "1")) return {NONE, "RX_VK_GPU_CLOCK is not 0, 1, peak or standard"};
+    if (e && !strcmp(e, "adaptive")) {   // (only from auto: the driver gives back the level it found as auto at the end)
+        if (!f.level) return {NONE, "the GPU's power level could not be read"};
+        if (strcmp(f.level, "auto")) return {NONE, "the GPU's power level was chosen (not auto): it stays"};
+        // (with the render thread the frame limiter's wait holds its replay of the frame too: the share is not the GPU's
+        // alone, and the rule's numbers are the Deck's without it)
+        if (f.render_thread) return {PEAK, "RX_VK_GPU_CLOCK=adaptive with the render thread, whose waits are not the GPU's alone: the peak"};
+        return {STANDARD, "RX_VK_GPU_CLOCK=adaptive", true};
+    }
+    if (e && strcmp(e, "1")) return {NONE, "RX_VK_GPU_CLOCK is not 0, 1, peak, standard or adaptive"};
     if (!(e ? f.deck : f.deck_apu))   // (unset: the Deck's own APU only; another handheld with SteamDeck=1 was not measured)
         return {NONE, "measured on the Steam Deck only (RX_VK_GPU_CLOCK=1 or peak asks for it here)"};
     if (!f.level) return {NONE, "the GPU's power level could not be read"};
@@ -71,6 +85,83 @@ inline Choice choose(const Facts& f) {
 inline bool looked_at(const Facts& f) {
     return f.amd && (f.env ? asked(f.env) : f.deck_apu);
 }
+
+/// (RX_VK_GPU_CLOCK=adaptive) The standard state while the frame waits for the CPU, the peak while it waits for the GPU. At
+/// the Deck's 15 W the CPU and the GPU share one budget: the standard state's 1100 MHz leaves the CPU more of it where the
+/// GPU is not what the frame waits for (Hyrule Field +5.2 %, Market +1.2 % against the peak), and costs where it is (Kokiri
+/// Forest -5.8 %; Deck OLED, 15 W, 3 pairs each, 2026-12-05). The sign is the game's own waits for the GPU (nvnSyncWait and
+/// the frame limiter's, as the host's "GPU waits in 5 s" line counts them; with the recorder thread, the Deck's Auto, they
+/// hold its waits for work not yet recorded too, as they did when measured), as a share of the time: at the standard state
+/// Kokiri Forest's were 14.4-15.4 %, Hyrule Field's 6.3-7.1 % and Market's 5.5-5.9 %. At the peak the scenes overlap
+/// (Kokiri 7.4-8.0 %, Hyrule 5.5-8.0 %), so the peak cannot tell when the standard would do: it is left now and then for a
+/// try of the standard, held longer after each try that came straight back. A tick about every half second (step), the
+/// times in ns from any one clock, and the waits' running total. Each tick counts alike in its look, however late it came,
+/// and its share only up to kTickCap: a burst of waits (a load, a hitch) of up to a second, wherever it falls, does not move
+/// the clock in a steady scene whose own share is under 8.3 % (it caps at most two ticks of one look and one of the next:
+/// Hyrule Field's 7.1 % gives 11.05 % and 9.1 %; a wait counts in the tick it ends in, so right under that line one
+/// that ends just past a tick can tip it). A longer burst, or one over an uneven share, may: the peak for its hold, as by
+/// default (30 s; up to 240 s during a try after a scene that waited for the GPU). A wait counts whole in the tick it ends
+/// in: a frame that waits for the GPU in many short waits (Kokiri Forest: ~18 of ~4 ms a tick) is seen as it is; one wait
+/// longer than a tick, a frame under 2 fps, is capped to a tick's 15 %
+struct Adapt {
+    static constexpr int64_t kSettleNs = 500'000'000;        // (after a change: not looked at, the frames in flight)
+    static constexpr int kLookTicks = 4;                     // (one look: this many ticks, about 2 s)
+    static constexpr double kUp = 0.10;                      // (a look's share above this: the GPU is what the frame waits for)
+    static constexpr double kTickCap = 1.5 * kUp;            // (a tick's share counted up to this)
+    static constexpr int kUpLooks = 2;                       // (that many such looks in a row at the standard: the peak)
+    static constexpr int64_t kHoldNs = 30'000'000'000;       // (the peak held this long before a try of the standard)
+    static constexpr int64_t kHoldMaxNs = 240'000'000'000;   // (doubled after each try that came straight back, up to this)
+    static constexpr int64_t kTryNs = 6'000'000'000;         // (a try back at the peak within this came straight back)
+
+    unsigned state = STANDARD;
+    int64_t since = 0;          // (when the state was set)
+    bool looking = false;       // (false: settling)
+    int look_n = 0;             // (this look's ticks so far)
+    double look_sum = 0;        // (their shares, each up to kTickCap)
+    int64_t tick_t = -1;        // (the last tick)
+    int64_t tick_w = 0;         // (the waits' total then)
+    int ups = 0;                // (looks in a row above kUp at the standard)
+    bool trying = false;        // (the standard is a try, after the peak)
+    int64_t hold = kHoldNs;     // (the peak's hold before the next try)
+    double share = 0;           // (the last look's share, for the log)
+
+    unsigned change(unsigned to, int64_t now) {
+        trying = to == STANDARD && state == PEAK;
+        state = to, since = now, looking = false, ups = 0;
+        return to;
+    }
+    /// The change step asked for was made at now (its hold and its settling from there)
+    void applied(int64_t now) { since = now; }
+    /// The change step asked for was not made (the level not read): the rule as before that tick, its looks begun again
+    /// (what they saw is old by the time the level can be read), its hold and its try kept; that tick's waits dropped (the
+    /// next tick counts from it)
+    void not_made(const Adapt& before) {
+        const int64_t t = tick_t, w = tick_w;
+        *this = before;
+        look_n = 0, look_sum = 0, ups = 0;
+        tick_t = t, tick_w = w;
+    }
+    /// The state to hold now: state, which a change sets
+    unsigned step(int64_t now, int64_t waited) {
+        const bool first = tick_t < 0;
+        const int64_t dt = now - tick_t, dw = waited - tick_w;
+        tick_t = now, tick_w = waited;
+        if (state == PEAK) return now - since >= hold ? change(STANDARD, now) : state;
+        if (!looking) {
+            if (now - since >= kSettleNs) looking = true, look_n = 0, look_sum = 0;
+            return state;
+        }
+        if (first || dt <= 0) return state;   // (no time since the last tick: nothing to count)
+        look_sum += std::min(double(dw) / double(dt), kTickCap);
+        if (++look_n < kLookTicks) return state;
+        share = look_sum / look_n;
+        look_n = 0, look_sum = 0;
+        ups = share > kUp + 1e-9 ? ups + 1 : 0;   // (above: 10 % exactly, summed in floating point, is not)
+        if (ups < kUpLooks) return state;
+        hold = trying && now - since <= kTryNs ? std::min(hold * 2, kHoldMaxNs) : kHoldNs;
+        return change(PEAK, now);
+    }
+};
 
 /// The state's name for the log
 inline const char* name(unsigned pstate) {

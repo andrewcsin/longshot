@@ -45,7 +45,11 @@ def check_source():
     need('#include "frame_overlap.h"' in replay, "vk_replay.cpp no longer includes frame_overlap.h")
 
     # (the early wait is gone: measured, nothing to gain)
-    need("t.nvn_wait = wait;" in replay and '"RX_VK_FRAME_WAIT_EARLY"' not in replay and "RX_VK_FRAME_WAIT_EARLY" not in table,
+    # (game_wait: wait() itself, timed only while RX_VK_GPU_CLOCK=adaptive adapts; tests/test_gpu_clock.py)
+    game_wait = block(replay, "int game_wait(uint64_t f, uint64_t timeout_ns) {")
+    need("t.nvn_wait = game_wait;" in replay and game_wait.count("wait(f, timeout_ns)") == 2
+         and game_wait.count("return wait(f, timeout_ns);") == 1 and "const int r = wait(f, timeout_ns);" in game_wait
+         and '"RX_VK_FRAME_WAIT_EARLY"' not in replay and "RX_VK_FRAME_WAIT_EARLY" not in table,
          "the game's waits are not wait(), or the removed early wait is back")
     need("\n## The frame pipeline\n" in page and "vk: frame overlap (600 presents)" in page and "Answering the frame wait early" in page,
          "docs/dev/reference/architecture.md lost the frame pipeline's section, its log line or the record of the early wait")

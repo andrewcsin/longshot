@@ -7,14 +7,19 @@
 // or crashed. Nothing is submitted on the context. The level is read from sysfs first (/sys/dev/char/<major>:<minor>/device/
 // power_dpm_force_performance_level, readable by every user), so that a level someone chose is left alone. On the Steam Deck
 // by default, elsewhere only when RX_VK_GPU_CLOCK asks for it (gpu_clock.h looked_at, choose): there, unset, nothing is
-// opened or read.
+// opened or read. RX_VK_GPU_CLOCK=adaptive: the same context changes the state as gpu_clock.h's Adapt says, on a thread of
+// its own (adapt_start).
 #include "vk_gpu_clock.h"
 
+#include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
+#include <thread>
 
 #ifdef __linux__
 #include <fcntl.h>
@@ -30,6 +35,9 @@
 #include "vk_internal.h"
 
 namespace mkwvk {
+
+std::atomic<bool> gpu_clock_adapting{false};
+std::atomic<int64_t> gpu_clock_wait_ns{0};
 
 #ifdef __linux__
 namespace {
@@ -72,6 +80,78 @@ bool read_line(const char* path, char* out, size_t n) {
     return ok;
 }
 
+// (RX_VK_GPU_CLOCK=adaptive) The rule's thread (gpu_clock.h Adapt): a tick every half second, and a change of state asked
+// here, as each takes the driver 5-11 ms (the Deck OLED, 2026-12-07: standard and peak in turn on one context), so that no
+// frame of the game waits for it. The power level is read before each change: a level someone set meanwhile (SteamOS's GPU
+// clock, a tool's write to power_dpm_force_performance_level, which takes over from the context) ends the adapting, and the
+// clocks stay theirs. What it cannot tell: a write of the very level held, and one between the read and the change (the
+// driver says nothing of who set its level, and has no change-if; the start's read of auto has the same window, as the
+// peak default's does); on a kernel without amdgpu's fix to its context's teardown (stable kernels got it in 2026), the context's end
+// gives back auto over a level someone wrote meanwhile, as with the peak default. A change the driver refused may be
+// part made (the Deck's driver sets the GPU's clock limits before the CPU's, and keeps the level it had): it ends the
+// adapting with the clocks as the driver left them, as the peak default's refused start does, since a request for that
+// same level again is answered without a change. The thread lasts as long as the process, as the file does; with no
+// thread, the standard state stays
+void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {
+    gpu_clock_adapting.store(true, std::memory_order_relaxed);
+    std::array<char, 96> level_path{};   // (no allocation before the try below: the renderer's new_handler ends the game)
+    snprintf(level_path.data(), level_path.size(), "%s", path);
+    try {
+    std::thread([fd, id, level_path, start] {
+        const auto now_ns = [] {
+            return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                .count();
+        };
+        gpu_clock::Adapt a;
+        a.state = start;
+        a.change(start, now_ns());
+        int changes = 0;
+        bool unread = false;   // (a read of the level failed: said once)
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            const gpu_clock::Adapt before = a;
+            const unsigned held = a.state;
+            const unsigned want = a.step(now_ns(), gpu_clock_wait_ns.load(std::memory_order_relaxed));
+            if (want == held) continue;
+            char level[48] = "";
+            if (!read_line(level_path.data(), level, sizeof level)) {
+                // (not read now, a GPU asleep say: no change; the rule as it was before this tick, its looks begun again)
+                if (!unread)
+                    logf("vk: GPU clock: adaptive: the power level could not be read; the %s state stays until it can be",
+                         gpu_clock::name(held));
+                unread = true;
+                a.not_made(before);
+                continue;
+            }
+            const char* ours = held == gpu_clock::PEAK ? "profile_peak" : "profile_standard";
+            if (strcmp(level, ours)) {
+                logf("vk: GPU clock: adaptive ends: the power level is %s, not the %s state it held (set by someone else): it "
+                     "stays theirs", level, gpu_clock::name(held));
+                break;
+            }
+            Ctx q{};
+            q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = want;
+            if (ioctl(fd, kIoctlAmdgpuCtx, &q) != 0) {
+                logf("vk: GPU clock: adaptive ends: amdgpu refused the %s power state (%s); its level stays %s, the clocks as "
+                     "the driver left them", gpu_clock::name(want), strerror(errno), gpu_clock::name(held));
+                break;
+            }
+            a.applied(now_ns());   // (the hold and the settling from the change itself, however late it came)
+            ++changes;
+            if (want == gpu_clock::PEAK)
+                logf("vk: GPU clock: adaptive: peak (the game waited for the GPU %.1f%% of its last look at the standard state; the "
+                     "standard tried again in %.0f s), change %d", a.share * 100, a.hold / 1e9, changes);
+            else
+                logf("vk: GPU clock: adaptive: standard (tried after %.0f s at the peak), change %d", a.hold / 1e9, changes);
+        }
+        gpu_clock_adapting.store(false, std::memory_order_relaxed);
+    }).detach();
+    } catch (const std::exception& e) {   // (std::system_error: no thread to be had, at a task limit)
+        gpu_clock_adapting.store(false, std::memory_order_relaxed);
+        logf("vk: GPU clock: adaptive ends: no thread for it (%s); the standard state stays", e.what());
+    }
+}
+
 } // namespace
 
 void gpu_clock_device_created(bool drm) {
@@ -80,8 +160,9 @@ void gpu_clock_device_created(bool drm) {
     f.amd = p.vendorID == 0x1002;
     f.deck = gpu_clock::steam_deck(p.deviceName, getenv("SteamDeck"), p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
     f.deck_apu = gpu_clock::deck_apu(p.deviceName);
-    // (the gpu_clock setting, RX_VK_GPU_CLOCK, as the switch's text: Auto none, Off "0", Peak "peak", Standard "standard")
-    f.env = setting_word(settings_start().gpu_clock, {nullptr, "0", "peak", "standard"});
+    // (the gpu_clock setting, RX_VK_GPU_CLOCK, as the switch's text: Auto none, Off "0", Peak "peak", Standard "standard",
+    // Adaptive "adaptive")
+    f.env = setting_word(settings_start().gpu_clock, {nullptr, "0", "peak", "standard", "adaptive"});
     if (!gpu_clock::looked_at(f)) return;   // (no line: not the Deck and not asked, =0, or another vendor, with no such state)
     VkPhysicalDeviceDrmPropertiesEXT node{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
     if (drm) {
@@ -97,6 +178,7 @@ void gpu_clock_device_created(bool drm) {
     snprintf(path, sizeof path, "/sys/dev/char/%lld:%lld/device/power_dpm_force_performance_level", (long long)node.renderMajor,
              (long long)node.renderMinor);
     f.level = read_line(path, level, sizeof level) ? level : nullptr;
+    f.render_thread = replay_render_thread_on();   // (vk_internal.h; decided once, from the settings)
     const gpu_clock::Choice c = gpu_clock::choose(f);
     if (c.pstate == gpu_clock::NONE) {
         logf("vk: GPU clock: the driver's own: %s (the power level: %s)", c.why, f.level ? level : "not read");
@@ -130,8 +212,10 @@ void gpu_clock_device_created(bool drm) {
     // (fd stays open, and the context on it, until the process ends: the driver then puts the level back)
     char now[48] = "";
     read_line(path, now, sizeof now);
-    logf("vk: GPU clock: amdgpu's %s power state held while the game runs (%s; the power level %s -> %s). RX_VK_GPU_CLOCK=0 "
-         "leaves the clocks to the driver", gpu_clock::name(c.pstate), c.why, f.level ? level : "not read", now[0] ? now : "not read");
+    logf("vk: GPU clock: amdgpu's %s power state held while the game runs%s (%s; the power level %s -> %s). RX_VK_GPU_CLOCK=0 "
+         "leaves the clocks to the driver", gpu_clock::name(c.pstate), c.adapt ? ", then the peak where the game waits for the GPU" : "",
+         c.why, f.level ? level : "not read", now[0] ? now : "not read");
+    if (c.adapt) adapt_start(fd, id, path, c.pstate);
 }
 
 #else

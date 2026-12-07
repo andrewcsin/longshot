@@ -730,4 +730,38 @@ mod tests {
         assert!(w.queue.is_empty());
         assert_eq!(w.trace[0].status, WriteStatus::Refused(ErrorClass::WriteRefused));
     }
+
+    /// A mod's tests write as "tests:<id>" while the mod runs (the game's test runner, script/host.rs): their writes
+    /// are made as the mod's own are, not refused as a stopped mod's. Tests of a mod that does not run are.
+    #[test]
+    fn a_running_mods_tests_writes_are_made() {
+        use crate::manifest::{Reader, parse};
+        use crate::perms::Grants;
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let id = ModId::new("app/w");
+        let m = std::sync::Arc::new(parse(br#"{"id":"app/w","name":"W","version":"1.0.0"}"#, Reader::Player).unwrap());
+        s.mod_starting(&main, &id, &m, &Grants::from_names(["state.write"]), false);
+        s.perms.get_mut().runner_of("tests:app/w", "app/w", Grants::default());
+        for by in ["tests:app/w", "tests:app/x"] {
+            let a = WriteAttempt {
+                mod_id: ModId::new(by),
+                call: "game.flags.set",
+                flag: "F".into(),
+                value: 1,
+                before: 0,
+                status: WriteStatus::Ok,
+            };
+            s.writes.get_mut().queue.push(Pending { attempt: a, hash: 1, kind: FlagKind::Bool, first: true });
+        }
+        s.writes_apply_step(&main);
+        let stopped = |by: &str| {
+            host_sys::fake::log_lines()
+                .iter()
+                .any(|(_, l)| l.contains(&format!("{by}: write refused")) && l.contains("its mod stopped"))
+        };
+        assert!(!stopped("tests:app/w"), "the running mod's tests write as it does");
+        assert!(stopped("tests:app/x"), "tests of a mod that does not run write nothing");
+    }
 }

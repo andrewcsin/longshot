@@ -1539,6 +1539,7 @@ void submit_engine_with_mirrors(engine::EngList* l, uint64_t value, bool signal,
     memory_eng_sync_mirrors(l->mirror_binds);
     const bool uploads = texture_uploads_recorded();
     memory_eng_queue_writebacks(l->mirror_writes, r.cmd);
+    engine::apply_marks(*l);
     memory_end_submission(r.cmd, r.part);
     full_barrier(r.cmd, "barrier (engine end)");
     draw_flush_recording(r.slot);
@@ -3644,6 +3645,7 @@ bool run_engine_submit(engine::EngList* l, uint64_t value, uint64_t queue, bool 
             }
             note_seq_sent(seq);
         }
+        engine::apply_marks(*l);
     }
 
     ev_cpu_apply();
@@ -3655,7 +3657,6 @@ bool run_engine_submit(engine::EngList* l, uint64_t value, uint64_t queue, bool 
         if (it == ev_values.end() && host && host->gpu_read) host->gpu_read(gpu, &old, 4);
         ev_values[gpu] = ev.e.mode == NVN_EVENT_SIGNAL_MODE_ADD ? old + ev.e.value : ev.e.value;
     }
-    engine::apply_marks(*l);
     draw_state_disturbed();
     if (pushed.load() < value) pushed = value;
     st_submits++;

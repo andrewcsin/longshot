@@ -795,7 +795,10 @@ const prompt = showActionPrompt("Y", "MyMod_Read");
 ```
 
 A name is letters, digits and `_`, at most 63 bytes. A name the file does not have sets no text: the label keeps the
-last text the ring showed, so check your label's name (the game's own lookup fails quietly).
+last text the ring showed, so check your label's name (the game's own lookup fails quietly). The game keeps each name
+it was shown for the rest of the run, so a run takes at most 256 different names, of all mods together. After that, a
+new one throws `LimitError` (a name shown before still works): show a fixed set of commands, not names made up as you
+go.
 
 **The press.** A prompt is only a picture: pressing the button still does what the game would. To make the press your
 mod's, take it with an [input filter](input.md#changing-what-the-game-reads-a-filter) while the prompt shows, by the

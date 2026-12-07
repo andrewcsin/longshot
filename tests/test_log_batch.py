@@ -15,8 +15,8 @@ Linux the shim's real ExitProcess writes the queue, then that line if its log ca
 (a child process, its stdout read here); HOS_LOG_BATCH_MS is read as the queue starts, not when its writer first
 waits (the environment may have changed by then), as a number clamped to 0-2000 before it narrows, and the writer's
 thread handle is closed; the writer is woken for the first line of a batch and when the queue is half full, not for
-each line (on Linux a wake is a futex call on the thread that logs). On Linux the same block over host/posix's SRW locks, condition variables and
-threads (win32_posix.c).
+each line (on Linux a wake is a futex call on the thread that logs). On Linux the same block over host/posix's SRW
+locks, condition variables and threads (win32_posix.c).
 
 The cut does not depend on the block's platform guard, so --source can name an older hos_thread.c (main's, for one) to see
 what the fixes change there.

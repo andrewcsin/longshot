@@ -326,7 +326,7 @@ static DWORD WINAPI log_main(void *p) {
     for (;;) {
         AcquireSRWLockExclusive(&log_lock);
         while (!log_count) SleepConditionVariableSRW(&log_cv, &log_lock, INFINITE, 0);
-        /* (log_queue wakes it at the first line and when the queue is half full: until the time is up or the queue half full) */
+        /* (log_queue wakes it at the first line and at half full: until the time is up or the queue half full) */
         const ULONGLONG until = GetTickCount64() + ms;
         for (ULONGLONG now; log_count < LOG_BATCH_FULL && (now = GetTickCount64()) < until;)
             SleepConditionVariableSRW(&log_cv, &log_lock, (DWORD)(until - now), 0);

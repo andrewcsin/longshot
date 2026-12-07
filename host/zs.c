@@ -362,12 +362,12 @@ static int zs_same(const char *path, const uint8_t *data, size_t n) {
     return same;
 }
 
-/* data as a zstd frame of raw blocks of 128 KB, written beside path and moved over it; nothing written when path holds
-   that already (zs_same) */
-int hos_zs_write(const char *path, const uint8_t *data, size_t n) {
-    if (zs_same(path, data, n)) return 1;
+/* data as a zstd frame of raw blocks of 128 KB, written beside path and moved over it; with keep, nothing written when
+   path holds that already (zs_same) */
+static int zs_write(const char *path, const uint8_t *data, size_t n, int keep) {
     char tmp[4096 + 8];   /* (HOS_PATH_CAP and ".new": a path that does not fit is refused, never cut) */
     if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return 0;
+    if (keep && zs_same(path, data, n)) return 1;
     FILE *f = fopen(tmp, "wb");
     if (!f) return 0;
     int ok = zs_raw_head(f, n);
@@ -387,3 +387,8 @@ int hos_zs_write(const char *path, const uint8_t *data, size_t n) {
     if (!ok) return remove(tmp), 0;
     return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
+int hos_zs_write(const char *path, const uint8_t *data, size_t n) { return zs_write(path, data, n, 0); }
+/* hos_zs_write, but nothing written when path holds data already (1 then too): for the button prompts' font and size
+   tables (host/prompts.c), made again at each start and the same. The other writers (content's merged size table, the
+   mod cache's archives) count and date what they write: theirs is always written */
+int hos_zs_keep(const char *path, const uint8_t *data, size_t n) { return zs_write(path, data, n, 1); }

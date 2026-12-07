@@ -1,10 +1,11 @@
-"""host/zs.c hos_zs_write writes a file only when it does not hold those bytes already.
+"""host/zs.c hos_zs_keep writes a file only when it does not hold those bytes already; hos_zs_write always writes.
 
 The button prompts' font and size tables (host/prompts.c: build, own_sizes, sizes) are made again at each start and come
 out the same: each was written beside its file, flushed to the disk and renamed over it at every start, 1.8 MB with two
 disk flushes. Checked here: a first write makes the file (it decodes to the data); the same data again leaves the file as
 it was (its time unchanged, no .new beside it); other data, the same data at another size, or a file damaged since, is
-written again.
+written again. hos_zs_write, the writer of content's merged size table and of the mod cache's archives, which count and
+date what they write, writes the same data again.
 
 Compiles host/zs.c as it is, with third_party/zstd's decoder and host/romfs.c (zs.c reads the RomFS's dictionaries
 through it), beside a hos.h of the test's.
@@ -44,15 +45,17 @@ struct HosRomfsIndex;
 struct HosRomfsIndex *hos_romfs_index;
 void hos_log(const char *fmt, ...) { (void)fmt; }
 int hos_zs_write(const char *path, const uint8_t *data, size_t n);
+int hos_zs_keep(const char *path, const uint8_t *data, size_t n);
 uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit);
-/* main PATH SEED N: N bytes of SEED's pattern written to PATH by hos_zs_write, then read back and decoded */
+/* main PATH SEED N [write]: N bytes of SEED's pattern written to PATH by hos_zs_keep (hos_zs_write with write), then
+   read back and decoded */
 int main(int argc, char **argv) {
-    if (argc != 4) return 2;
+    if (argc != 4 && argc != 5) return 2;
     const unsigned seed = (unsigned)atoi(argv[2]);
     const size_t n = (size_t)atol(argv[3]);
     uint8_t *d = malloc(n + 1);
     for (size_t i = 0; i < n; i++) d[i] = (uint8_t)(i * seed + (i >> 9));
-    if (!hos_zs_write(argv[1], d, n)) { fprintf(stderr, "FAIL: not written\n"); return 1; }
+    if (!(argc == 5 ? hos_zs_write : hos_zs_keep)(argv[1], d, n)) { fprintf(stderr, "FAIL: not written\n"); return 1; }
     FILE *f = fopen(argv[1], "rb");
     if (!f) return 1;
     fseek(f, 0, SEEK_END);
@@ -99,8 +102,8 @@ def main():
         out.parent.mkdir()
         old = 1_000_000_000   # (2001: a time no write here gives the file)
 
-        def write(seed, n):
-            run = subprocess.run([str(exe), rel, str(seed), str(n)], cwd=tmp, capture_output=True, text=True, timeout=60)
+        def write(seed, n, *how):
+            run = subprocess.run([str(exe), rel, str(seed), str(n), *how], cwd=tmp, capture_output=True, text=True, timeout=60)
             if run.returncode:
                 raise SystemExit("FAIL: seed %d, %d bytes: %s" % (seed, n, run.stderr.strip()))
             if Path(str(out) + ".new").exists():
@@ -144,10 +147,14 @@ def main():
         write(11, 0)
         if rewritten():
             failed.append("the same empty data was written again")
+        aged()
+        write(11, 0, "write")
+        if not rewritten():
+            failed.append("hos_zs_write (the mod cache's, content's) did not write the same data again")
     if failed:
         print("FAIL: " + "; ".join(failed))
         return 1
-    print("hos_zs_write: 8 writes, each written or left as it should")
+    print("hos_zs_keep, hos_zs_write: 9 writes, each written or left as it should")
     return 0
 
 

@@ -3674,7 +3674,7 @@ int wait_inner(uint64_t f, uint64_t timeout_ns) {
             }
         }
         int ok = 0;
-        if (busy && wait_recorded_whole(f, 0, &ok)) return ok;
+        if (busy && wait_recorded_whole(f, timeout_ns, &ok)) return ok;
         if (mine) {
             GpuWaiter waiting(timeout_ns > 1000000);   // (a wait for the GPU, not a poll: sync_watch holds the stopped queues meanwhile)
             if (wait_recorded(f, timeout_ns, &ok)) return ok;

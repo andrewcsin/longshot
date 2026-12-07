@@ -1,4 +1,4 @@
-"""The host's log writer, extracted unmodified from host/hos_thread.c, with the CRT stream calls as spies.
+"""The host's log writer from host/hos_thread.c, with a gate at queue admission and CRT stream calls replaced by spies.
 
 stderr is unbuffered, so each line was a write of its own: 30-90 a second in play, each extending the log file, which kept a
 slow game disk busy. The writer now waits a little after a line and writes the lines of that time in one write
@@ -6,10 +6,13 @@ slow game disk busy. The writer now waits a little after a line and writes the l
 250 ms; 0 keeps the old timing; a queue half full goes out without the wait; a way out (log_flush) writes what waits, once; a
 flush that holds the write lock as the writer goes for it with a batch (forced by gates in the fixture's lock calls) hangs
 on neither lock; a way out flushing over and over while the writer takes its batches loses no line and writes none twice;
-HOS_LOG_SYNC=1 leaves each line to its caller and starts no writer; a crash report (log_crash_begin, report_crash's first
-step) writes the queue and then each line straight to the handle at once, with no copy, no allocation and no wait on a
-writer stuck in its write past 2 s (on Linux report_crash is the signal handler: a malloc there can wait forever on a
-heap's lock), and a flush never asks the thread's id (on Linux that registers the thread); the last flush (log_close)
+HOS_LOG_SYNC=1 leaves each line to its caller and starts no writer; a crash report writes its own lines, then drains the
+queue without allocating or using the CRT stream (on Linux report_crash is a signal handler).
+A full stderr pipe cannot hang the report, whether the normal writer is idle
+or already blocked on it. A producer paused after copying a line or just before queue admission uses crash output
+when it resumes. The queue and report share one deadline even when stderr keeps making progress and the queued lines
+alone would spend the entire budget.
+A flush never asks the thread's id (on Linux that registers the thread); the last flush (log_close)
 takes no line after its batch: a thread that logs while that batch is written writes its line itself, after it, and on
 Linux the shim's real ExitProcess writes the queue, then that line if its log call returned, and exits with its code
 (a child process, its stdout read here); HOS_LOG_BATCH_MS is read as the queue starts, not when its writer first
@@ -40,7 +43,9 @@ RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 # (each case's HOS_LOG_BATCH_MS; the batch case on a 1 s wait: its 120 ms of lines and checks stay well inside it on a busy runner)
 CASES = {"batch": "1000", "default": None, "off": "0", "burst": "2000", "flush": "2000", "order": "0", "race": "0",
-         "sync": "2000", "crash": "2000", "close": "2000", "env": "2000",
+         "sync": "2000", "crash": "2000", "crash-late": "2000", "crash-admission": "2000",
+         "crash-deadline": "2000", "crash-pipe": "2000", "crash-stalled": "2000",
+         "close": "2000", "env": "2000",
          "parse": None, "wakes": "2000"}
 if os.name != "nt":   # (the shim's ExitProcess, which ends with _exit; Windows' writes no queue)
     CASES["exit"] = "2000"
@@ -60,11 +65,22 @@ def main():
     a = p.parse_args()
     cc = parse_compiler(a.cc) or [a.cc]
     template = (ROOT / "tests/log_batch_test.c").read_text(encoding="utf-8")
-    block = log_block(a.source.read_text(encoding="utf-8"))
-    fixture = template.replace("/* ACTUAL_LOG */", block)
+    source = a.source.read_text(encoding="utf-8")
+    block = log_block(source)
+    crash_begin = "static int log_crash_begin(" in block or "static void log_crash_begin(" in block
+    crash_init = "static void log_crash_init(" in block
+    crash_end = "static void log_crash_end(" in block
+    waits = between(source, "#ifdef _WIN32\ntypedef BOOL(WINAPI *HosWaitFn)",
+                    "/* (game_host.h) the same") if crash_init else ""
+    # Pause with log_lock held, after the old crash recheck and before the queue admission.
+    enqueue = "        log_q[(log_head + log_count) % 2048] = s;"
+    gated_block = block.replace(enqueue, "        pause_producer(&pause_enqueue);\n" + enqueue, 1)
+    fixture = template.replace("/* ACTUAL_WAIT */", waits).replace("/* ACTUAL_LOG */", gated_block)
     # (what an older hos_thread.c lacks: its case fails as such rather than the fixture not building)
-    features = ["-DLOG_CRASH=%d" % ("static void log_crash_begin(" in block),
-                "-DLOG_CLOSE=%d" % ("static void log_close(" in block)]
+    features = ["-DLOG_CRASH=%d" % crash_begin,
+                "-DLOG_CLOSE=%d" % ("static void log_close(" in block),
+                "-DLOG_CRASH_INIT=%d" % crash_init,
+                "-DLOG_CRASH_END=%d" % crash_end]
     failed = []
     with tempfile.TemporaryDirectory(prefix="longshot-log-batch-") as temp:
         c_file, exe = Path(temp) / "fixture.c", Path(temp) / "fixture.exe"

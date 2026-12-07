@@ -164,8 +164,12 @@ extern int hos_trace;
 void hos_log(const char *fmt, ...);
 void hos_log_at(int level, const char *fmt, ...);
 void hos_log_flush(void);
-/* (a crash report from here on: every line straight to stderr, no allocation, no lock waited for; report_crash) */
-void hos_log_crash_begin(void);
+/* (prepare best-effort stderr for report_crash before installing the crash filter) */
+void hos_log_crash_init(void);
+/* (if begin grants priority to this report, end drains the queue on the same deadline) */
+int hos_log_crash_begin(void);
+void hos_log_crash_end(void);
+void hos_log_crash_printf(const char *fmt, ...);
 /* (the last flush: the queue takes no line after it; Linux's ExitProcess, host/posix) */
 void hos_log_close(void);
 /* (longshot) the slow-frame recorder (host/slow_frames.c, HOS_SLOW_FRAMES): its path (NULL: off), the sampler's interval, a

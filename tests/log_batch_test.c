@@ -1,12 +1,21 @@
-/* The host's log writer (host/hos_thread.c, the queue, log_main and log_flush) extracted unmodified, with the CRT stream
-   calls as spies: what goes out, in how many writes, and when. Real threads, SRW locks and condition variables; the
-   block's lock calls and CreateThread go through the fixture's wrappers, which only count and, in the order case, gate. */
+/* The host's log writer (host/hos_thread.c) with a gate at queue admission and CRT stream calls replaced by spies.
+   Real threads, SRW locks and condition variables. The fixture also counts thread starts and gates lock calls in the
+   order case. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>   /* (_exit: the watchdog) */
+#ifndef _WIN32
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#endif
+
+/* ACTUAL_WAIT */
 
 static SRWLOCK spy_lock = SRWLOCK_INIT;
 static char out[1 << 20];
@@ -16,7 +25,20 @@ static int writes, spy_overflow;   /* (under spy_lock, with out_len) */
 /* (the close and exit cases: the last batch's write lets a thread log a line then, and waits 300 ms for its log call to
    return. The exit case's output also goes to stdout, for the parent: the process ends in ExitProcess) */
 static LONG close_gate, producer_go, producer_done, passthrough;
+static LONG pipe_stderr, pipe_writer_at, pipe_raw_writes;
+/* (the deadline case: advance the clock seen by the queue by 100 ms for each successful raw write) */
+static LONG slow_raw, raw_ms;
+__attribute__((unused)) static ULONGLONG spy_GetTickCount64(void) {
+    if (__atomic_load_n(&slow_raw, __ATOMIC_ACQUIRE)) return (ULONGLONG)__atomic_load_n(&raw_ms, __ATOMIC_ACQUIRE);
+    return GetTickCount64();
+}
 static void spy_append(const void *p, size_t n) {
+    if (__atomic_load_n(&pipe_stderr, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&pipe_writer_at, 1, __ATOMIC_RELEASE);
+        DWORD written;
+        WriteFile(GetStdHandle(STD_ERROR_HANDLE), p, (DWORD)n, &written, NULL);
+        return;
+    }
     if (__atomic_exchange_n(&close_gate, 0, __ATOMIC_ACQ_REL)) {
         __atomic_store_n(&producer_go, 1, __ATOMIC_RELEASE);
         for (const ULONGLONG until = GetTickCount64() + 300; !__atomic_load_n(&producer_done, __ATOMIC_ACQUIRE) &&
@@ -77,20 +99,33 @@ static void gated_acquire(SRWLOCK *l, int write_lock) {
     AcquireSRWLockExclusive(l);
     if (armed && write_lock && is_flusher) __atomic_store_n(&flusher_has, 1, __ATOMIC_RELEASE);
 }
-/* (a crash report's lines: written to the handle, nothing copied, the thread's id never asked: on Linux that registers a
+/* (a crash report's lines: written to the handle, no allocation, the thread's id never asked: on Linux that registers a
    thread it meets first, an allocation) */
-static LONG threads_started, allocs, tids;
+static LONG threads_started, allocs, tids, pause_copy, producer_at, producer_resume;
+__attribute__((unused)) static LONG pause_enqueue;   /* (older sources can lack the admission gate) */
+static void pause_producer(LONG *armed) {
+    if (__atomic_load_n(armed, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&producer_at, 1, __ATOMIC_RELEASE);
+        while (!__atomic_load_n(&producer_resume, __ATOMIC_ACQUIRE)) Sleep(1);
+    }
+}
 __attribute__((unused)) static char *spy_strdup(const char *s) {
     __atomic_add_fetch(&allocs, 1, __ATOMIC_ACQ_REL);
-    return strdup(s);
+    char *copy = strdup(s);
+    pause_producer(&pause_copy);
+    return copy;
 }
 __attribute__((unused)) static void *spy_malloc(size_t n) {
     __atomic_add_fetch(&allocs, 1, __ATOMIC_ACQ_REL);
     return malloc(n);
 }
 __attribute__((unused)) static BOOL spy_WriteFile(HANDLE h, const void *p, DWORD n, DWORD *put, OVERLAPPED *ov) {
-    (void)h, (void)ov;
+    if (__atomic_load_n(&pipe_stderr, __ATOMIC_ACQUIRE)) {
+        __atomic_add_fetch(&pipe_raw_writes, 1, __ATOMIC_ACQ_REL);
+        return WriteFile(h, p, n, put, ov);
+    }
     spy_append(p, n);
+    if (__atomic_load_n(&slow_raw, __ATOMIC_ACQUIRE)) __atomic_add_fetch(&raw_ms, 100, __ATOMIC_ACQ_REL);
     if (put) *put = n;
     return TRUE;
 }
@@ -103,6 +138,9 @@ static LONG hold_writer, writer_go, writer_closed;
 static LPTHREAD_START_ROUTINE held_fn;
 static void *held_arg;
 static HANDLE writer_handle;
+#if LOG_CRASH_INIT
+static DWORD WINAPI log_raw_main(void *p);
+#endif
 static DWORD WINAPI held_start(void *p) {
     (void)p;
     while (!__atomic_load_n(&writer_go, __ATOMIC_ACQUIRE)) Sleep(1);
@@ -110,6 +148,9 @@ static DWORD WINAPI held_start(void *p) {
 }
 __attribute__((unused)) static HANDLE spy_CreateThread(void *attr, SIZE_T stack, LPTHREAD_START_ROUTINE fn, void *arg, DWORD flags,
                                                        DWORD *id) {
+#if LOG_CRASH_INIT
+    if (fn == log_raw_main) return CreateThread(attr, stack, fn, arg, flags, id);
+#endif
     __atomic_add_fetch(&threads_started, 1, __ATOMIC_ACQ_REL);
     if (__atomic_load_n(&hold_writer, __ATOMIC_ACQUIRE)) held_fn = fn, held_arg = arg, fn = held_start, arg = NULL;
     writer_handle = CreateThread(attr, stack, fn, arg, flags, id);
@@ -146,12 +187,14 @@ static void set_env(const char *name, const char *value) {   /* (NULL: unset) */
 #define malloc spy_malloc
 #define WriteFile spy_WriteFile
 #define GetCurrentThreadId spy_GetCurrentThreadId
+#define GetTickCount64 spy_GetTickCount64
 /* (log_main is a thread that never returns: its for (;;) has no return after it. GCC's C front end warns for a static function
    with no return statement at all, whatever its loop; clang, which builds the game, does not) */
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wreturn-type"
 /* ACTUAL_LOG */
 #pragma GCC diagnostic pop
+#undef GetTickCount64
 #undef GetCurrentThreadId
 #undef WriteFile
 #undef malloc
@@ -164,17 +207,30 @@ static void set_env(const char *name, const char *value) {   /* (NULL: unset) */
 #undef fwrite
 #undef fputs
 
-#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
+#if LOG_CRASH_END
+#define finish_crash_report() log_crash_end()
+#else
+#define finish_crash_report() log_flush()
+#endif
+
+#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
 
 static char expect[1 << 20];
 static size_t expect_len;
-static int queue(int i) {
+static int queue_expected(int i, const char *prefix) {
     char line[64];
     const int n = snprintf(line, sizeof line, "[hos test] line %d\n", i);
+    const size_t prefix_len = strlen(prefix);
+    memcpy(expect + expect_len, prefix, prefix_len);
+    expect_len += prefix_len;
     memcpy(expect + expect_len, line, (size_t)n);
     expect_len += (size_t)n;
     return log_queue(line);
 }
+static int queue(int i) { return queue_expected(i, ""); }
+#if LOG_CRASH
+static const char pre_crash[] = "[longshot pre-crash] ";
+#endif
 static int wait_for(size_t n, DWORD ms) {
     const ULONGLONG end = GetTickCount64() + ms;
     while (out_size() < n && GetTickCount64() < end) Sleep(1);
@@ -194,8 +250,8 @@ static DWORD WINAPI watchdog(void *p) {
     const ULONGLONG end = GetTickCount64() + 10000;
     while (!__atomic_load_n(&watch_over, __ATOMIC_ACQUIRE) && GetTickCount64() < end) Sleep(10);
     if (!__atomic_load_n(&watch_over, __ATOMIC_ACQUIRE)) {
-        fprintf(stderr, "FAIL: the case hung on the log's locks\n");
-        fflush(stderr);
+        puts("FAIL: the log case hung");
+        fflush(stdout);
         _exit(1);
     }
     return 0;
@@ -207,16 +263,37 @@ static int unwatch(HANDLE dog) {
     return ok;
 }
 
-/* (the crash case: a writer stuck in its write, log_write_lock held until the case lets it go) */
-static LONG stuck_held, stuck_go;
-__attribute__((unused)) static DWORD WINAPI stuck_writer(void *p) {
+#if LOG_CRASH
+static DWORD WINAPI pipe_flusher(void *p) {
     (void)p;
-    AcquireSRWLockExclusive(&log_write_lock);
-    __atomic_store_n(&stuck_held, 1, __ATOMIC_RELEASE);
-    while (!__atomic_load_n(&stuck_go, __ATOMIC_ACQUIRE)) Sleep(1);
-    ReleaseSRWLockExclusive(&log_write_lock);
+    log_flush();
     return 0;
 }
+
+/* Keep the reader open and unread for the lifetime of the case. Restore a blocking write end before using it. */
+static int full_stderr_pipe(void) {
+    static const char fill[4096];
+#ifdef _WIN32
+    HANDLE reader, writer;
+    DWORD capacity, written;
+    return CreatePipe(&reader, &writer, NULL, sizeof fill) &&
+           GetNamedPipeInfo(reader, NULL, NULL, &capacity, NULL) &&
+           capacity && capacity <= sizeof fill &&
+           WriteFile(writer, fill, capacity, &written, NULL) && written == capacity &&
+           SetStdHandle(STD_ERROR_HANDLE, writer);
+#else
+    int fd[2];
+    if (pipe(fd) != 0) return 0;
+    const int flags = fcntl(fd[1], F_GETFL);
+    if (flags == -1 || fcntl(fd[1], F_SETFL, flags | O_NONBLOCK) == -1) return 0;
+    while (write(fd[1], fill, sizeof fill) > 0) {}
+    while (write(fd[1], fill, 1) > 0) {}
+    if (errno != EAGAIN || fcntl(fd[1], F_SETFL, flags) == -1 || dup2(fd[1], STDERR_FILENO) == -1) return 0;
+    close(fd[1]);
+    return 1;
+#endif
+}
+#endif
 
 /* (the close and exit cases: a thread that logs while the last batch is written; it says when its line was taken) */
 static DWORD WINAPI late_producer(void *p) {
@@ -323,28 +400,127 @@ static int run(const char *name) {
         CHECK(__atomic_load_n(&tids, __ATOMIC_ACQUIRE) == 0);   /* (the thread's id not asked: on Linux the window's close is SDL's thread) */
         Sleep(2500);   /* (the writer's wait ends with nothing left to write) */
         CHECK(same());
-    } else if (!strcmp(name, "crash")) {   /* (HOS_LOG_BATCH_MS=2000: a crash report while the writer is stuck in a write) */
+    } else if (!strcmp(name, "crash")) {
 #if LOG_CRASH
         HANDLE dog = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
         CHECK(dog);
-        for (int i = 0; i < 5; i++) CHECK(queue(i));
-        HANDLE stuck = CreateThread(NULL, 0, stuck_writer, NULL, 0, NULL);
-        CHECK(stuck);
-        while (!__atomic_load_n(&stuck_held, __ATOMIC_ACQUIRE)) Sleep(1);
+        __atomic_store_n(&hold_writer, 1, __ATOMIC_RELEASE);
+#if LOG_CRASH_INIT
+        log_crash_init();
+#endif
+        static const char report[] = "[hos test] CRASH: exception\n";
+        memcpy(expect, report, sizeof report - 1);
+        expect_len = sizeof report - 1;
+        for (int i = 0; i < 5; i++) CHECK(queue_expected(i, pre_crash));
+        CHECK(log_queue("[hos test] multi\ncontinued\n"));
+        expect_len += (size_t)snprintf(expect + expect_len, sizeof expect - expect_len,
+                                      "%s[hos test] multi\n%scontinued\n", pre_crash, pre_crash);
         __atomic_store_n(&allocs, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&tids, 0, __ATOMIC_RELEASE);
         const ULONGLONG t0 = GetTickCount64();
         log_crash_begin();   /* (report_crash's first step) */
-        CHECK(same());   /* (what was queued, out at once from this thread) */
-        CHECK(queue(5));   /* (a line of the report: straight out, after them) */
-        log_flush();   /* (report_crash's last: no wait on the stuck writer) */
+        CHECK(out_size() == 0);
+        CHECK(log_queue(report));
+        CHECK(out_size() == sizeof report - 1);
+        finish_crash_report();
         CHECK(same());
         CHECK(__atomic_load_n(&allocs, __ATOMIC_ACQUIRE) == 0 && __atomic_load_n(&tids, __ATOMIC_ACQUIRE) == 0);
-        CHECK(GetTickCount64() - t0 < 5000);   /* (the stuck writer waited for 2 s at most) */
-        __atomic_store_n(&stuck_go, 1, __ATOMIC_RELEASE);
-        CHECK(WaitForSingleObject(stuck, INFINITE) == WAIT_OBJECT_0);
-        CloseHandle(stuck);
+        CHECK(GetTickCount64() - t0 < 5000);
         CHECK(unwatch(dog));
+#else
+        CHECK(!"this hos_thread.c has no crash report mode (log_crash_begin)");
+#endif
+    } else if (!strcmp(name, "crash-late") || !strcmp(name, "crash-admission")) {
+#if LOG_CRASH
+        const int admission = !strcmp(name, "crash-admission");
+        HANDLE dog = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
+        CHECK(dog);
+        __atomic_store_n(&hold_writer, 1, __ATOMIC_RELEASE);
+#if LOG_CRASH_INIT
+        log_crash_init();
+#endif
+        CHECK(queue_expected(0, admission ? "" : pre_crash));
+        if (admission) log_flush();
+        __atomic_store_n(admission ? &pause_enqueue : &pause_copy, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&producer_go, 1, __ATOMIC_RELEASE);
+        HANDLE late = CreateThread(NULL, 0, late_producer, NULL, 0, NULL);
+        CHECK(late);
+        gate_wait(&producer_at);
+        CHECK(__atomic_load_n(&producer_at, __ATOMIC_ACQUIRE));
+        log_crash_begin();
+        finish_crash_report();   /* (the report finishes before the producer can commit its enqueue) */
+        CHECK(same());
+        memcpy(expect + expect_len, "[hos test] late\n", 16), expect_len += 16;
+        __atomic_store_n(&producer_resume, 1, __ATOMIC_RELEASE);
+        CHECK(WaitForSingleObject(late, INFINITE) == WAIT_OBJECT_0);
+        CloseHandle(late);
+        CHECK(__atomic_load_n(&producer_done, __ATOMIC_ACQUIRE) == 1 && log_count == 0 && same());
+        CHECK(unwatch(dog));
+#else
+        CHECK(!"this hos_thread.c has no crash report mode (log_crash_begin)");
+#endif
+    } else if (!strcmp(name, "crash-deadline")) {
+#if LOG_CRASH_INIT
+        HANDLE dog = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
+        CHECK(dog);
+        __atomic_store_n(&hold_writer, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&slow_raw, 1, __ATOMIC_RELEASE);
+        log_crash_init();
+        static const char exception[] = "[hos test] CRASH: exception\n";
+        static const char backtrace[] = "[hos test] CRASH: host backtrace\n";
+        expect_len = (size_t)snprintf(expect, sizeof expect, "%s%s", exception, backtrace);
+        for (int i = 0; i < 18; i++) CHECK(queue_expected(i, pre_crash));
+        /* Two more queued lines would spend the report's share of the deadline if the queue went first. */
+        CHECK(log_queue("[hos test] routine 18\n"));
+        CHECK(log_queue("[hos test] routine 19\n"));
+        log_crash_begin();
+        CHECK(writes_now() == 0);
+        CHECK(log_queue(exception));
+        log_flush();   /* (an ordinary flush cannot spend the report's budget) */
+        CHECK(writes_now() == 1);
+        CHECK(log_queue(backtrace));
+        CHECK(writes_now() == 2);
+        finish_crash_report();
+        CHECK(same() && writes_now() == 20);
+        log_flush();
+        log_crash_begin();
+        for (int i = 0; i < 5; i++) CHECK(log_queue("[hos test] past deadline\n"));
+        CHECK(same() && writes_now() == 20);
+        CHECK(unwatch(dog));
+#else
+        CHECK(!"this hos_thread.c has no bounded crash writer (log_crash_init)");
+#endif
+    } else if (!strcmp(name, "crash-pipe") || !strcmp(name, "crash-stalled")) {
+#if LOG_CRASH
+        const int stalled = !strcmp(name, "crash-stalled");
+        HANDLE dog = CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
+        CHECK(dog);
+        CHECK(full_stderr_pipe());
+        __atomic_store_n(&pipe_stderr, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&hold_writer, 1, __ATOMIC_RELEASE);
+#if LOG_CRASH_INIT
+        log_crash_init();
+#endif
+        CHECK(queue(0));
+        if (stalled) {
+            HANDLE blocked = CreateThread(NULL, 0, pipe_flusher, NULL, 0, NULL);
+            CHECK(blocked);
+            CloseHandle(blocked);
+            gate_wait(&pipe_writer_at);
+            CHECK(__atomic_load_n(&pipe_writer_at, __ATOMIC_ACQUIRE));
+            CHECK(queue(1));   /* (queued behind the batch stuck on the full pipe) */
+        }
+        const ULONGLONG t0 = GetTickCount64();
+        log_crash_begin();
+        CHECK(log_queue("[hos test] CRASH\n"));
+        if (!stalled) finish_crash_report();
+        else log_flush();
+        CHECK(GetTickCount64() - t0 < 5000);
+        CHECK(__atomic_load_n(&pipe_raw_writes, __ATOMIC_ACQUIRE) == (stalled ? 0 : 1));
+        CHECK(unwatch(dog));
+        printf("PASS: %s\n", name);
+        fflush(stdout);
+        _exit(0);   /* (leave the blocked write and its pipe in place until process exit) */
 #else
         CHECK(!"this hos_thread.c has no crash report mode (log_crash_begin)");
 #endif

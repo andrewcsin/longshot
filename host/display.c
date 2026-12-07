@@ -1364,7 +1364,11 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                                     ? clipboard_line(w, paste, MKW_VK_POPOUT_TEXT) : 0;
         AcquireSRWLockExclusive(&pop_lock);
         Pop *p = pop_of_window(w);
-        if (p && first && p->nkeys < MKW_VK_POPOUT_KEYS) p->keys[p->nkeys++] = (uint16_t)wp;
+        /* (a held key's repeats marked, one between two reads: the renderer keeps a list key's, as the game window's) */
+        const uint16_t k = (uint16_t)(first ? wp : MKW_VK_POPOUT_REPEAT | wp);
+        int had = 0;
+        for (uint32_t i = 0; p && !first && i < p->nkeys; i++) had |= p->keys[i] == k;
+        if (p && !had && p->nkeys < MKW_VK_POPOUT_KEYS) p->keys[p->nkeys++] = k;
         if (p && edit && p->ntext < MKW_VK_POPOUT_TEXT) p->text[p->ntext++] = HOS_TEXT_KEY | (uint32_t)wp;   /* (repeats too) */
         for (uint32_t i = 0; p && i < npaste && p->ntext < MKW_VK_POPOUT_TEXT; i++) p->text[p->ntext++] = paste[i];
         ReleaseSRWLockExclusive(&pop_lock);

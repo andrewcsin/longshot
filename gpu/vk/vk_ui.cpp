@@ -794,8 +794,13 @@ void ui_tick() {
                     }
                 } else {
                     const bool listens = (last & MKW_UI_OUT_LISTENS) != 0;
-                    for (uint32_t i = 0; i < std::min<uint32_t>(pop_focus->nkeys, MKW_VK_POPOUT_KEYS); i++)
-                        if (ui_hears(pop_focus->keys[i], listens)) put_key(in, keys, pop_focus->keys[i]);
+                    for (uint32_t i = 0; i < std::min<uint32_t>(pop_focus->nkeys, MKW_VK_POPOUT_KEYS); i++) {
+                        // (a held key's repeat: a list key's alone, none while a Keybind listens, as repeat_keys's)
+                        const int vk = pop_focus->keys[i] & ~MKW_VK_POPOUT_REPEAT;
+                        const bool listed = std::find(std::begin(kRepeatKeys), std::end(kRepeatKeys), vk) != std::end(kRepeatKeys);
+                        if (vk != pop_focus->keys[i] && (listens || !listed)) continue;
+                        if (ui_hears(vk, listens)) put_key(in, keys, vk);
+                    }
                 }
                 if (pop_focus->nkeys || pop_focus->ntext) pad_last = false;
             } else if (last & MKW_UI_OUT_TEXT) {

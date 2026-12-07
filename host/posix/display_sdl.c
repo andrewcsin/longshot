@@ -837,7 +837,11 @@ static int popout_event(const HosSdlEvent *e) {
             int vk = ui_key_vk(e->key, e->scancode);
             if (vk == VK_LSHIFT || vk == VK_RSHIFT) vk = VK_SHIFT;
             if (vk == VK_LCONTROL || vk == VK_RCONTROL) vk = VK_CONTROL;
-            if (vk && !e->repeat && !(e->mod & 0x300) && p->nkeys < MKW_VK_POPOUT_KEYS) p->keys[p->nkeys++] = (uint16_t)vk;
+            /* (a held key's repeats marked, one between two reads: the renderer keeps a list key's, as the game window's) */
+            const uint16_t k = (uint16_t)(e->repeat ? MKW_VK_POPOUT_REPEAT | vk : vk);
+            int had = 0;
+            for (uint32_t i = 0; e->repeat && i < p->nkeys; i++) had |= p->keys[i] == k;
+            if (vk && !had && !(e->mod & 0x300) && p->nkeys < MKW_VK_POPOUT_KEYS) p->keys[p->nkeys++] = k;
             /* (a text field's editing keys, repeats too; UI's select all, copy, cut) */
             int edit = 0;
             if ((e->key == 'a' || e->key == 'c' || e->key == 'x') && (e->mod & 0xC0) && !(e->mod & 0x300))

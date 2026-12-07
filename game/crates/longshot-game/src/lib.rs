@@ -198,18 +198,9 @@ pub extern "C" fn game_shutdown() {
     occ_raster::end();
 }
 
-/// An SDK maths export `game_libm_call` answers (its `export_`, the index in game/crates/libm/maths.h): powf.
-pub const GAME_LIBM_POWF: u32 = 0;
-/// expf.
+/// The SDK maths export `game_libm_call` answers (its `export_`, the index in game/crates/libm/maths.h): expf, the one
+/// host/sdk_maths.c hooks.
 pub const GAME_LIBM_EXPF: u32 = 1;
-/// acos.
-pub const GAME_LIBM_ACOS: u32 = 6;
-/// log2f.
-pub const GAME_LIBM_LOG2F: u32 = 10;
-/// log10f.
-pub const GAME_LIBM_LOG10F: u32 = 11;
-/// tanf.
-pub const GAME_LIBM_TANF: u32 = 13;
 
 /// An SDK maths export on its calling thread (`export_`: a `GAME_LIBM_*`). A nonzero answer returns from the lift.
 ///
@@ -255,16 +246,20 @@ mod libm_tests {
 
     #[test]
     fn the_libm_indices_name_their_exports() {
-        let wired = [
-            (GAME_LIBM_POWF, "powf"),
-            (GAME_LIBM_EXPF, "expf"),
-            (GAME_LIBM_ACOS, "acos"),
-            (GAME_LIBM_LOG2F, "log2f"),
-            (GAME_LIBM_LOG10F, "log10f"),
-            (GAME_LIBM_TANF, "tanf"),
-        ];
-        for (id, name) in wired {
-            assert_eq!(longshot_libm::EXPORTS[id as usize], name);
-        }
+        assert_eq!(longshot_libm::EXPORTS[GAME_LIBM_EXPF as usize], "expf");
+    }
+
+    /// powf, acos, log2f, log10f and tanf are slower than main's lift since #2235 and left unwired: the host hooks expf
+    /// alone, and the game runs its translated code at the others.
+    #[test]
+    fn only_expf_is_hooked() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../host/sdk_maths.c");
+        let shims = std::fs::read_to_string(&path).expect("host/sdk_maths.c");
+        let hooked: Vec<&str> = shims
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix("ENTRY_HOOK_SYM"))
+            .map(|rest| rest.split_once('(').and_then(|(_, args)| args.split([',', ')']).next()).unwrap_or("").trim())
+            .collect();
+        assert_eq!(hooked, ["expf"]);
     }
 }

@@ -25,23 +25,9 @@ struct MkwUiFrame;            /* (gpu/vk/ui_draw.h) */
 struct MkwUiInput;
 struct MkwUiOutput;
 
-// An SDK maths export `game_libm_call` answers (its `export_`, the index in game/crates/libm/maths.h): powf.
-#define GAME_LIBM_POWF 0
-
-// expf.
+// The SDK maths export `game_libm_call` answers (its `export_`, the index in game/crates/libm/maths.h): expf, the one
+// host/sdk_maths.c hooks.
 #define GAME_LIBM_EXPF 1
-
-// acos.
-#define GAME_LIBM_ACOS 6
-
-// log2f.
-#define GAME_LIBM_LOG2F 10
-
-// log10f.
-#define GAME_LIBM_LOG10F 11
-
-// tanf.
-#define GAME_LIBM_TANF 13
 
 // The file service's ops (build_core::files_rules::Op): open, a handle (Windows) or a descriptor (Linux).
 #define GAME_FILE_OPEN 1

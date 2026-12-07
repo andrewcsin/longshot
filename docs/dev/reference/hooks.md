@@ -889,28 +889,28 @@ ABI, but not as a site of the table:
 
 ## SDK maths entry selection
 
-Median nanoseconds per call on ordinary finite inputs, measured on one pinned Ryzen 9 5900X thread with FPCR.FZ against main at `7bc53f841323`. Each export ran 15 rounds of 1,048,576 calls per variant. The entries in `host/sdk_maths.c` select the wired exports. The crate builds all fifteen implementations.
+Median nanoseconds per call on ordinary finite inputs, measured on one pinned Ryzen 9 5900X thread with FPCR.FZ against main at `7bc53f841323`. Each export ran 15 rounds of 1,048,576 calls per variant. The entries in `host/sdk_maths.c` select the wired exports (`expf` alone). The crate builds all fifteen implementations. The `powf`, `acos`, `log2f`, `log10f` and `tanf` rows give the later production-hook timing (ns per answered call): `main` @ `fe0f4577d` (#2235) made main's lifted float code faster, and the five are slower than it now.
 
 | SDK export | Entry decision (native ns against pinned main ns) |
 |---|---|
-| `powf` | wired (24.65 against 42.69) |
+| `powf` | slower (47.71 against 17.26 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
 | `expf` | wired (19.41 against 27.82) |
 | `exp2f` | slower (19.57 against 16.68), left unwired |
 | `sinf` | slower (34.61 against 28.45), left unwired |
 | `cosf` | slower (34.39 against 28.43), left unwired |
 | `sincosf` | left unwired pending a hand check of one random-walk lead (43.67 against 44.60, within timing noise). |
-| `acos` | wired (37.49 against 49.61) |
+| `acos` | slower (44.82 against 11.57 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
 | `acosf` | slower (35.74 against 28.05), left unwired |
 | `atan2f` | left unwired (40.25 against 50.29). A later routine returns four stale stack bytes on a random-walk path. |
 | `logf` | slower (33.86 against 29.98), left unwired |
-| `log2f` | wired (36.88 against 57.61) |
-| `log10f` | wired (38.60 against 49.67) |
+| `log2f` | slower (20.28 against 16.98 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
+| `log10f` | slower (22.74 against 12.36 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
 | `atanf` | slower (34.06 against 33.16), left unwired |
-| `tanf` | wired (32.23 against 34.60) |
+| `tanf` | slower (14.39 against 5.35 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
 | `asinf` | slower (33.77 against 30.42), left unwired |
 
 Correcting the caller's frame placement cleared the earlier data-path reads for `tanf`, `sincosf`, `sinf` and `asinf`. The corrected probe found no reader for `tanf`, `acos`, `expf` or `powf`. For `atan2f`, a hand check confirmed that a later routine returns four unwritten bytes in the upper half of a register. Whether a caller uses those bytes in play remains unknown. For `sincosf`, a random walk reached a stack-string read after stubbed calls. Only one of two test patterns changed a later write, so that lead remains open. Two random-walk leads also remain open for `sinf`. The timings keep both `sinf` and `asinf` unwired.
 
 The probe surveyed 150 cases for each export where it found residue. For `tanf`, 38 of those cases left stack bytes. `exp2f`, `logf`, `log2f` and `log10f` left no stack bytes in 100 to 120 cases each. The follow-up compared 100 cases with unknown memory zeroed and 300 random-walk runs, sampling at most 40 caller sites. Each continuation stopped within three returns above the routine's caller or one million instructions, whichever came first. A rare reader outside the sampled paths or beyond that horizon could go undetected.
 
-The six wired hooks write the result alone: S0 or D0, with the rest of V0 zeroed. Whatever else the routine leaves, in its scratch registers or in the stack below SP, keeps its earlier value under a hook. For `tanf` the probe found such stack bytes in 38 of 150 surveyed calls. The wiring rests on the probe: it found no reader of those bytes within its sampled paths and horizon. Check mode compares the result alone, so its count of mismatches says nothing about them.
+The scalar hooks write the result alone: S0 or D0, with the rest of V0 zeroed. Whatever else the routine leaves, in its scratch registers or in the stack below SP, keeps its earlier value under a hook. For `tanf` (now unwired) the probe found such stack bytes in 38 of 150 surveyed calls. The wiring rests on the probe: it found no reader of those bytes within its sampled paths and horizon. Check mode compares the result alone, so its count of mismatches says nothing about them.

@@ -111,12 +111,14 @@ mod tests {
     }
 }
 
-/// The existing build manifest carries this versioned comment only when coverage is complete.
+/// The build's patch ranges (`api::loader::EXEFS_RANGES`, the builder's `game_files::patches::ranges_text`), as
+/// addresses; none (every range unknown, so the hooks that ask leave their code to the translation) when the file is
+/// absent (an older build), too large or not the build's.
 fn read_ranges(game: &Path) -> Option<Vec<(u64, u64)>> {
     use std::io::Read;
     const MAX: u64 = 16 << 20;
     let mut text = String::new();
-    let file = std::fs::File::open(game.join(api::loader::EXEFS_LIST)).ok()?;
+    let file = std::fs::File::open(game.join(api::loader::EXEFS_RANGES)).ok()?;
     if file.take(MAX + 1).read_to_string(&mut text).ok()? as u64 > MAX {
         return None;
     }
@@ -126,7 +128,7 @@ fn parse_ranges(text: &str, image: host_sys::info::MainImage) -> Option<Vec<(u64
     if image.size == 0 {
         return None;
     }
-    let items: Vec<(u64, u64)> = serde_json::from_str(text.lines().last()?.strip_prefix("# patch-ranges-v1 ")?).ok()?;
+    let items: Vec<(u64, u64)> = serde_json::from_str(text.lines().next()?.strip_prefix("patch-ranges-v1 ")?).ok()?;
     items
         .into_iter()
         .map(|(lo, hi)| {
@@ -142,12 +144,18 @@ fn parse_ranges(text: &str, image: host_sys::info::MainImage) -> Option<Vec<(u64
 mod patch_ranges_tests {
     use super::*;
     #[test]
-    fn build_manifest_can_attest_to_an_empty_set() {
+    fn the_ranges_file_can_attest_to_an_empty_set() {
         let image = host_sys::info::MainImage { base: 100, size: 24, code_end: 10 };
         let parse = |s: &str| parse_ranges(s, image);
-        assert_eq!(parse("# patch-ranges-v1 []"), Some(vec![]));
-        assert_eq!(parse("# list\n# patch-ranges-v1 [[2,8],[20,24]]\n"), Some(vec![(102, 108), (120, 124)]));
-        for bad in ["", "# legacy", "# patch-ranges-v1 [", "# patch-ranges-v1 [[3,3]]", "# patch-ranges-v1 [[2,25]]"] {
+        assert_eq!(parse("patch-ranges-v1 []"), Some(vec![]));
+        assert_eq!(parse("patch-ranges-v1 [[2,8],[20,24]]\n"), Some(vec![(102, 108), (120, 124)]));
+        for bad in [
+            "",
+            "# list\npatch-ranges-v1 []",
+            "patch-ranges-v1 [",
+            "patch-ranges-v1 [[3,3]]",
+            "patch-ranges-v1 [[2,25]]",
+        ] {
             assert_eq!(parse(bad), None);
         }
     }

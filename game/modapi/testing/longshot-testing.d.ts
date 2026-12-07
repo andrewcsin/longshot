@@ -797,9 +797,15 @@ declare module "longshot/testing" {
     /** The mod holds the game still (game.pause), or hides its HUD (hideGameHud). */
     readonly paused: boolean;
     readonly hudHidden: boolean;
+    /** The command the action ring shows for a mod (longshot/ui showActionPrompt): its Switch button and its command,
+     *  null while none is held (the newest prompt held, of all mods, is the one shown). */
+    readonly actionPrompt: { readonly button: "A" | "B" | "X" | "Y"; readonly command: string } | null;
     /** game.pause and hideGameHud there (the default) or not (false: a game build without them). */
     allowPause(on?: boolean): this;
     allowHideHud(on?: boolean): this;
+    /** The action ring takes a mod's prompt (showActionPrompt) there (the default) or not (false: a game build without
+     *  the ring's sites, where showActionPrompt throws NotAvailableError). */
+    allowActionPrompt(on?: boolean): this;
     /** The game's own pause (its pause menu, or the game over screen) held or let go: game.paused tells it at the next
      *  frame. state().mode is the test's to set (setState). */
     setGamePaused(on?: boolean): this;
@@ -841,8 +847,16 @@ declare module "longshot/testing" {
       owner?: string | null; damageType?: string | null }): { life: number; hit: number };
     /** A blocked hit, as the game hands it to the actor that blocked: "Player" (Link, the default) or an actor's key;
      *  `reaction` what it does to that actor (a GuardReaction: "held", the default, "staggered", "knockedBack"),
-     *  `nayrusLove` whether Link's Nayru's Love took it. Told to `actors.guarded` at the next frame. */
-    guard(block: { target?: string; reaction?: string; nayrusLove?: boolean }): this;
+     *  `nayrusLove` whether Link's Nayru's Love took it, `source` the key of what dealt it ("Player" Link, while he is
+     *  in the map; none: the game names no attacker) and `owner` the key of who threw or wielded the source (it
+     *  belongs to the source, so it needs one; none: the source itself). Told to `actors.guarded` at the next frame. */
+    guard(block: {
+      target?: string;
+      reaction?: string;
+      nayrusLove?: boolean;
+      source?: string;
+      owner?: string;
+    }): this;
     /** The maximum life an actor of the type gets when the game sets it up, with the actor-life rules: in `map` (the
      *  host's, as state().map names it) and of the placement whose id is `placement` (16 hex digits), each optional. */
     spawnMaxLife(type: string, maxLife: number, where?: { map?: string | null; placement?: string | null }): number;

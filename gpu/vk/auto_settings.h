@@ -17,6 +17,9 @@ struct Hardware {
     int vendor = OTHER;
     bool integrated = false;
     bool handheld = false;      // (a Steam Deck or another handheld PC: its own small screen and a shared memory budget)
+    int deck = 0;               // (the Steam Deck's own APU by the name it reports, gpu_clock.h deck_variant: 1 the LCD
+                                // (Custom GPU 0405), 2 the OLED (Custom GPU 0932), 0 any other PC, handheld or not. The two
+                                // Decks report the same APU, memory and screen, so only the name tells them apart)
     bool mesh_native = true;    // (the card has mesh shaders, by its feature query; false: the fallback, the mesh programs as compute)
     bool mesh_as_compute = false;   // (this run runs them as compute all the same: RX_VK_MESH_SHADERS=compute, or Linux AMD's
                                     // Automatic. The card's tier is its own: not for the choice nor the fingerprint)
@@ -46,7 +49,8 @@ struct Choice {
 
 // (upscaler_rows.h's, kept here so the rules compile on their own; the test checks they agree)
 enum { GAME = 0, DLSS = 1, FSR4 = 4 };
-enum { RES_QUALITY = 3, RES_PERFORMANCE = 4, RES_BALANCED = 5, RES_ULTRA_PERFORMANCE = 6 };
+// (RES_FULL is the Render resolution's 100%: the picture at the Output resolution's own size)
+enum { RES_FULL = 1, RES_QUALITY = 3, RES_PERFORMANCE = 4, RES_BALANCED = 5, RES_ULTRA_PERFORMANCE = 6 };
 
 // The Render resolution each preset sets (longshot-game engine_rules PRESETS; tests/test_auto_settings.py checks they agree):
 // the tier's own, with the game's own upscaler
@@ -110,6 +114,16 @@ inline Choice choose(const Hardware& h) {
     if (h.integrated && h.threads > 0 && h.threads <= 4) {
         c.resolution = RES_ULTRA_PERFORMANCE;
         add(c, "4 threads or fewer: the game's own at 33%");
+    }
+    // (the Steam Deck, LCD and OLED alike: the picture at its own panel, not at half of it. Minimum's 50% is 640x400 on the
+    // Deck's 1280x800 screen, which Deck players read as a blurry game and work around by picking 100% themselves; on this
+    // APU the frame goes on the CPU's submission path rather than on these pixels, so what 100% costs in frames is smaller
+    // than what it brings back in detail (measured on both rows on a Deck LCD, and the OLED asked for: pull request). Only
+    // the Deck by its name: another handheld keeps Minimum's own, which has not been measured here)
+    if (h.deck) {
+        c.resolution = RES_FULL;
+        add(c, h.deck == 2 ? "Steam Deck OLED: the game's own at the screen's own size"
+                           : "Steam Deck LCD: the game's own at the screen's own size");
     }
     return c;
 }

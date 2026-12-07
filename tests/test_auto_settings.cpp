@@ -69,6 +69,27 @@ int main() {
     c = choose(deck);
     expect(c.tier == 1 && std::strstr(c.why, "handheld"), "a Steam Deck: Minimum");
 
+    // (the Steam Deck by the name it reports, as a Deck's own APU and not merely Steam's flag: the picture at the panel's own
+    // size, with the game's own network. A Deck's facts as its log gives them: 6144 MB, 14798 MB of RAM, 8 threads, mesh
+    // shaders the card has but RADV runs as compute, screen 1280x800 at 60 Hz)
+    Hardware lcd;
+    lcd.vendor = AMD, lcd.integrated = true, lcd.handheld = true, lcd.deck = 1, lcd.vram_mb = 6144, lcd.ram_mb = 14798,
+    lcd.threads = 8, lcd.mesh_as_compute = true, lcd.screen_w = 1280, lcd.screen_h = 800, lcd.refresh_hz = 60;
+    c = choose(lcd);
+    expect(c.tier == 1 && c.upscaler == GAME && c.resolution == RES_FULL && std::strstr(c.why, "Steam Deck LCD"),
+           "Steam Deck LCD (Custom GPU 0405): the game's own at the screen's own size, not Minimum's 50%");
+    Hardware oled = lcd;
+    oled.deck = 2;
+    c = choose(oled);
+    expect(c.resolution == RES_FULL && std::strstr(c.why, "Steam Deck OLED"), "Steam Deck OLED (Custom GPU 0932): the same picture");
+    // (a handheld that is not a Deck keeps Minimum's own: the rule was measured on the Deck, not on every handheld PC)
+    Hardware claw = lcd;
+    claw.deck = 0;
+    c = choose(claw);
+    expect(c.resolution == 0 && !std::strstr(c.why, "Steam Deck"), "another handheld, no Deck name: Minimum's own Render resolution");
+    // (which Deck it is stays out of the fingerprint: a Deck that already has settings is not made to choose again)
+    expect(fingerprint(lcd, 0x1002, 0x163f) == fingerprint(oled, 0x1002, 0x163f), "LCD or OLED: the same fingerprint");
+
     Hardware gtx;
     gtx.vendor = NVIDIA, gtx.mesh_native = false, gtx.vram_mb = 8192;
     c = choose(gtx);

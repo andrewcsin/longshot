@@ -19,10 +19,17 @@ namespace gpu_clock {
 /// STANDARD a fixed middle clock (1100 MHz on the Deck), PEAK the profile's peak (1300 MHz on the Deck)
 enum Pstate : unsigned { NONE = 0, STANDARD = 1, PEAK = 4 };
 
-/// The Steam Deck's own APU by its name: LCD (Custom GPU 0405) or OLED (Custom GPU 0932)
-inline bool deck_apu(const char* device_name) {
-    return device_name && (strstr(device_name, "Custom GPU 0405") || strstr(device_name, "Custom GPU 0932"));
+/// Which Steam Deck the reported name is: 1 the LCD (Custom GPU 0405), 2 the OLED (Custom GPU 0932), 0 another card.
+/// The two are the same APU (PCI 1002:163f, Van Gogh) and report the same 6144 MB and screen, so the name is the only
+/// thing that says which Deck a PC is (auto_settings.h choose() reads it for the picture, gpu_clock for the clocks)
+inline int deck_variant(const char* device_name) {
+    if (!device_name) return 0;
+    if (strstr(device_name, "Custom GPU 0405")) return 1;
+    if (strstr(device_name, "Custom GPU 0932")) return 2;
+    return 0;
 }
+/// The Steam Deck's own APU by its name: LCD (Custom GPU 0405) or OLED (Custom GPU 0932)
+inline bool deck_apu(const char* device_name) { return deck_variant(device_name) != 0; }
 /// The Steam Deck's APU, or Steam's flag (SteamDeck=1) on an integrated GPU: as vk_main.cpp auto_profile's hw.handheld (Steam
 /// sets the flag in Gaming Mode on desktops with a discrete card too)
 inline bool steam_deck(const char* device_name, const char* steamdeck_env, bool integrated) {

@@ -39,9 +39,10 @@ def check_source():
     need("create_device", create, [call])
     if not create.index("vkCreateDevice(") < create.index(call):
         raise SystemExit("create_device: the GPU clock is asked for before the device is made")
-    # (the Deck as auto_profile tells it: the same names, the same flag)
+    # (the Deck as auto_profile tells it: the one name test, gpu_clock.h's deck_variant, and Steam's flag. The names
+    # themselves are checked once, in gpu_clock.h below, so auto_profile cannot grow a second list that forgets a Deck)
     profile = body(main, "void auto_profile() {")
-    need("auto_profile", profile, ['"Custom GPU 0405"', '"Custom GPU 0932"', 'getenv("SteamDeck")'])
+    need("auto_profile", profile, ["gpu_clock::deck_variant(p.deviceName)", 'getenv("SteamDeck")'])
     rules = (ROOT / "gpu/vk/gpu_clock.h").read_text(encoding="utf-8")
     need("gpu_clock.h", rules, ['"Custom GPU 0405"', '"Custom GPU 0932"'])
 

@@ -40,7 +40,7 @@ get. The **Output resolution** starts at 2560x1440, or at your screen's size whe
 
 | Your PC | Quality preset | Upscaler | Frame generation |
 |---|---|---|---|
-| **Steam Deck, handheld, integrated graphics, or a 4 to 6 GB card** | Auto (this PC): it picks Minimum (4GB), or Low (6GB) on a 6 GB card | Game's own, or AMD FSR 3.1 at Performance | Off |
+| **Steam Deck, handheld, integrated graphics, or a 4 to 6 GB card** | Auto (this PC): it picks Minimum (4GB), or Low (6GB) on a 6 GB card; on a Steam Deck it also sets Render resolution to 100% | Game's own, or AMD FSR 3.1 at Performance | Off |
 | **Most PCs (8 GB card)** | Auto (this PC) | What Auto picks: NVIDIA DLSS on an RTX card, AMD FSR 4 on an RX 9000 card where your build has it, otherwise Game's own | Off |
 | **A fast PC with a high-refresh monitor** | High (12GB) or Ultra (16GB+) | DLSS or FSR 4 at Quality; at 100% (DLAA, FSR 4 Native AA) for the sharpest picture | Auto, up to your monitor's refresh rate |
 
@@ -275,7 +275,9 @@ holds workarounds to try when a helper asks you to, and its **FPS counter** rows
   decorative blades separately.
 - **Auto (this PC)** chooses for the PC it runs on: the memory tier from the card's video memory (Minimum on an
   integrated GPU, a Steam Deck or a card without mesh shaders), DLSS on an NVIDIA RTX card or FSR 4 on an AMD RDNA 4 card (RX 9000)
-  where the build has them. In the first minute of play it lowers the Render resolution a step while frames are missed
+  where the build has them. On a Steam Deck, known by the name its graphics chip reports (LCD `Custom GPU 0405`, OLED
+  `Custom GPU 0932`), it sets the Render resolution to 100% instead of Minimum's 50%: the Deck's panel is 1280x800, so
+  Minimum's half of it is 640x400. In the first minute of play it lowers the Render resolution a step while frames are missed
   with the GPU busy, or raises it while the cap holds with the GPU under half busy: at most two steps. It chooses again
   when the card or the screen changes; `longshot_log.txt`'s `Auto (this PC)` lines say what it chose and why.
 - **The scaling rows**, in the picture's order: **Output resolution** is the size of the whole frame, HUD included. The

@@ -4,7 +4,8 @@ with stubs (no game, no GPU), then given to gpu/vk/auto_settings.h's choose().
 Steam sets SteamDeck=1 for the games it starts whenever it runs as on a Deck (-steamdeck), which Steam's Gaming Mode sessions on
 other PCs do too (gamescope-session, Bazzite's HTPC images: their `sd0` launch option turns it off). A desktop there with a
 discrete card is no handheld: Auto must choose by its card, not Minimum. The Steam Deck itself (LCD 0405, OLED 0932) stays
-Minimum, by its GPU's name.
+Minimum by its GPU's name, and is the one handheld whose Render resolution Auto raises to the panel's own size: that rule is
+keyed on the Deck's name, measured on Decks, so another handheld keeps Minimum's own.
 
 python -I -B tests/test_auto_handheld.py [--cxx g++]
 """
@@ -50,6 +51,7 @@ CPP = r"""
 #include <cstring>
 #include <cstdio>
 #include "gpu/vk/auto_settings.h"
+#include "gpu/vk/gpu_clock.h"   // (deck_variant: the one place the Deck's reported names live)
 #ifdef _WIN32   // (no setenv or unsetenv in Windows' C runtime: _putenv_s, an empty value taking the variable away)
 static int setenv(const char* name, const char* value, int) { return _putenv_s(name, value); }
 static int unsetenv(const char* name) { return _putenv_s(name, ""); }
@@ -63,29 +65,33 @@ static ::auto_settings::Hardware detect(const Props& p) {
     return hw;
 }
 static int fails;
-static void check(const char* what, int type, const char* name, const char* steamdeck, int handheld, int tier, unsigned vram) {
-    // (handheld -1: either; an integrated GPU is Minimum whichever)
+static void check(const char* what, int type, const char* name, const char* steamdeck, int handheld, int tier, int res,
+                  unsigned vram) {
+    // (handheld -1: either; an integrated GPU is Minimum whichever. res: the Render resolution Auto chooses, 0 the tier's own)
     Props p{type, {}, 0x1002};
     std::snprintf(p.deviceName, sizeof p.deviceName, "%s", name);
     if (steamdeck) setenv("SteamDeck", steamdeck, 1); else unsetenv("SteamDeck");
     ::auto_settings::Hardware hw = detect(p);
     hw.vram_mb = vram, hw.ram_mb = 32768, hw.mesh_native = true;
     const ::auto_settings::Choice c = ::auto_settings::choose(hw);
-    if ((handheld >= 0 && (int)hw.handheld != handheld) || c.tier != tier) {
-        std::printf("FAIL %s: handheld %d (want %d), tier %d (want %d): %s\n", what, hw.handheld, handheld, c.tier, tier, c.why);
+    if ((handheld >= 0 && (int)hw.handheld != handheld) || c.tier != tier || c.resolution != res) {
+        std::printf("FAIL %s: handheld %d (want %d), tier %d (want %d), render resolution %d (want %d): %s\n", what,
+                    hw.handheld, handheld, c.tier, tier, c.resolution, res, c.why);
         fails++;
     } else {
-        std::printf("ok   %s: tier %d (%s)\n", what, c.tier, c.why);
+        std::printf("ok   %s: tier %d, render resolution %d (%s)\n", what, c.tier, c.resolution, c.why);
     }
 }
 int main() {
     const int I = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, D = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
-    check("Steam Deck OLED", I, "AMD Custom GPU 0932 (RADV VANGOGH)", "1", 1, 1, 8192);
-    check("Steam Deck LCD outside Steam", I, "AMD Custom GPU 0405 (RADV VANGOGH)", nullptr, 1, 1, 8192);
-    check("another integrated GPU under Steam's Gaming Mode", I, "AMD Radeon 780M (RADV PHOENIX)", "1", -1, 1, 8192);
-    check("RX 7900 XTX under Steam's Gaming Mode (SteamDeck=1)", D, "AMD Radeon RX 7900 XTX (RADV NAVI31)", "1", 0, 5, 24560);
-    check("RX 7900 XTX on the desktop", D, "AMD Radeon RX 7900 XTX (RADV NAVI31)", nullptr, 0, 5, 24560);
-    check("RX 6600 under Steam's Gaming Mode (SteamDeck=1)", D, "AMD Radeon RX 6600 (RADV NAVI23)", "1", 0, 3, 8176);
+    // (the two Decks: Minimum's tier, and the picture at the panel's own size, by the name each reports)
+    check("Steam Deck OLED", I, "AMD Custom GPU 0932 (RADV VANGOGH)", "1", 1, 1, ::auto_settings::RES_FULL, 8192);
+    check("Steam Deck LCD outside Steam", I, "AMD Custom GPU 0405 (RADV VANGOGH)", nullptr, 1, 1, ::auto_settings::RES_FULL, 8192);
+    // (a handheld that is not a Deck keeps Minimum's own Render resolution: the rule is measured on Decks)
+    check("another integrated GPU under Steam's Gaming Mode", I, "AMD Radeon 780M (RADV PHOENIX)", "1", -1, 1, 0, 8192);
+    check("RX 7900 XTX under Steam's Gaming Mode (SteamDeck=1)", D, "AMD Radeon RX 7900 XTX (RADV NAVI31)", "1", 0, 5, 0, 24560);
+    check("RX 7900 XTX on the desktop", D, "AMD Radeon RX 7900 XTX (RADV NAVI31)", nullptr, 0, 5, 0, 24560);
+    check("RX 6600 under Steam's Gaming Mode (SteamDeck=1)", D, "AMD Radeon RX 6600 (RADV NAVI23)", "1", 0, 3, 0, 8176);
     return fails ? 1 : 0;
 }
 """

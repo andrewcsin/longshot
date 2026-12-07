@@ -6287,17 +6287,18 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     // (the stream's mirror_upload, mem_rec_value and writebacks: each read where it is used, some under the lock, as the
     // globals they were)
     MemStream& ms = mstream();
+    engine::EngList* const el = engine::engine_list_of_ctx();
     // (the same read, while the stamp it was found at still stands: the buffer and the offset are the ones found before. a
     // miss runs the lookup below, including a mirror sync, and remembers what it returned with the stamp after it (remember);
     // one served without the lock, with the stamp of the generation it was checked at (remember_at). a write is not remembered)
     auto remember_at = [&](BufferRef ref, uint64_t stamp) {
-        if (!written && ref.buffer != VK_NULL_HANDLE && size)
+        if (!written && !el && ref.buffer != VK_NULL_HANDLE && size)
             bind_memo[bind_slot(guest, size)] = BindMemo{guest, size, stamp, ref, ms.mem_rec_value};
         return ref;
     };
     auto remember = [&](BufferRef ref) { return remember_at(ref, calc_bind_stamp(ms.mirror_upload)); };
     if (!written) {
-        if (!tl_span_out) {
+        if (!tl_span_out && !el) {
             const uint64_t stamp = calc_bind_stamp(ms.mirror_upload);
             const BindMemo& m = bind_memo[bind_slot(guest, size)];
             if (bind_memo_hit(guest, size, stamp, m.guest, m.size, m.stamp, m.ref.buffer != VK_NULL_HANDLE) &&
@@ -6332,7 +6333,17 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
             std::atomic_thread_fence(std::memory_order_acquire);
             return pools_gen.load(std::memory_order_relaxed) == seen;
         };
-        if (!mirror_on() || !ms.mirror_upload || p->mstate == Pool::MIRROR_REFUSED || p->mstate == Pool::MIRROR_WANTED) {
+        if (el) {
+            if (mirror_on() && p->mstate == Pool::MIRROR_ON && (!p->sparse || sparse_has(*p, off, size))) {
+                const VkBuffer mirror = p->mirror;
+                const uint64_t lo = p->lo;
+                if (mirror && unchanged()) {
+                    sparse_touch(*p, off, size);
+                    el->note_mirror_bind(lo, mirror);
+                    return {mirror, off, size, 0};
+                }
+            }
+        } else if (!mirror_on() || !ms.mirror_upload || p->mstate == Pool::MIRROR_REFUSED || p->mstate == Pool::MIRROR_WANTED) {
             const VkBuffer buffer = p->buffer;
             if (unchanged()) {
                 maybe_populate_read_span(*p, gpu, off, size, buffer, ms, false, seen, epoch);
@@ -6372,6 +6383,34 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     p->bound_in(ms.mem_rec_value);
     __atomic_fetch_add(&p->heat, Pool::heat_of(size), __ATOMIC_RELAXED);   // (longshot: mirrors_by_heat)
     const uint64_t off = guest - p->lo;
+    if (el) {
+        const bool mirror_ok = mirror_on() && p->mstate == Pool::MIRROR_ON && p->mirror != VK_NULL_HANDLE &&
+                               (!p->sparse || sparse_has(*p, off, size) || sparse_gaps_outside_pools(*p, off, size));
+        if (mirror_ok) {
+            sparse_touch(*p, off, size);
+            el->note_mirror_bind(p->lo, p->mirror);
+            if (written) {
+                p->gpu_written = true;
+                const uint64_t end = std::min(off + size, p->hi - p->lo);
+                if (end > off) el->mirror_writes.push_back({p->lo, off, end, p->mirror});
+            }
+            return {p->mirror, off, size, 0};
+        }
+        if (mirror_on() && p->mstate == Pool::MIRROR_NONE && p->direct_write_epoch != mirror_epoch) {
+            p->mstate = Pool::MIRROR_WANTED;
+            mirror_wanted.push_back(p);
+        } else if (mirror_on() && p->mstate == Pool::MIRROR_ON && p->sparse && !sparse_has(*p, off, size) &&
+                   !sparse_gaps_outside_pools(*p, off, size)) {
+            sparse_want(*p, off, size);
+            sparse_touch(*p, off, size);
+            if (!sparse_none(*p, off, size) && written)
+                p->refill.push_back({off, std::min(size, p->hi - p->lo - off)});
+        }
+        if (written) el->marks.push_back({engine::kEngMarkDirectWrite, guest, size});
+        if (mirror_on()) { auto& e = direct_by_pool[p->lo]; e.first++, e.second = (int)p->mstate; direct_bytes_by_pool[p->lo] += size; }
+        note_in_place_read(false);
+        return {p->buffer, off, size, 0};
+    }
     if (!mirror_on() || !ms.mirror_upload || p->mstate == Pool::MIRROR_REFUSED) {
         if (written) {
             if (engine::EngList* el = engine::engine_list_of_ctx()) {
@@ -6479,6 +6518,52 @@ void memory_eng_direct_write(uint64_t guest, uint64_t size) {
     }
     // Mark guest pages dirty so any mirrored pool copies the engine list's direct GPU writes into VRAM on next mirror_sync.
     memory_stamp(guest, size);
+}
+
+void memory_eng_sync_mirrors(const std::vector<engine::MirrorBind>& binds) {
+    if (binds.empty()) return;
+    std::lock_guard lk(pools_mu);
+    for (const engine::MirrorBind& b : binds) {
+        const auto it = imported.find(b.pool_lo);
+        if (it == imported.end()) continue;
+        Pool& p = it->second;
+        if (p.mstate == Pool::MIRROR_ON && p.mirror == b.mirror && p.synced_epoch != mirror_epoch) mirror_sync(p);
+    }
+}
+
+void memory_eng_queue_writebacks(const std::vector<engine::MirrorWrite>& writes, VkCommandBuffer cmd) {
+    if (writes.empty()) return;
+    std::lock_guard lk(pools_mu);
+    MemStream& ms = mstream();
+    std::vector<std::pair<uint64_t, uint64_t>> keep;
+    for (const engine::MirrorWrite& w : writes) {
+        if (w.end <= w.off) continue;
+        const auto it = imported.find(w.pool_lo);
+        if (it != imported.end() && it->second.mstate == Pool::MIRROR_ON && it->second.mirror == w.mirror) {
+            Pool& p = it->second;
+            p.gpu_written = true;
+            const uint64_t wlo = p.lo + w.off, whi = p.lo + std::min(w.end, p.hi - p.lo);
+            if (!wb_leave_out(wlo, whi, keep)) ms.writebacks.push_back({&p, w.off, whi - p.lo});
+            else {
+                for (const auto& [klo, khi] : keep) ms.writebacks.push_back({&p, klo - p.lo, khi - p.lo});
+                if (wb_skips_log()) wb_skip_note(wlo, whi);
+            }
+            continue;
+        }
+        if (!w.mirror || !cmd) continue;
+        const uint64_t guest = w.pool_lo + w.off, size = w.end - w.off;
+        Pool* p = pool_of(mcx(), guest, size);
+        if (!p) continue;
+        const uint64_t dst_off = guest - p->lo;
+        const uint64_t copy_sz = std::min(size, p->hi - p->lo - dst_off);
+        if (!copy_sz) continue;
+        transfer_barrier(cmd);
+        const VkBufferCopy c{w.off, dst_off, copy_sz};
+        vkCmdCopyBuffer(cmd, w.mirror, p->buffer, 1, &c);
+        if (p->mstate == Pool::MIRROR_ON && p->mirror) vkCmdCopyBuffer(cmd, w.mirror, p->mirror, 1, &c);
+        note_direct_write(*p, dst_off, copy_sz, ms.mem_rec_value);
+        shadow_forget(*p, dst_off, copy_sz);
+    }
 }
 
 // ---- mirrors given back ----

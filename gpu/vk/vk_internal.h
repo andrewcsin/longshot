@@ -429,6 +429,12 @@ bool flush_mapped_checked(VmaAllocation allocation, uint64_t size);
 bool invalidate_mapped_checked(VmaAllocation allocation, uint64_t size);
 void memory_stamp_gpu(uint64_t guest, uint64_t size);   // (a GPU write: memory_stamp, and the pages noted)
 void memory_eng_direct_write(uint64_t guest, uint64_t size);
+namespace engine {
+struct MirrorBind;
+struct MirrorWrite;
+}
+void memory_eng_sync_mirrors(const std::vector<engine::MirrorBind>& binds);
+void memory_eng_queue_writebacks(const std::vector<engine::MirrorWrite>& writes, VkCommandBuffer cmd);
 void memory_protect_gpu(uint64_t guest, uint64_t size);  // (RX_VK_PROTECT_BARE=1: pages a shader writes through a table pointer)
 /// (vk_replay.cpp) guest memory as the stream's place sees it: as submitted, the stream's uniform updates before it over it
 bool ub_read(uint64_t addr, void* dst, uint64_t n);

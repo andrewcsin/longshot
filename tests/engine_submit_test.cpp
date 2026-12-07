@@ -282,16 +282,14 @@ void memory_sync() {}
 void memory_take_capture(uint64_t, uint64_t) {}
 void memory_collect_written() {}
 void memory_check_submit(uint64_t) {}
-void memory_capture_submit() {}
 void memory_capture_now(uint64_t, uint64_t) {}
-uint64_t memory_check_capture_seq() { return 0; }
-void memory_check_expect_capture(uint64_t) {}
 void memory_begin_submission() {}
 void memory_gpu_writes_begin() {}
 void memory_end_submission(VkCommandBuffer, uint64_t) {}
 bool memory_sparse_wait(VkSemaphoreSubmitInfo*) { return false; }
 void memory_recording_value(uint64_t, uint64_t) {}
 void submit_memory_work(uint64_t) {}
+void submit_engine_with_mirrors(engine::EngList*, uint64_t, bool, uint64_t) {}
 void ub_prune(uint64_t) {}
 void ub_active_recompute(const ReplayStream&) {}
 void flush_ub_updates(VkCommandBuffer) {}
@@ -483,6 +481,9 @@ void memory_stamp_gpu(uint64_t guest, uint64_t size) {
 }
 
 void memory_eng_direct_write(uint64_t, uint64_t) {}
+void memory_capture_submit() {}
+uint64_t memory_check_capture_seq() { return 0; }
+void memory_check_expect_capture(uint64_t) {}
 void texture_gpu_wrote(uint64_t, uint64_t) {}
 
 namespace cxx_escape {

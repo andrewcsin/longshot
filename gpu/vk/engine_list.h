@@ -36,6 +36,17 @@ struct EngEvent {
     uint32_t position = 0;
 };
 
+struct MirrorBind {
+    uint64_t pool_lo = 0;
+    VkBuffer mirror = VK_NULL_HANDLE;
+};
+
+struct MirrorWrite {
+    uint64_t pool_lo = 0;
+    uint64_t off = 0, end = 0;
+    VkBuffer mirror = VK_NULL_HANDLE;
+};
+
 enum EngEventKind : uint8_t { kEngEventSignal = 0, kEngEventWait = 1 };
 
 /// A memory or texture write mark recorded during an engine list's execution: texture written (a = const Texture*),
@@ -75,6 +86,13 @@ struct EngList {
     CtxListPin* pin = nullptr;                       // (grace-epoch pin held until GPU passes submitted value or discard)
     std::vector<EngEvent> events;
     std::vector<Mark> marks;
+    std::vector<MirrorBind> mirror_binds;
+    std::vector<MirrorWrite> mirror_writes;
+    void note_mirror_bind(uint64_t pool_lo, VkBuffer mirror) {
+        for (const MirrorBind& b : mirror_binds)
+            if (b.pool_lo == pool_lo && b.mirror == mirror) return;
+        mirror_binds.push_back({pool_lo, mirror});
+    }
     EngDrawRes* draw_res = nullptr;
     uint64_t list_id = 0;
     bool open = false;

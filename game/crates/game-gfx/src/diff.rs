@@ -12,7 +12,7 @@ use host_sys::gfx_engine::MkwVkEngListDesc;
 
 use crate::Locations;
 use crate::binds::{self, Outcome};
-use crate::compute::helpers;
+use crate::compute::{helpers, helpers2};
 use crate::engine::Backend;
 use crate::trace::Trace;
 use crate::{binds19, events, program};
@@ -245,6 +245,18 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
                 0x834b_be40 => events::wait_with_locs(&mut g, &trace, list, &locs),
                 0x809e_bc00 => helpers::barrier_helper(&mut g, &trace, list, &locs),
                 0x8353_e5d0 => helpers::ubo_bind_fast(&mut g, &trace, list),
+                0x812b_d7f0 => helpers2::nngfx_dispatch(&mut g, &trace, list),
+                0x812b_d9d0 => helpers2::nngfx_bind_program(&mut g, &trace, list),
+                0x8002_d440 => helpers2::nngfx_bind_ubo(&mut g, &trace, list),
+                0x812b_e080 => helpers2::nngfx_bind_ssbo(&mut g, &trace, list),
+                0x8010_4de0 => helpers2::nngfx_bind_texture(&mut g, &trace, list),
+                0x8058_3170 => helpers2::bind_ubo_583170(&mut g, &trace, list, &locs),
+                0x8029_f590 => helpers2::bind_ubo_29f590(&mut g, &trace, list, &locs),
+                0x8029_8a70 => helpers2::bind_tex_298a70(&mut g, &trace, list),
+                0x8006_62e0 => helpers2::bind_img_0662e0(&mut g, &trace, list),
+                0x8010_0210 => helpers2::bind_ssbo_100210(&mut g, &trace, list, &locs),
+                0x8010_1060 => helpers2::bind_ubo_101060(&mut g, &trace, list, &locs),
+                0x8010_60f0 => helpers2::bind_ssbo_1060f0(&mut g, &trace, list, &locs),
                 other => panic!("unexpected function {other:#x} in case {idx}"),
             }
         };

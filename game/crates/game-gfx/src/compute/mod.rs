@@ -1,7 +1,8 @@
 //! Ported compute recording lifecycle (`life`: `begin`, `end`, `endDeferred`, `submitDeferred`) and list-gated
-//! compute helpers (`helpers`).
+//! compute helpers (`helpers`, `helpers2`).
 
 pub mod helpers;
+pub mod helpers2;
 pub mod life;
 
 #[cfg(test)]
@@ -25,4 +26,19 @@ pub const SITES: &[(&str, SiteFn)] = &[
     ("compute.bindBlockListed", helpers::on_bind_block_listed),
     ("compute.bindBlockShader", helpers::on_bind_block_shader),
     ("compute.bindTexture", helpers::on_bind_texture),
+    ("compute.nngfxDispatch", helpers2::on_nngfx_dispatch),
+    ("compute.nngfxBindProgram", helpers2::on_nngfx_bind_program),
+    ("compute.nngfxBindUbo", helpers2::on_nngfx_bind_ubo),
+    ("compute.nngfxBindSsbo", helpers2::on_nngfx_bind_ssbo),
+    ("compute.nngfxBindTexture", helpers2::on_nngfx_bind_texture),
+    ("compute.bindUbo583170", helpers2::on_bind_ubo_583170),
+    ("compute.bindUbo29f590", helpers2::on_bind_ubo_29f590),
+    ("compute.bindTex298a70", helpers2::on_bind_tex_298a70),
+    ("compute.bindImg0662e0", helpers2::on_bind_img_0662e0),
+    ("compute.bindSsbo100210", helpers2::on_bind_ssbo_100210),
+    ("compute.bindUbo101060", helpers2::on_bind_ubo_101060),
+    ("compute.bindSsbo1060f0", helpers2::on_bind_ssbo_1060f0),
+    ("compute.bindTexDefStage0", helpers::call::bind_textures_deferred),
+    ("compute.bindTexDefStage1", helpers::call::bind_textures_deferred),
+    ("compute.bindTexDefStages", helpers::call::bind_textures_deferred),
 ];

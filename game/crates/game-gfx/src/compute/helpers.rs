@@ -570,6 +570,16 @@ pub mod call {
         b.copy_texture(l, src, dst, &payload);
         1
     }
+
+    /// Skips `nvnCommandBufferSetRecordingMode(cmd, mode)` (`x0`) on an engine list.
+    pub fn set_recording_mode(cx: &mut SiteCx<'_, '_>) -> i32 {
+        set_recording_mode_on(cx.guest())
+    }
+
+    /// Inner handler for [`set_recording_mode`].
+    pub fn set_recording_mode_on(g: &GuestCtx<'_>) -> i32 {
+        i32::from(list_of_cmd(g).is_some())
+    }
 }
 
 #[cfg(test)]

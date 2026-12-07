@@ -71,8 +71,9 @@ build writes a byte of the code it stands in for: the routine, and every routine
 call back through the game. `host_sys::info::exefs_overlaps` says so from the build's `exefs_ranges.txt`
 (`Some(false)`); `Some(true)` (patched) or `None` (an older build, or a host that cannot tell) leaves the call to the
 translation. The ranges are published once at the game's start (`longshot-game`'s `switches::apply`, after the hooks
-are installed and before the first guest instruction), so an area can ask on a piece's first call and keep the
-answer; a piece found patched counts its calls as declined, with the reason.
+are installed and before the first guest instruction), so a piece asks on its first call and keeps the answer: a
+[`Stock`](src/stock.rs) a piece, `Stock::new(spans)`, and `is_stock()` before any guest memory is read. A piece found
+patched counts its calls as declined, with the reason.
 
 ## How cloth uses it
 

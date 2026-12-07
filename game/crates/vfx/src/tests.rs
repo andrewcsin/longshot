@@ -870,3 +870,80 @@ fn velocity_declines_and_patch_coverage() {
         assert_eq!(total(6, ix) - prior, i64::from(fz));
     }
 }
+
+fn mxcsr() -> u32 {
+    let mut word: u32 = 0;
+    // SAFETY: stores the calling thread's MXCSR in a local.
+    unsafe { std::arch::asm!("stmxcsr [{}]", in(reg) &mut word, options(nostack)) };
+    word
+}
+fn set_mxcsr(word: u32) {
+    // SAFETY: loads a control word with every reserved bit clear.
+    unsafe { std::arch::asm!("ldmxcsr [{}]", in(reg) &word, options(nostack)) };
+}
+// A game thread's MXCSR follows FPCR.FZ (host/hos_thread.c a64_fpn_mxcsr): FTZ and DAZ set with FZ. Gravity and
+// velocity answer under it at both FZ values as under the default word, with the same bytes, and hand the control bits
+// back as they found them. A word no game thread has declines with nothing written. No arithmetic here while a foreign
+// word is installed.
+#[test]
+fn gravity_and_velocity_take_a_game_threads_float_control() {
+    let _guard = locked();
+    let saved = mxcsr();
+    let mxcsr_reason = REASONS.iter().position(|s| *s == "mxcsr").unwrap();
+    let flags = 0x21; // (inexact and invalid, sticky)
+    for name in ["vfx.gravity", "vfx.velocity"] {
+        let piece = PIECES.iter().position(|p| p.heads.iter().any(|(n, _, _)| *n == name)).unwrap();
+        let call = |fz: bool, scene: usize, word: u32| {
+            let mut c = at_site(name, BASE);
+            c.fpcr = u64::from(fz) << 24;
+            MODE.store(Mode::On as u8, Relaxed);
+            match (name, scene) {
+                (_, 0) => {}
+                // (a subnormal base for a non-unit strength: gravity's own flushing of guest inputs)
+                ("vfx.gravity", _) => {
+                    fake::write_u32(BASE + 0x1700, 1);
+                    fake::write_u64(BASE + 0x38, BASE + 0x1780);
+                    fake::write_u32(BASE + 0x1780, 100.0f32.to_bits());
+                }
+                // (the initial speed's product on the FZ round-up boundary: velocity's result flushing left off)
+                _ => {
+                    fake::write_u32(BASE + 0x1100 + 0x38 * 4, f32::MIN_POSITIVE.to_bits());
+                    fake::write_u32(BASE + 0x5000 + 0x3a0, 1.0f32.to_bits() - 1);
+                }
+            }
+            let declines = total(piece, mxcsr_reason);
+            let regs = (c.x, c.vreg, c.fpcr, c.fpsr);
+            set_mxcsr(word);
+            let answered = run(name, &mut c);
+            let after = mxcsr();
+            set_mxcsr(saved);
+            // (the control bits as found; a sticky flag may be added, as the kits allow: nothing reads them)
+            assert!(
+                after & !0x3f == word & !0x3f && after & word == word,
+                "{name} left MXCSR {after:#x} from {word:#x}"
+            );
+            let declined = total(piece, mxcsr_reason) - declines;
+            (answered, declined, fake::read(BASE, 0x8000), regs == (c.x, c.vreg, c.fpcr, c.fpsr))
+        };
+        for fz in [false, true] {
+            let game = if fz { 0x9fc0 } else { 0x1f80 };
+            for scene in 0..2 {
+                let plain = call(fz, scene, 0x1f80 | flags);
+                assert_eq!(plain.1, 0, "{name}");
+                assert_eq!(plain.0, i32::from(name == "vfx.gravity" || (fast() && !(fz && scene == 1))), "{name}");
+                assert!(call(fz, scene, game | flags) == plain, "{name} fz {fz} scene {scene}");
+            }
+            at_site(name, BASE);
+            let untouched = fake::read(BASE, 0x8000);
+            // Round toward zero, an unmasked invalid operation, FTZ or DAZ alone, or both against FZ clear.
+            let mut foreign = vec![game | 0x6000, game & !0x80, 0x9f80, 0x1fc0];
+            if !fz {
+                foreign.push(0x9fc0);
+            }
+            for word in foreign {
+                assert!(call(fz, 0, word | flags) == (0, 1, untouched.clone(), true), "{name} at {word:#x}");
+            }
+        }
+    }
+    assert_eq!(mxcsr(), saved);
+}

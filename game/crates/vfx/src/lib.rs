@@ -257,7 +257,7 @@ fn run_native(site: Site, cx: &mut SiteCx<'_, '_>) -> memory::Outcome {
         Site::Clocks | Site::LiveList => {
             // SAFETY: the hook owns the guest registers. Only the FPCR field is read.
             let fpcr = unsafe { (*guest.as_raw()).fpcr };
-            kernels::gate_fp(fpcr)?;
+            kernels::gate_fp(fpcr, false)?;
             let fz = ((fpcr >> 24) & 1) as i32;
             return if site == Site::Clocks {
                 kernels::ecalc::<false>(site, guest.x(20), guest.vreg_u64(8) as u32, 0, fz)

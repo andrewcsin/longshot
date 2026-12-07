@@ -511,7 +511,9 @@ int vfx_velocity(const VelocityCall *call,VelocityResult *result,int *reason)
     Answer a;
     if (fz) {
         saved=_mm_getcsr();
-        _mm_setcsr(saved|_MM_DENORMALS_ZERO_ON);
+        /* DAZ on, FTZ off, the other control bits at their default, whatever the
+           caller's (a game thread's FTZ follows FPCR.FZ). */
+        _mm_setcsr((saved&0x3fu)|0x1fc0u);
         a=evaluate(&in,random,1,0);
     } else a=evaluate(&in,random,0,0);
     if (_mm_movemask_ps(_mm_cmpunord_ps(a.v,a.v)) & 7)

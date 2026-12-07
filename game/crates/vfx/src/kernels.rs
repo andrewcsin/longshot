@@ -20,19 +20,22 @@ extern "C" fn power_table_matches<const CHECK: bool>(addr: u64, table: *const st
     let bytes = |p: *const std::ffi::c_void| unsafe { std::slice::from_raw_parts(p.cast::<u8>(), len as usize) };
     i32::from(bytes(current) == bytes(table))
 }
-pub fn gate_fp(fpcr: u64) -> Outcome {
+/// `game`: the site's kernel sets every MXCSR control bit it depends on, so it takes a game thread's control word
+/// (FTZ and DAZ following FPCR.FZ); the other float kernels take the default word only.
+pub fn gate_fp(fpcr: u64, game: bool) -> Outcome {
     if fpcr & native_hook::regs::FPCR_NOT_PLAIN != 0 {
         return Err("fpcr");
     }
+    let fz = ((fpcr >> 24) & 1) as i32;
     // SAFETY: reads only the host FP control bits of the calling thread.
-    if unsafe { vfx_host_fp_plain() } == 0 {
+    if unsafe { if game { vfx_host_fp_game(fz) } else { vfx_host_fp_plain() } } == 0 {
         return Err("mxcsr");
     }
     Ok(())
 }
 pub fn gate(site: Site, r: &Regs) -> Outcome {
     if !matches!(site, Site::CreateIndex | Site::CreateEntries) {
-        gate_fp(r.fpcr)?;
+        gate_fp(r.fpcr, matches!(site, Site::Gravity | Site::Velocity))?;
     }
     // (velocity's kernel needs v3 even where a test runs the other pieces' plain kernels)
     if site == Site::Velocity && !*crate::FAST_BUILD {

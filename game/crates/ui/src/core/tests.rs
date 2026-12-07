@@ -921,6 +921,31 @@ fn wasd_are_the_arrows_on_a_hosted_page_but_not_in_a_text_field() {
     assert_eq!(u.core.focused().1, Some((1, 4)), "typing: W is a letter");
 }
 
+/// A hosted page's moves and tab keys are at W A S D Q E's places on the Keyboard layout's keyboard (the input's
+/// `places`): on AZERTY Z Q S D move and A E change the tab, and W is a letter; with none given, the US letters.
+#[test]
+fn a_hosted_pages_keys_are_at_the_keyboard_layouts_places() {
+    let u = Ui::new();
+    let hosted = Some((1, 1));
+    let nav = |k: u16, places: [u16; 6]| {
+        u.core.menu_keys(&Input { keys: vec![k], places, ..Input::default() }, hosted).map_or(0, |i| i.nav)
+    };
+    let azerty = [0x5A, 0x51, 0x53, 0x44, 0x41, 0x45];
+    assert_eq!(nav(0x5A, azerty), navb::UP, "Z: up");
+    assert_eq!(nav(0x51, azerty), navb::LEFT, "Q: left");
+    assert_eq!(nav(0x53, azerty), navb::DOWN, "S: down");
+    assert_eq!(nav(0x44, azerty), navb::RIGHT, "D: right");
+    assert_eq!(nav(0x41, azerty), navb::TAB_PREV, "A: the previous tab");
+    assert_eq!(nav(0x45, azerty), navb::TAB_NEXT, "E: the next tab");
+    assert_eq!(nav(0x57, azerty), 0, "W: nothing on AZERTY");
+    assert_eq!(nav(0x20, azerty), navb::CONFIRM, "Space");
+    let dvorak = [0xBC, 0x41, 0x4F, 0x45, 0xDE, 0xBE];
+    assert_eq!(nav(0xBC, dvorak), navb::UP, "Dvorak's comma: up");
+    assert_eq!(nav(0x45, dvorak), navb::RIGHT, "Dvorak's E: right, not a tab");
+    assert_eq!(nav(0x57, [0; 6]), navb::UP, "none given: W");
+    assert_eq!(nav(0x41, [0; 6]), navb::LEFT, "none given: A");
+}
+
 /// One highlight, by the input's mode: with the keys and the pad the focus lights its whole row (a focusRow Box);
 /// with the pointer only the control under it shows, never the row.
 #[test]

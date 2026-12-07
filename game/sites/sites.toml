@@ -946,6 +946,174 @@ signature_offset = 0x20
 signature = "91005008 aa0103f3 b8bfc109 35000009/ff00001f b9406808 f9403809"
 builds.e0f3ccfa = { fn = "f_802a67c0" }
 
+[[site]]
+name = "compute.f203.s0"
+engine = "game_compute_f203_s0"
+doc = "List-gated SignalEvent on param_2+0xd8 inside F203 (0x80664f10; graphics CB stays on NVN)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w5:u32:value"]
+signature_offset = 0x20
+signature = "d10a43ff 90000008/9f00001f b9413018 f9409c17 910103fa aa0003f6"
+builds.e0f3ccfa = { fn = "f_80664d00", offset = 0x210, to = 0x214 }
+
+[[site]]
+name = "compute.f203.s1"
+engine = "game_compute_f203_s1"
+doc = "List-gated WaitEvent on local_1d8 inside F203 (0x80664f8c)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:value"]
+builds.e0f3ccfa = { fn = "f_80664d00", within = "compute.f203.s0", offset = 0x28c, to = 0x290 }
+
+[[site]]
+name = "compute.f203.s2"
+engine = "game_compute_f203_s2"
+doc = "List-gated SignalEvent on local_1d8 inside F203 (0x80665064)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w5:u32:value"]
+builds.e0f3ccfa = { fn = "f_80664d00", within = "compute.f203.s0", offset = 0x364, to = 0x368 }
+
+[[site]]
+name = "compute.f203.h0"
+engine = "game_compute_f203_h0"
+doc = "List-gated DispatchCompute(1, 1, 1) inside F203 callee 0x80295f30 (0x80295ff4)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+signature_offset = 0x0
+signature = "b9400008 52800129 0a090108 7100051f 54000040 d65f03c0"
+builds.e0f3ccfa = { fn = "f_80295f30", offset = 0xc4, to = 0xc8 }
+
+[[site]]
+name = "compute.f203.h1"
+engine = "game_compute_f203_h1"
+doc = "List-gated Barrier(0x21) inside F203 callee 0x80295f30 (0x80296014)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_80295f30", within = "compute.f203.h0", offset = 0xe4, to = 0xe8 }
+
+[[site]]
+name = "compute.f203.h2"
+engine = "game_compute_f203_h2"
+doc = "List-gated DispatchCompute inside F203 callee 0x80295f30 (0x802961b0)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:x", "w2:u32:y", "w3:u32:z"]
+builds.e0f3ccfa = { fn = "f_80295f30", within = "compute.f203.h0", offset = 0x280, to = 0x284 }
+
+[[site]]
+name = "compute.f203.h3"
+engine = "game_compute_f203_h3"
+doc = "List-gated vtable +0x58 barrier helper 0x834bc040 inside F203 callee 0x80295f30 (0x802961d0)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:obj", "x1:ptr:context", "x2:ptr:flags"]
+builds.e0f3ccfa = { fn = "f_80295f30", within = "compute.f203.h0", offset = 0x2a0, to = 0x2a4 }
+
+[[site]]
+name = "compute.f110.s0"
+engine = "game_compute_f110_s0"
+doc = "List-gated SignalEvent on param_2+0xd8 inside F110 (0x8066740c; graphics CB stays on NVN)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w5:u32:value"]
+signature_offset = 0x20
+signature = "d11183ff b9400808 f9400809 528a7b0a 29000be4 9000000b/9f00001f"
+builds.e0f3ccfa = { fn = "f_80666d20", offset = 0x6ec, to = 0x6f0 }
+
+[[site]]
+name = "compute.f110.s1"
+engine = "game_compute_f110_s1"
+doc = "List-gated WaitEvent on local_398 inside F110 (0x806674ac)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:value"]
+builds.e0f3ccfa = { fn = "f_80666d20", within = "compute.f110.s0", offset = 0x78c, to = 0x790 }
+
+[[site]]
+name = "compute.f110.s2"
+engine = "game_compute_f110_s2"
+doc = "List-gated CopyTextureToTexture on local_398 inside F110 (0x806675d8)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:src", "x2:ptr:srcView", "x3:ptr:srcRegion", "x4:ptr:dst", "x5:ptr:dstView", "x6:ptr:dstRegion", "w7:u32:flags"]
+builds.e0f3ccfa = { fn = "f_80666d20", within = "compute.f110.s0", offset = 0x8b8, to = 0x8bc }
+
+[[site]]
+name = "compute.f110.s3"
+engine = "game_compute_f110_s3"
+doc = "List-gated SignalEvent on local_398 inside F110 (0x80667684)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w5:u32:value"]
+builds.e0f3ccfa = { fn = "f_80666d20", within = "compute.f110.s0", offset = 0x964, to = 0x968 }
+
+[[site]]
+name = "compute.f110.s4"
+engine = "game_compute_f110_s4"
+doc = "List-gated CopyTextureToTexture on param_2+0xd8 inside F110 (0x80667a18; graphics CB stays on NVN)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:src", "x2:ptr:srcView", "x3:ptr:srcRegion", "x4:ptr:dst", "x5:ptr:dstView", "x6:ptr:dstRegion", "w7:u32:flags"]
+builds.e0f3ccfa = { fn = "f_80666d20", within = "compute.f110.s0", offset = 0xcf8, to = 0xcfc }
+
+[[site]]
+name = "compute.f110.s5"
+engine = "game_compute_f110_s5"
+doc = "List-gated Barrier on param_2+0xd8 inside F110 (0x80667a90; graphics CB stays on NVN)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_80666d20", within = "compute.f110.s0", offset = 0xd70, to = 0xd74 }
+
+[[site]]
+name = "compute.f86.s0"
+engine = "game_compute_f86_s0"
+doc = "List-gated SignalEvent on puVar17+0xd8 inside F86 (0x802742ec; graphics CB stays on NVN)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w5:u32:value"]
+signature_offset = 0x20
+signature = "a9064ff4 d10a43ff b9401c28 aa0003f5 35004388 a940d82a"
+builds.e0f3ccfa = { fn = "f_802740c0", offset = 0x22c, to = 0x230 }
+
+[[site]]
+name = "compute.f86.s1"
+engine = "game_compute_f86_s1"
+doc = "List-gated WaitEvent on local_1e8 inside F86 (0x8027438c)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "x1:ptr:event", "w2:u32:mode", "w3:u32:value"]
+builds.e0f3ccfa = { fn = "f_802740c0", within = "compute.f86.s0", offset = 0x2cc, to = 0x2d0 }
+
+[[site]]
+name = "compute.f86.s2"
+engine = "game_compute_f86_s2"
+doc = "List-gated Barrier on puVar17+0xd8 inside F86 (0x8027464c; graphics CB stays on NVN)"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:cmd", "w1:u32:flags"]
+builds.e0f3ccfa = { fn = "f_802740c0", within = "compute.f86.s0", offset = 0x58c, to = 0x590 }
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"

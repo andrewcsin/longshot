@@ -4,4 +4,7 @@
 
 pub mod binds;
 pub mod compute;
+pub mod compute_f110;
+pub mod compute_f203;
+pub mod compute_f86;
 pub mod helpers;

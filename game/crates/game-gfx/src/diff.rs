@@ -12,10 +12,10 @@ use host_sys::gfx_engine::MkwVkEngListDesc;
 
 use crate::Locations;
 use crate::binds::{self, Outcome};
-use crate::compute::helpers;
-use crate::engine::Backend;
+use crate::compute::{f110, f203, f86, helpers};
+use crate::engine::{Backend, ListId};
 use crate::trace::Trace;
-use crate::{binds19, events, program};
+use crate::{binds19, events, mem, objects, program};
 
 /// Build `e0f3ccfa`'s named locations for the ported functions in `binds`, `program`, `binds19`, `events`, and
 /// `compute::helpers`.
@@ -188,6 +188,27 @@ struct Stats {
     lifted: usize,
 }
 
+fn run_jump(
+    g: &mut GuestCtx<'_>,
+    trace: &Trace,
+    list: ListId,
+    f: fn(&mut GuestCtx<'_>, &dyn Backend) -> i32,
+) -> Outcome {
+    let cmd = g.x(0);
+    let saved0 = mem::read::<u64>(cmd, 0);
+    let saved1 = mem::read::<u64>(cmd, 8);
+    objects::mark_list(g, cmd, list);
+    let ret = f(g, trace);
+    objects::reset_for_test();
+    if let Some(orig) = saved0 {
+        let _ = mem::write(cmd, 0, orig);
+    }
+    if let Some(orig) = saved1 {
+        let _ = mem::write(cmd, 8, orig);
+    }
+    if ret == 1 { Outcome::Done { x0: None } } else { Outcome::Lifted }
+}
+
 fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usize, usize, usize, String) {
     let _guard = crate::objects::test_lock();
     let cases = parse_cases(cases_reader);
@@ -245,6 +266,25 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
                 0x834b_be40 => events::wait_with_locs(&mut g, &trace, list, &locs),
                 0x809e_bc00 => helpers::barrier_helper(&mut g, &trace, list, &locs),
                 0x8353_e5d0 => helpers::ubo_bind_fast(&mut g, &trace, list),
+                // 7c: 0x80664d00 (f203) + callee 0x80295f30 (f117) + vtable barrier 0x834bc040
+                0x8066_4f10 => run_jump(&mut g, &trace, list, f203::s0_on),
+                0x8066_4f8c => run_jump(&mut g, &trace, list, f203::s1_on),
+                0x8066_5064 => run_jump(&mut g, &trace, list, f203::s2_on),
+                0x8029_5ff4 => run_jump(&mut g, &trace, list, f203::h0_on),
+                0x8029_6014 => run_jump(&mut g, &trace, list, f203::h1_on),
+                0x8029_61b0 => run_jump(&mut g, &trace, list, f203::h2_on),
+                0x8029_61d0 | 0x834b_c040 => f203::vtable_barrier(&mut g, &trace, list),
+                // 7e: 0x80666d20 (f110)
+                0x8066_740c => run_jump(&mut g, &trace, list, f110::s0_on),
+                0x8066_74ac => run_jump(&mut g, &trace, list, f110::s1_on),
+                0x8066_75d8 => run_jump(&mut g, &trace, list, f110::s2_on),
+                0x8066_7684 => run_jump(&mut g, &trace, list, f110::s3_on),
+                0x8066_7a18 => run_jump(&mut g, &trace, list, f110::s4_on),
+                0x8066_7a90 => run_jump(&mut g, &trace, list, f110::s5_on),
+                // 7f: 0x802740c0 (f86)
+                0x8027_42ec => run_jump(&mut g, &trace, list, f86::s0_on),
+                0x8027_438c => run_jump(&mut g, &trace, list, f86::s1_on),
+                0x8027_464c => run_jump(&mut g, &trace, list, f86::s2_on),
                 other => panic!("unexpected function {other:#x} in case {idx}"),
             }
         };

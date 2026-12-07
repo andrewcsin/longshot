@@ -1,6 +1,9 @@
 //! Ported compute recording lifecycle (`life`: `begin`, `end`, `endDeferred`, `submitDeferred`) and list-gated
-//! compute helpers (`helpers`).
+//! compute helpers (`helpers`, `f203`, `f110`, `f86`).
 
+pub mod f110;
+pub mod f203;
+pub mod f86;
 pub mod helpers;
 pub mod life;
 
@@ -25,4 +28,20 @@ pub const SITES: &[(&str, SiteFn)] = &[
     ("compute.bindBlockListed", helpers::on_bind_block_listed),
     ("compute.bindBlockShader", helpers::on_bind_block_shader),
     ("compute.bindTexture", helpers::on_bind_texture),
+    ("compute.f203.s0", f203::on_s0),
+    ("compute.f203.s1", f203::on_s1),
+    ("compute.f203.s2", f203::on_s2),
+    ("compute.f203.h0", f203::on_h0),
+    ("compute.f203.h1", f203::on_h1),
+    ("compute.f203.h2", f203::on_h2),
+    ("compute.f203.h3", f203::on_h3),
+    ("compute.f110.s0", f110::on_s0),
+    ("compute.f110.s1", f110::on_s1),
+    ("compute.f110.s2", f110::on_s2),
+    ("compute.f110.s3", f110::on_s3),
+    ("compute.f110.s4", f110::on_s4),
+    ("compute.f110.s5", f110::on_s5),
+    ("compute.f86.s0", f86::on_s0),
+    ("compute.f86.s1", f86::on_s1),
+    ("compute.f86.s2", f86::on_s2),
 ];

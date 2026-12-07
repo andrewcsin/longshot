@@ -14,7 +14,10 @@
 //!   without a controller has its main rigid body's transform or velocity set instead;
 //! - shown: the model controller's byte and its change bit, as OneShotSetModelVisible sets them;
 //! - a hit: a one-shot internal hit registered with the life component, which the life apply later in the update
-//!   makes (with the game's own death processing).
+//!   makes (with the game's own death processing);
+//! - Link's air peak (`player.resetAirPeak`): his life component's highest y since he stood, set to his y, before
+//!   his update's own reading of it (a store from the main thread was undone by that update: it read the peak first
+//!   and stored the greater of it and his y after the store).
 //!
 //! A write its actor's update has not taken within [`WRITE_FRAMES`] frames (the actor frozen, or gone) is dropped.
 //! Each is taken at most once, by one thread: a ticket per pending write, compare-and-swapped. A ticket is
@@ -59,8 +62,10 @@ impl WriteKinds {
     pub const SHOWN: Self = Self(1 << 4);
     /// A hit: a separate, one-shot request, never merged with a setter or another hit.
     pub const DAMAGE: Self = Self(1 << 5);
+    /// Link's air peak set to his y (`crate::player::reset_air_peak_of`): his, by his address only.
+    pub const AIR_PEAK: Self = Self(1 << 6);
     /// Every kind.
-    pub const ALL: Self = Self(0x3f);
+    pub const ALL: Self = Self(0x7f);
 
     /// The bits.
     #[must_use]
@@ -136,6 +141,8 @@ pub struct ActorWrite {
     pub vel: Option<[f32; 3]>,
     /// Shown.
     pub shown: Option<bool>,
+    /// Link's air peak set to his y: for his address only.
+    pub air_peak: bool,
     /// Who asked for a hit (0: no one in particular): [`WriteQueue::cancel_hits`] takes back only that one's.
     pub tag: u32,
 }
@@ -144,7 +151,7 @@ impl ActorWrite {
     /// A write of nothing yet, to `target`.
     #[must_use]
     pub const fn new(target: WriteTarget) -> Self {
-        Self { target, life: None, damage: None, pos: None, rot: None, vel: None, shown: None, tag: 0 }
+        Self { target, life: None, damage: None, pos: None, rot: None, vel: None, shown: None, air_peak: false, tag: 0 }
     }
 
     /// The fields it sets.
@@ -162,6 +169,7 @@ impl ActorWrite {
         set(self.vel.is_some(), WriteKinds::VEL);
         set(self.shown.is_some(), WriteKinds::SHOWN);
         set(self.damage.is_some(), WriteKinds::DAMAGE);
+        set(self.air_peak, WriteKinds::AIR_PEAK);
         k
     }
 }
@@ -564,6 +572,10 @@ impl WriteQueue {
         };
         let Some(address) = address else { return false };
         let Some(components) = ptr(address, layout::COMPONENTS) else { return false };
+        // (Link's air peak: by his address only, host code's that holds him)
+        if what.contains(WriteKinds::AIR_PEAK) && !matches!(w.target, WriteTarget::Address(_)) {
+            return false;
+        }
         let mut source = None;
         if let Some(hit) = w.damage {
             // (a hit alone, in range, of a listed actor that can take one, from a live listed source; or Link's own
@@ -653,7 +665,11 @@ impl ActorList {
     #[must_use]
     pub fn can_write(&self, handle: Handle, what: WriteKinds, features: Features) -> bool {
         let Some(a) = self.find(handle) else { return false };
-        if what.is_empty() || !WriteKinds::ALL.contains(what) || !has_actor_vtable(a.address) {
+        if what.is_empty()
+            || !WriteKinds::ALL.contains(what)
+            || what.contains(WriteKinds::AIR_PEAK)
+            || !has_actor_vtable(a.address)
+        {
             return false;
         }
         let lives = matches!((a.life, a.max_life), (Some(l), Some(m)) if l >= 1 && m >= 1) && a.type_name != "Player";
@@ -754,6 +770,9 @@ fn make(g: &mut GuestCtx<'_>, e: &WriteEntry, actor: u64) -> bool {
     }
     if ok && what.contains(WriteKinds::DAMAGE) {
         ok = write_damage(g, e);
+    }
+    if ok && what.contains(WriteKinds::AIR_PEAK) {
+        ok = crate::player::reset_air_peak_of(actor);
     }
     ok
 }
@@ -1047,6 +1066,49 @@ mod tests {
         assert!(!list.can_write(Handle { id: 1, generation: 1 }, WriteKinds::LIFE, features()));
         assert!(!list.can_write(Handle { id: 2, generation: 1 }, WriteKinds::LIFE, features()));
         assert!(!list.can_write(Handle { id: 2, generation: 1 }, WriteKinds::NONE, features()));
+    }
+
+    #[test]
+    fn links_air_peak_is_set_to_his_y_at_his_update_and_only_by_his_address() {
+        use crate::locations::fake as locations;
+        world();
+        put_actor(0, 1);
+        put_life(0, "Player", 12, 12);
+        put_pos(0, [1.0, 2.5, 3.0]);
+        // (his life component: the life components' class, its internal damage calculator's actor him, a peak)
+        let (lc, class) = (life(0), MISC + 0x8000);
+        locations::set(Location::rules_lifeVtable, class);
+        host_sys::fake::write_u64(lc, class);
+        host_sys::fake::write_u64(lc + 0x1340, actor(0));
+        host_sys::fake::write_u32(lc + 0x1898, 9.0f32.to_bits());
+        // (his player object, its actor him: where his fall start is kept)
+        let player = MISC + 0xa000;
+        host_sys::fake::write_u64(components(0) + 0x358, player);
+        host_sys::fake::write_u64(player + 24, actor(0));
+        let list = listed(&[0]);
+        let h = Handle { id: 1, generation: 1 };
+        assert!(!list.can_write(h, WriteKinds::AIR_PEAK, features()), "never a listed actor's");
+        let mut q = queue();
+        let mut published = Published::default();
+        let by_handle = ActorWrite { air_peak: true, ..ActorWrite::new(WriteTarget::Listed(h)) };
+        assert_eq!(q.writes(&list, features(), &[by_handle], &mut |_| true), 0, "not by a handle");
+        let w = ActorWrite { air_peak: true, ..ActorWrite::new(WriteTarget::Address(actor(0))) };
+        assert_eq!(
+            q.writes(&list, features(), &[w], &mut |t| {
+                published.0.push(t);
+                true
+            }),
+            1
+        );
+        assert_eq!(crate::player::air_peak(actor(0)), Some(9.0), "nothing before his update");
+        site(published.last(), actor(0));
+        assert_eq!(crate::player::air_peak(actor(0)), Some(2.5), "his y, at his update");
+        assert_eq!(host_sys::fake::read(player + 0x18d4, 4), 2.5f32.to_le_bytes(), "and his fall start");
+        q.writes(&list, features(), &[], &mut |t| {
+            published.0.push(t);
+            true
+        });
+        assert_eq!(q.counts(), WriteCounts { made: 1, dropped: 0 });
     }
 
     #[test]

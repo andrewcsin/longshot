@@ -409,6 +409,19 @@ impl Services {
         Ok(taken)
     }
 
+    /// `player.resetAirPeak`: Link's air peak set to his y at his next update, on his own thread (the site
+    /// `actors.write`), before his update reads it; in play, with his air peak read.
+    pub(crate) fn player_reset_air_peak(&self, cx: &CallCx<'_>) -> ApiResult<bool> {
+        let main = cx.main()?;
+        let Some(link) = game_core::player::actor() else { return Ok(false) };
+        if self.game_mode() != GameMode::Play || game_core::player::air_peak(link).is_none() {
+            return Ok(false);
+        }
+        let mut w = ActorWrite::new(WriteTarget::Address(link));
+        w.air_peak = true;
+        self.queue_write(main, cx.mod_id, "state.write", w)
+    }
+
     /// A write queued for the frame, merged into one queued before for the same actor by the same mod (never a hit).
     fn queue_write(&self, main: &MainThread, id: &ModId, perm: &'static str, w: ActorWrite) -> ApiResult<bool> {
         let mut s = self.actors.borrow_mut();
@@ -422,6 +435,7 @@ impl Services {
             q.w.rot = w.rot.or(q.w.rot);
             q.w.vel = w.vel.or(q.w.vel);
             q.w.shown = w.shown.or(q.w.shown);
+            q.w.air_peak |= w.air_peak;
             return Ok(true);
         }
         if mine >= WRITES_PER_MOD || s.queued.len() >= frame_max {

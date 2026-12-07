@@ -390,6 +390,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                     f32_of(p.get("z"), was[2]),
                 ]);
             }
+            // (the top of a jump he is in: after his position, which puts it at his y as he stands)
+            if let Some(y) = a.get("airPeakY").and_then(J::as_f64) {
+                g.world.set_air_peak(y as f32);
+            }
             for (key, flag) in [
                 ("life", World::LIFE),
                 ("maxLife", World::MAX_LIFE),

@@ -199,6 +199,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "player.state.maxRupees" => player_has(game_core::player::field::WALLET),
         "player.state.skulltulas" => player_has(game_core::player::field::TOKENS),
         "player.state.heartPieces" => player_has(game_core::player::field::PIECES),
+        "player.state.airPeakY" => player_has(game_core::player::field::AIR_PEAK),
+        "player.resetAirPeak" => player_has(game_core::player::field::PRESENT | game_core::player::field::AIR_PEAK),
         "player.set" => {
             use game_core::player::field as p;
             player_has(p::LIFE | p::MAX_LIFE | p::RUPEES)

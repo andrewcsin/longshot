@@ -43,14 +43,17 @@ pub mod field {
     pub const TOKENS: u32 = 1 << 8;
     /// The pieces of heart he found in all.
     pub const PIECES: u32 = 1 << 9;
+    /// The highest y he reached since he last stood on the ground.
+    pub const AIR_PEAK: u32 = 1 << 10;
     /// All of them.
-    pub const ALL: u32 = (1 << 10) - 1;
+    pub const ALL: u32 = (1 << 11) - 1;
 }
 
-/// The fields this build can provide, as [`field`] bits (`game_player_features`): every one, on this game.
+/// The fields this build can provide, as [`field`] bits (`game_player_features`): every one, on this game; his air
+/// peak where the build names the life components' class, which tells his life component.
 #[must_use]
 pub fn features() -> u32 {
-    field::ALL
+    if Location::rules_lifeVtable.addr() == 0 { field::ALL & !field::AIR_PEAK } else { field::ALL }
 }
 
 /// Link now, as [`read`] reads him. A field that was not read is `None`.
@@ -76,6 +79,9 @@ pub struct Player {
     pub tokens: Option<i64>,
     /// The pieces of heart he found in all (likewise).
     pub pieces: Option<i64>,
+    /// The highest y he reached since he last stood on the ground, metres (his y while he stands): where the game
+    /// measures a fall from (only while present).
+    pub air_peak: Option<f32>,
 }
 
 /// The last update's actor and when it was (both written by it, read by anyone: each whole).
@@ -151,6 +157,47 @@ pub fn pos(actor: u64) -> Option<[f32; 3]> {
     floats_at(actor, layout::POS_AT, 1e6)
 }
 
+/// His life component, where his air peak is kept: the life components' class, and its internal damage calculator's
+/// actor him (`None` for another actor, a freed one, or a build whose class is not named).
+fn air_peak_home(actor: u64) -> Option<u64> {
+    let components = ptr_at(actor, layout::COMPONENTS)?;
+    let life = ptr_at(components, layout::COMPONENTS_LIFE)?;
+    let class = Location::rules_lifeVtable.addr();
+    (class != 0 && layout::ACTOR_VTABLE.read(life) == Some(class) && layout::AIR_PEAK_ACTOR.read(life) == Some(actor))
+        .then_some(life)
+}
+
+/// The highest y he reached since he last stood on the ground, metres, for host code that has Link's actor in hand
+/// (`game_player_air_peak`): his y while he stands; finite, within 1e6 m, `None` when not read.
+#[must_use]
+pub fn air_peak(actor: u64) -> Option<f32> {
+    let life = air_peak_home(actor)?;
+    layout::AIR_PEAK_Y.read(life).filter(|y| y.is_finite() && y.abs() <= 1e6)
+}
+
+/// His player object, where the point his fall is measured from is kept: its actor him (`None` for another actor's or a
+/// freed one).
+fn fall_start_home(actor: u64) -> Option<u64> {
+    let components = ptr_at(actor, layout::COMPONENTS)?;
+    let player = ptr_at(components, layout::COMPONENTS_PLAYER)?;
+    (layout::PLAYER_ACTOR.read(player) == Some(actor)).then_some(player)
+}
+
+/// Link's air peak set to his y now (`game_player_reset_air_peak`): a jump after it peaks from here, and a fall is
+/// measured from here, as from where he last stood. Three floats: his life component's air peak and his player
+/// object's fall start (the y of its point, and its copy), from which the game makes the air peak again each frame.
+/// False, nothing written, when `actor` is not Link's (his life component's calculator or his player object not him)
+/// or his y cannot be read. For the site `actors.write`, on his own thread before his update reads them (`crate::actors`
+/// writes, [`crate::actors::WriteKinds::AIR_PEAK`]): a store from another thread is undone by an update in progress.
+#[must_use]
+pub fn reset_air_peak_of(actor: u64) -> bool {
+    let (Some(p), Some(life), Some(player)) = (pos(actor), air_peak_home(actor), fall_start_home(actor)) else {
+        return false;
+    };
+    let y = p[1];
+    layout::FALL_START_Y.write(player, y) && layout::FALL_START_Y2.write(player, y) && layout::AIR_PEAK_Y.write(life, y)
+}
+
 /// His facing from the map's flag, degrees in [-180, 180): 0 toward +z, 90 toward +x (`game_player_facing`).
 #[must_use]
 pub fn facing(mgr: GameData) -> Option<f64> {
@@ -204,6 +251,7 @@ pub fn read() -> Player {
     if let Some(a) = actor {
         p.pos = pos(a);
         p.vel = vel(a);
+        p.air_peak = air_peak(a);
     }
     if let Some(mgr) = GameData::current() {
         p.facing = facing(mgr);
@@ -299,6 +347,54 @@ mod tests {
         assert_eq!(vel(LINK), Some([0.5, -1.0, 2.0]));
         put_floats(BODY + 0xe0, [2e4, 0.0, 0.0]);
         assert_eq!(vel(LINK), None, "faster than anything moves");
+    }
+
+    #[test]
+    fn the_air_peak_is_his_life_components_and_a_reset_puts_his_y_there() {
+        const LIFE: u64 = 0x8020_0000;
+        const LIFE_CLASS: u64 = 0x8030_0000;
+        const PLAYER: u64 = 0x8040_0000;
+        link();
+        fake::map(LIFE, 0x2000);
+        fake::map(PLAYER, 0x2000);
+        fake::write_u64(COMPONENTS + 0x358, PLAYER);
+        fake::write_u64(PLAYER + 24, LINK);
+        fake::write_u32(PLAYER + 0x18d4, 7.5f32.to_bits());
+        fake::write_u32(PLAYER + 0x18ec, 7.5f32.to_bits());
+        fake::write_u64(COMPONENTS + 0x2b8, LIFE);
+        fake::write_u64(LIFE, LIFE_CLASS);
+        fake::write_u64(LIFE + 0x1340, LINK);
+        fake::write_u32(LIFE + 0x1898, 7.5f32.to_bits());
+        put_floats(LINK + 0x31c, [1.0, 2.25, -3.0]);
+        assert_eq!(air_peak(LINK), None, "a build that names no life component class");
+        locations::set(Location::rules_lifeVtable, LIFE_CLASS);
+        assert_eq!(air_peak(LINK), Some(7.5));
+        fake::write_u64(LIFE + 0x1340, LINK + 8);
+        assert_eq!(air_peak(LINK), None, "a calculator that is another actor's");
+        fake::write_u64(LIFE + 0x1340, LINK);
+        fake::write_u64(LIFE, LIFE_CLASS + 8);
+        assert_eq!(air_peak(LINK), None, "not a life component");
+        fake::write_u64(LIFE, LIFE_CLASS);
+        fake::write_u32(LIFE + 0x1898, f32::INFINITY.to_bits());
+        assert_eq!(air_peak(LINK), None, "not finite");
+        // (the reset: his y now, into the air peak and the player object's fall start; nothing for an actor whose life
+        //  component's calculator or player object is not him)
+        fake::write_u64(LIFE + 0x1340, LINK + 8);
+        assert!(!reset_air_peak_of(LINK), "not his life component");
+        fake::write_u64(LIFE + 0x1340, LINK);
+        fake::write_u64(PLAYER + 24, LINK + 8);
+        assert!(!reset_air_peak_of(LINK), "not his player object");
+        assert_eq!(fake::read(LIFE + 0x1898, 4), f32::INFINITY.to_le_bytes(), "nothing written");
+        assert_eq!(fake::read(PLAYER + 0x18d4, 4), 7.5f32.to_le_bytes(), "nothing written");
+        fake::write_u64(PLAYER + 24, LINK);
+        assert!(reset_air_peak_of(LINK));
+        assert_eq!(air_peak(LINK), Some(2.25), "his y");
+        for at in [0x18d4, 0x18ec] {
+            assert_eq!(fake::read(PLAYER + at, 4), 2.25f32.to_le_bytes(), "the fall start's {at:#x}");
+        }
+        fake::set_now(1_000);
+        seen(LINK);
+        assert_eq!(read().air_peak, Some(2.25), "read() has it");
     }
 
     #[test]

@@ -17,8 +17,9 @@ COMPILER = None
 
 def production_parts():
     source = (ROOT / 'gpu/vk/vk_draw.cpp').read_text(encoding='utf-8')
+    # (the entry, the map, its lock and the precompile's pipe_entry_put)
     start = source.index('struct PipeEntry {')
-    entry = source[start:source.index('\n};', start) + 3]
+    entry = source[start:source.index("/// (longshot) A compute program's pipeline published", start)]
     # Extract the entire actual if(p) body, including build, first-worker
     # serialization, cache lock, lookup, publication and losing-object cleanup.
     precompile = source.index('void precompile_run(')

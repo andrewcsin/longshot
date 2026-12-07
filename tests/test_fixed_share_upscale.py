@@ -36,6 +36,7 @@ FIXTURE = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 #include "gpu/vk/compat/longshot_env.h"

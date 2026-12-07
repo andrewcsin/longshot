@@ -114,6 +114,10 @@ uint64_t gpu_done = 0, next_signal = 1;
 uint64_t vk_timeline_completed() { return gpu_done; }
 uint64_t vk_retirement_value() { return next_signal; }
 void samplers_changed() { generation++; }   // (vk_bank.cpp: moves sampler_registrations_generation)
+// (vk_direct_ctx.h's grace epoch: no Direct context here, so no op holds a retired sampler)
+uint64_t epoch_now = 0;
+uint64_t ctx_epoch_advance() { return ++epoch_now; }
+bool ctx_all_past(uint64_t) { return true; }
 unsigned limit_failures = 0;   // (creations the driver refused for its maxSamplerAllocationCount, as NVIDIA's does)
 std::unordered_map<VkSampler, uint64_t> last_use;   // (the recording that last took each sampler, by use() below)
 VkResult vkCreateSampler(VkDevice, const VkSamplerCreateInfo* ci, const VkAllocationCallbacks*, VkSampler* out) {

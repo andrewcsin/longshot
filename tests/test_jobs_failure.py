@@ -45,9 +45,10 @@ def resource_fixture():
     for fallback in (draw[1], draw[2]):
         cases.append("{ Program p; p.compute_state = 1; auto* job = &p; auto recover = " + fallback + "; recover(); "
                      "check(p.compute_state.load(std::memory_order_acquire) == 2 && p.fallback_compute.empty()); }")
+    # (the dispatch's compute build, failed: one another thread published meanwhile stays the program's, compute_pipeline_publish)
     cases.append("{ Program p; p.compute_state = 1; p.compute_pipeline = 123; const auto* job = &p; "
                  "auto recover = " + draw[3] + "; recover(); "
-                 "check(p.compute_state.load(std::memory_order_acquire) == 2 && p.failed && !p.compute_pipeline); }")
+                 "check(p.compute_state.load(std::memory_order_acquire) == 2 && p.failed && p.compute_pipeline == 123); }")
     return """#include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -59,7 +60,7 @@ struct Program {
     bool failed = false;
     std::atomic<bool> ready{false};
     std::atomic<int> compute_state{0};
-    uintptr_t compute_pipeline = 0;
+    std::atomic<uintptr_t> compute_pipeline{0};
     std::vector<uintptr_t> fallback_compute;
 };
 struct PipeEntry { uintptr_t pipeline = 0; std::atomic<bool> ready{false}; };

@@ -56,13 +56,17 @@ void flush_mapped(VmaAllocation allocation,uint64_t size) {
 }
 /* RES */
 std::deque<RecordingRes> res;
+struct DrawStats { int64_t draws = 0, skipped = 0, dispatches = 0, passes = 0, mesh = 0, pending_skips = 0, waits = 0, dummy_textures = 0, desc_slotgen_saves = 0, desc_reused = 0, clears = 0, masked_clears = 0; double wait_ms = 0; };   // (vk_draw.cpp's: a context's counts)
 struct DrawCtx {   // (vk_draw.cpp's context block: what the code cut in here reads)
     VkCommandBuffer rec_cmd{};
+    DrawStats stats;
+    int64_t ub_copied = 0;
     uint64_t rec_value=0,targets_serial=0,hits_value=~0ull;
     RecordingRes* cur=nullptr;
     bool work_since_barrier=false;
 };
 DrawCtx& dcx() { static thread_local DrawCtx d;return d; }
+void draw_stats_flush(DrawStats& s) { s = {}; }   // (vk_draw.cpp's: into the totals, none here)
 const uint64_t kStream=1024;
 constexpr VkBufferUsageFlags kStreamUse=VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT|VK_BUFFER_USAGE_INDEX_BUFFER_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
 std::atomic<uint64_t> stream_extra{0},stream_grown{0},stream_peak{0},pools_extra{0};

@@ -4,7 +4,8 @@ The button prompts' font and size tables (host/prompts.c: build, own_sizes, size
 out the same: each was written beside its file, flushed to the disk and renamed over it at every start, 1.8 MB with two
 disk flushes. Checked here: a first write makes the file (it decodes to the data); the same data again leaves the file as
 it was (its time unchanged, no .new beside it); other data, the same data at another size, or a file damaged since (a
-byte of its data, a block's header, a byte after its last block), is written again, to its exact bytes; on POSIX, a FIFO
+byte of its data, a block's header, a byte after its last block), is written again, to its exact bytes; the same data with a .new beside it (a write stopped before its rename) is written,
+which takes the .new; on POSIX, a FIFO
 at the file is written over, not opened and waited on. hos_zs_write, the writer of content's merged size table and of the mod cache's archives, which count and
 date what they write, writes the same data again.
 
@@ -149,6 +150,11 @@ def main():
             write(11, 262_144)
             if out.read_bytes() != good:
                 failed.append(what + ": not written again")
+        Path(str(out) + ".new").write_bytes(b"stopped")   # (a write stopped before its rename: write() wants it gone)
+        aged()
+        write(11, 262_144)
+        if not rewritten():
+            failed.append("the same data with a .new beside it was not written")
         if hasattr(os, "mkfifo"):   # (POSIX: a FIFO at the file is written over, not opened and waited on)
             out.unlink()
             os.mkfifo(out)

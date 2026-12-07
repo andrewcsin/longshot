@@ -944,6 +944,10 @@ fn a_hosted_pages_keys_are_at_the_keyboard_layouts_places() {
     assert_eq!(nav(0x45, dvorak), navb::RIGHT, "Dvorak's E: right, not a tab");
     assert_eq!(nav(0x57, [0; 6]), navb::UP, "none given: W");
     assert_eq!(nav(0x41, [0; 6]), navb::LEFT, "none given: A");
+    // (a popped-out window's held keys go through the same places: its repeats' moves)
+    assert_eq!(u.core.menu_key_nav(0x5A, hosted, azerty), navb::UP, "a held Z repeats up on AZERTY");
+    assert_eq!(u.core.menu_key_nav(0x57, hosted, azerty), 0, "a held W repeats nothing on AZERTY");
+    assert_eq!(u.core.menu_key_nav(0x57, hosted, [0; 6]), navb::UP, "a held W repeats up with none given");
 }
 
 /// One highlight, by the input's mode: with the keys and the pad the focus lights its whole row (a focusRow Box);

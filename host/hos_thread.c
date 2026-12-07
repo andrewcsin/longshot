@@ -257,8 +257,11 @@ static SRWLOCK log_lock = SRWLOCK_INIT, log_write_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE log_cv = CONDITION_VARIABLE_INIT;
 static char *log_q[2048];
 static int log_head, log_count;
-static volatile LONG log_async = -1;
-static volatile DWORD log_writer;   /* log_main's thread */
+/* (both read outside the locks, by any thread: atomic, set once with release, read with acquire) */
+static LONG log_async = -1;
+static DWORD log_writer;   /* log_main's thread */
+static LONG log_async_now(void) { return __atomic_load_n(&log_async, __ATOMIC_ACQUIRE); }
+static int log_on_writer(void) { return GetCurrentThreadId() == __atomic_load_n(&log_writer, __ATOMIC_ACQUIRE); }
 
 static int log_take_locked(char **out) {
     int n = 0;
@@ -316,7 +319,7 @@ static DWORD log_batch_ms(void) {
 static DWORD WINAPI log_main(void *p) {
     (void)p;
     static char *batch[2048];
-    log_writer = GetCurrentThreadId();
+    __atomic_store_n(&log_writer, GetCurrentThreadId(), __ATOMIC_RELEASE);
     for (;;) {
         AcquireSRWLockExclusive(&log_lock);
         while (!log_count) SleepConditionVariableSRW(&log_cv, &log_lock, INFINITE, 0);
@@ -324,10 +327,15 @@ static DWORD WINAPI log_main(void *p) {
         const ULONGLONG until = GetTickCount64() + log_batch_ms();
         for (ULONGLONG now; log_count < LOG_BATCH_FULL && (now = GetTickCount64()) < until;)
             SleepConditionVariableSRW(&log_cv, &log_lock, (DWORD)(until - now), 0);
-        const int n = log_take_locked(batch);
-        AcquireSRWLockExclusive(&log_write_lock);
+        /* (the write lock first, then the queue's, as log_flush takes them: holding the queue's while it waited for the write
+           lock, it and a flush each held the lock the other wanted, and the game hung at its exit or at a full queue. A flush
+           in between writes the lines itself, in order; the batch taken under the write lock keeps them in order after it) */
         ReleaseSRWLockExclusive(&log_lock);
-        log_write(batch, n);
+        AcquireSRWLockExclusive(&log_write_lock);
+        AcquireSRWLockExclusive(&log_lock);
+        const int n = log_take_locked(batch);
+        ReleaseSRWLockExclusive(&log_lock);
+        if (n) log_write(batch, n);
         ReleaseSRWLockExclusive(&log_write_lock);
     }
 }
@@ -347,9 +355,9 @@ static void log_drain_raw(void) {
 }
 
 static void log_flush(void) {
-    if (log_async <= 0) return;
+    if (log_async_now() <= 0) return;
     /* (a crash report on the writer itself, in its own write: it holds log_write_lock) */
-    if (GetCurrentThreadId() == log_writer) { log_drain_raw(); return; }
+    if (log_on_writer()) { log_drain_raw(); return; }
     static char *batch[2048];
     AcquireSRWLockExclusive(&log_write_lock);
     AcquireSRWLockExclusive(&log_lock);
@@ -362,7 +370,7 @@ static void log_flush(void) {
 static LPTOP_LEVEL_EXCEPTION_FILTER log_prev_filter;
 
 static LONG WINAPI log_crash_filter(EXCEPTION_POINTERS *e) {
-    if (GetCurrentThreadId() == log_writer) log_drain_raw();
+    if (log_on_writer()) log_drain_raw();
     else {
         /* the writer may be in the middle of a batch: it finishes first (at most 2 s: a write stuck on the disk), then the
            rest of the queue goes out (before: the queue was left unwritten whenever the writer was busy) */
@@ -382,18 +390,20 @@ static LONG WINAPI log_crash_filter(EXCEPTION_POINTERS *e) {
    the render thread's own lines included. HOS_LOG_SYNC=1: each line written by the thread that logs it, as files and
    pipes were before */
 static int log_queue(const char *line) {
-    if (log_async < 0) {
+    LONG on_now = log_async_now();
+    if (on_now < 0) {
         AcquireSRWLockExclusive(&log_lock);
         if (log_async < 0) {
             int on = !env_on("HOS_LOG_SYNC");
             if (on && !CreateThread(NULL, 0, log_main, NULL, 0, NULL)) on = 0;
             if (on) log_prev_filter = SetUnhandledExceptionFilter(log_crash_filter);
             if (on) atexit(log_flush);
-            log_async = on;
+            __atomic_store_n(&log_async, on, __ATOMIC_RELEASE);
         }
+        on_now = log_async;
         ReleaseSRWLockExclusive(&log_lock);
     }
-    if (!log_async) return 0;
+    if (!on_now) return 0;
     char *s = _strdup(line);
     if (!s) return 0;
     AcquireSRWLockExclusive(&log_lock);

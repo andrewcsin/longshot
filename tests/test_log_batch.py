@@ -3,7 +3,8 @@
 stderr is unbuffered, so each line was a write of its own: 30-90 a second in play, each extending the log file, which kept a
 slow game disk busy. The writer now waits a little after a line and writes the lines of that time in one write
 (HOS_LOG_BATCH_MS, default 250). Checked: the lines of that time go in one write, in order; with no setting a line waits about
-250 ms; 0 keeps the old timing; a queue half full goes out without the wait; a way out (log_flush) writes what waits, once.
+250 ms; 0 keeps the old timing; a queue half full goes out without the wait; a way out (log_flush) writes what waits, once; a way
+out flushing over and over while the writer takes its batches hangs on neither lock, and every line goes out once, in order.
 On Linux the same block over host/posix's SRW locks, condition variables and threads (win32_posix.c).
 
 python -I -B tests/test_log_batch.py [--cc gcc] [--source host/hos_thread.c]
@@ -20,7 +21,7 @@ RUN_ALL_ARGS = ["--cc", "gcc"]
 
 ROOT = Path(__file__).resolve().parents[1]
 # (the batch case on a 1 s wait: its 120 ms of lines and checks stay well inside it on a busy runner)
-CASES = {"batch": "1000", "default": None, "off": "0", "burst": "2000", "flush": "2000"}
+CASES = {"batch": "1000", "default": None, "off": "0", "burst": "2000", "flush": "2000", "race": "0"}
 
 
 def log_block(source):

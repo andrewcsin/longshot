@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>   /* (_exit: the race case's watchdog) */
 
 static SRWLOCK spy_lock = SRWLOCK_INIT;
 static char out[1 << 20];
@@ -71,8 +72,43 @@ static int same(void) {
     return out_size() == expect_len && memcmp(out, expect, expect_len) == 0;
 }
 
+/* (the race case: a way out flushing over and over while the writer takes its batches; a watchdog ends a hang as a failure) */
+static volatile LONG race_stop, race_over;
+static DWORD WINAPI race_flusher(void *p) {
+    (void)p;
+    while (!race_stop) log_flush();
+    return 0;
+}
+static DWORD WINAPI race_watchdog(void *p) {
+    (void)p;
+    const ULONGLONG end = GetTickCount64() + 10000;
+    while (!race_over && GetTickCount64() < end) Sleep(10);
+    if (!race_over) {
+        fprintf(stderr, "FAIL: the writer and a flush hung on each other's lock\n");
+        fflush(stderr);
+        _exit(1);
+    }
+    return 0;
+}
+
 static int run(const char *name) {
-    if (!strcmp(name, "batch")) {   /* (HOS_LOG_BATCH_MS=1000: the lines of that time in one write) */
+    if (!strcmp(name, "race")) {   /* (HOS_LOG_BATCH_MS=0: a flush while the writer takes its batches: no hang, every line once, in order) */
+        CHECK(CreateThread(NULL, 0, race_watchdog, NULL, 0, NULL) != NULL);
+        CHECK(queue(0));
+        CHECK(CreateThread(NULL, 0, race_flusher, NULL, 0, NULL) != NULL);
+        for (int i = 1; i < 200000; i++) {
+            char line[64];
+            const int n = snprintf(line, sizeof line, "[hos test] line %d\n", i);
+            if (expect_len + (size_t)n > sizeof expect) break;
+            memcpy(expect + expect_len, line, (size_t)n);
+            expect_len += (size_t)n;
+            if (!log_queue(line)) spy_append(line, (size_t)n);   /* (a full queue: the line is the caller's, after the queue's) */
+        }
+        race_stop = 1;
+        log_flush();
+        race_over = 1;
+        CHECK(same());
+    } else if (!strcmp(name, "batch")) {   /* (HOS_LOG_BATCH_MS=1000: the lines of that time in one write) */
         CHECK(queue(0));
         Sleep(20);
         for (int i = 1; i < 50; i++) CHECK(queue(i));

@@ -8,15 +8,19 @@ the game's result bit for bit. A declined call runs lifted. The
 
 Since `main` @ `fe0f4577d` took #2235 (`LONGSHOT_FP_NATIVE`), its lifted float code is two to five times faster. The
 offline bench (`main`'s own object of the routine against the kernel, 2,000 kit cases, 51 interleaved rounds, median
-ns a call, before the hook's own cost and the float-control guard) finds four kernels slower than that lift:
+ns a call, before the hook's own cost and the float-control guard) finds four kernels slower than that lift. The
+production-hook timing (`main`'s object against the release callback with the float-control guard, every arm at the
+game thread's MXCSR for the case's FZ; three interleaved trials of 28 rounds, the same sign in every trial; median ns
+per answered call) finds two more pieces slower, the rotation rows among them though their kernel alone is faster. The
+bone matrices are the one piece wired:
 
 | Piece | Verdict |
 |---|---|
 | blend | slower (38.10 against 16.52 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
 | blendQuat | slower (28.64 against 19.67 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
-| rotRows | faster (29.91 against 44.78 ns a call, the same bench), wired |
+| rotRows | slower (51.20 against 41.92 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired; the kernel alone: faster (29.91 against 44.78 ns a call, the same bench) |
 | curves | slower (275.30 against 267.24 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
-| palette | wired |
+| palette | slower (297.57 against 97.07 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
 | bones | wired |
 | world | slower (596.74 against 488.31 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
 
@@ -34,9 +38,9 @@ table above's.
 |---|---:|---:|---:|---|
 | blend | 44.0 | 45.6 | 78.9 | slower (78.9 against 44.0), left unwired |
 | blendQuat | 39.4 | 38.7 | 69.8 | slower (69.8 against 39.4), left unwired |
-| rotRows | 56.9 | 57.0 | 45.3 | wired |
+| rotRows | 56.9 | 57.0 | 45.3 | wired (unwired since #2235, above) |
 | curves | 184.2 | 185.8 | 133.6 | wired (unwired since #2235, above) |
-| palette | 300.3 | 298.2 | 285.3 | wired |
+| palette | 300.3 | 298.2 | 285.3 | wired (unwired since #2235, above) |
 | bones | 8,523.0 | 8,554.2 | 1,652.6 | wired |
 | world | 565.4 | 570.0 | 469.3 | wired (unwired since #2235, above) |
 
@@ -100,13 +104,13 @@ predate the reads taken before the kernel and the copy of the result.
   contraction, no strict aliasing, at the game's x86-64 level) into this crate, so they reach the game inside
   `liblongshot_rs.a`; `kernels/layout.c` measures the interfaces for `src/ffi.rs`'s test.
 - `src/lib.rs`: the switch, `HOS_AB`, the float-mode gate, the guest-memory resolvers the kernels are given, and
-  `callbacks()`, the engine callbacks `game_core::engine` installs at start (none with `HOS_NATIVE_ANIMATION=0`; the
-  palette loops' way out only in check mode); `end()` at the close.
+  `callbacks()`, the engine callbacks `game_core::engine` installs at start (the bone matrices' alone; none with
+  `HOS_NATIVE_ANIMATION=0`); `end()` at the close.
 - `src/whole.rs`: the shared implementation for whole-function hooks: the gate, the kernel's staged answer, its outputs
   accepted before any write, the stores in the routine's order, check mode's compare. `src/rotations.rs` (the blends,
   the rotation rows), `src/curves.rs`, `src/world.rs` and `src/bones.rs` are each piece's own: its arguments, its
   writes, the regions it may write.
-- `src/palette.rs`: the palette's loops (a jump site) and check mode's compare at their way out.
+- `src/palette.rs`: the palette's loops (a jump over them; unwired, no site) and check mode's compare at their way out.
 - `src/stats.rs`: the counts (a call's published whole into its thread's table; a thread's table merged into the
   retired totals when it ends; one coherent snapshot for every line), the `animation` lines and the
   `animation declines` lines, over `native-hook`'s clock, lines and tables.
@@ -147,9 +151,9 @@ flags kept) for the call, the caller's whole word put back after. Since `LONGSHO
 MXCSR follows FPCR.FZ, `0x9FC0` (FTZ and DAZ) while the game runs with FZ, and these kernels only save and restore it,
 so without the guard they would compute under a word their offline proofs never entered them at. The guard is one a
 hook call, around the whole kernel (the bone and palette kernels' loops over records are inside it), in on and check
-mode alike; check mode's lifted run stays outside it, at the thread's word. The unwired curves' and world matrices'
-hooks keep it. A test runs each wired hook, and those two, at `0x9FC0` and at `0x1F80` and finds the same answer and
-bytes, the kernel entered at the default, and the caller's word back.
+mode alike; check mode's lifted run stays outside it, at the thread's word. The unwired pieces' hooks keep it. A test
+runs the bone matrices' hook, and the unwired rotation rows', curves', palette's and world matrices', at `0x9FC0` and
+at `0x1F80` and finds the same answer and bytes, the kernel entered at the default, and the caller's word back.
 
 ## NaN results
 
@@ -176,9 +180,9 @@ code". What a patch meets, file by file, when the build collects it (`build-driv
 patch mods"):
 
 - A patch that writes any word an `animation.*` site is found or placed by (its signature words, its guard words, the
-  entry of a whole function, the palette site's point at +0x30 and its way out at +0x330 in `f_81500200`), or that
-  makes a signature match a second place, is refused whole: the build leaves that patch file out (the Mods tab says
-  "cannot be applied"), whatever `HOS_NATIVE_ANIMATION` is.
+  entry of its whole function: since #2235 the bone matrices' alone), or that makes a signature match a second place,
+  is refused whole: the build leaves that patch file out (the Mods tab says "cannot be applied"), whatever
+  `HOS_NATIVE_ANIMATION` is.
 - A patch that writes any other word of the wired routines, or of what their kernels absorb, goes in, and the pieces
   whose code it writes run lifted: the patched code runs, as with `HOS_NATIVE_ANIMATION=0`.
 
@@ -196,7 +200,7 @@ cargo test -p animation
 
 On the stand-in host, game-free: which callbacks the switch installs, what each hook writes and hands back against its
 kernel on the same bytes (guest memory at 64 GB and just below 2^39), the declines and their reasons, each wired
-piece run lifted when a patch writes the last byte of its code or the build gives no patch list, `HOS_AB`,
+piece's hook run lifted when a patch writes the last byte of its code or the build gives no patch list, `HOS_AB`,
 flush-to-zero, check mode's compare catching planted faults (a wrong byte, a write left out, a write added, a wrong
 x10), the counts' lines, and the interfaces' layout against the C compiler's. Exactness against the game's own
 routines is held offline in an Arm emulator: it needs the game.

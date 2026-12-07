@@ -1,8 +1,9 @@
 # Native animation: seven pieces of the skeletal animation
 
 The game's skeletal animation (NintendoWare g3d's, under every animated model: the player, the townspeople, the
-enemies) runs three pieces on host kernels behind `HOS_NATIVE_ANIMATION`. The two additive blends, the curves and the
-world matrices have kernels and hooks but are unwired: each kernel is slower than `main`'s lift (below, "Unwired").
+enemies) runs one piece on host kernels behind `HOS_NATIVE_ANIMATION`, the bone matrices. The two additive blends, the
+rotation rows, the curves, the palette and the world matrices have kernels and hooks but are unwired: each is slower
+than `main`'s lift (below, "Unwired").
 The kernels were written from behavioural specs, and each hook hands back only what is read after it.
 This page says how the kernels were made, how they are hooked, what was proven, and how to test a change. The kernels
 are `game/crates/animation/kernels/anim_*.c`, C compiled into the game's Rust by the crate's `build.rs`; the hooks are
@@ -14,14 +15,14 @@ the Rust of `game/crates/animation/src/` (`lib.rs`'s top comment is the short ve
 |---|---|---|---|
 | Additive blend of one bone, rotation as three angles (`rotations`) | f_814f6c60, whole | unwired | the bone's blended record (its first 0x48 bytes) |
 | The same blend, rotation a quaternion or three angles (`rotations`) | f_814f7080, whole | unwired | the same |
-| A bone's rotation as its local matrix's three rows (`rotations`) | f_814f5430, whole | `animation.rotRows` (entry, can return) | the 48 bytes of rows, x0 = 1 |
+| A bone's rotation as its local matrix's three rows (`rotations`) | f_814f5430, whole | unwired | the 48 bytes of rows, x0 = 1 |
 | One bone's curves at a frame (`curves`) | f_814f0620, whole | unwired | each curve's cache record (where it changes) and value |
-| A model's skinning matrix palette (`palette`) | the two loops of f_81500200 | `animation.palette` (a jump over the loops) | the palette, x10 |
+| A model's skinning matrix palette (`palette`) | the two loops of f_81500200 | unwired | the palette, x10 |
 | The bones' world matrices (`world`) | f_81501180, whole | unwired | the world matrices of the bones given |
 | The bones' records to local matrices (`bones`) | f_814f9460, whole | `animation.bones` (entry, can return) | the output records |
 
-These routines run on the game's worker threads (the animation stage and the NPC jobs). The unwired pieces, the calls
-around the palette loops and any call a wired kernel declines run lifted.
+These routines run on the game's worker threads (the animation stage and the NPC jobs). The unwired pieces and any
+call the bone matrices' kernel declines run lifted.
 
 ## Unwired
 
@@ -38,8 +39,16 @@ ns a call, before the hook's own cost and the float-control guard):
 - the world matrices: slower (596.74 against 488.31 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift,
   offline bench), left unwired.
 
-The rotation rows, which share the blends' kernel file, are faster (29.91 against 44.78) and stay wired. An unwired
-piece has no site and no callback: the game runs its translated code, as on `main`. Its kernel, its hook and their
+In that bench the rotation rows' kernel alone is faster (29.91 against 44.78 ns a call). The production-hook timing
+(`main`'s object against the release callback with the float-control guard, every arm at the game thread's MXCSR for
+the case's FZ; three interleaved trials of 28 rounds, the same sign in every trial; median ns per answered call):
+
+- the rotation rows: slower (51.20 against 41.92 ns a call, the production hook against `main` @ `fe0f4577d`'s lift),
+  left unwired;
+- the palette: slower (297.57 against 97.07 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left
+  unwired.
+
+The bone matrices stay wired. An unwired piece has no site and no callback: the game runs its translated code, as on `main`. Its kernel, its hook and their
 tests stay in the crate, the tests calling the hook directly.
 
 ## What a hook hands back
@@ -47,10 +56,11 @@ tests stay in the crate, the tests calling the hook directly.
 The rule, from the review of #2036: memory, the return value and the callee-saved registers are what a caller can see.
 A hook writes those and what the rest of its own routine reads, and no other register and no flags.
 
-- **The whole functions' hooks** (wired: the rotation rows and the bone matrices) store what the routine stores, in
-  its order, and set x0 where the routine returns a value (the rotation rows' 1; the others return nothing, and the
-  world matrices never write x0). A range the answer writes must be accepted by the hook's `store` resolver (in the guest window, no byte in the game's
-  loaded image) or the call is declined before anything is written.
+- **The whole functions' hooks** (wired: the bone matrices alone; the unwired ones' hooks alike) store what the
+  routine stores, in its order, and set x0 where the routine returns a value (the rotation rows' 1; the others return
+  nothing, and the world matrices never write x0). A range the answer writes must be accepted by the hook's `store`
+  resolver (in the guest window, no byte in the game's loaded image) or the call is declined before anything is
+  written.
 - Everything else a routine leaves (its scratch registers, the flags) is dead at its return. How that was found: every
   call site of each routine (its direct calls and tail branches, and the data words that hold its entry: the g3d tables
   it is reached through), then a data-flow walk over the game's code from each return, both ways at each branch, up
@@ -82,20 +92,19 @@ audited the same way. The crate's README says how each hook reads.
 
 ## The hooks are hook sites
 
-[hooks.md](../hooks.md) defines the forms. The four `animation.*` rows of `game/sites/sites.toml` say what each is and
-where it is in the supported build.
+[hooks.md](../hooks.md) defines the forms. The one `animation.*` row of `game/sites/sites.toml`, `animation.bones`,
+says what it is and where it is in the supported build.
 
-- The two wired whole functions are `entry` sites that can return. Each signature is a short unique run of the
-  routine's words (two, branches masked) at a read of an argument its callback binds; the guards are its reads of what
-  else the callback reads: the rows' two coefficient cells and their first store, the bone matrices' read of the
-  output records. Three to five words a site in all.
-- `animation.palette` is a `jump` just after the call that returns the palette's buffer, to the loops' way out. Its
-  signature is the set-up's keeping of the model and its index and the call; its guard is the way out's read of x10.
-- The callbacks are installed only in the game build whose addresses `layout.rs` names (e0f3ccfa): the rows could
-  place these routines in another build, but the hooks' table cells are that build's.
-- `animation.paletteEnd`, a `before` site at the way out, is check mode's compare. Its callback is installed only with
-  `HOS_NATIVE_ANIMATION=check`. With `HOS_NATIVE_ANIMATION=0` no animation callback is installed: every site costs a
-  flag's load.
+- The wired whole function is an `entry` site that can return. Its signature is a short unique run of the routine's
+  words (two) at a read of an argument its callback binds; its guard is its read of the output records. Three words
+  in all.
+- The callback is installed only in the game build whose addresses `layout.rs` names (e0f3ccfa): the row could place
+  the routine in another build, but the hook's addresses are that build's. With `HOS_NATIVE_ANIMATION=0` no animation
+  callback is installed: the site costs a flag's load.
+- The unwired pieces' rows are gone from the table. As they were: the rotation rows an `entry` site (signature and
+  guards at its reads of the two coefficient cells and its first store of the rows), `animation.palette` a `jump` just
+  after the call that returns the palette's buffer, to the loops' way out, and `animation.paletteEnd`, a `before` site
+  at the way out, check mode's compare of the palette.
 
 A code mod and these sites: the crate's README.
 
@@ -184,7 +193,8 @@ endings aside).
    at `check`, child Market and child Kakariko, a few minutes each: 0 mismatches. It predates the fix round's bone
    and rotation-row reads.
 4. **CPU time**: an in-game A/B at a 60 fps cap, process CPU split by A/B side (A/A noise about ±1 %): animation
-   −0.95 %, against `main` before #2235 and with the curves and the world matrices wired; owed again.
+   −0.95 %, against `main` before #2235 and with the rotation rows, the curves, the palette and the world matrices
+   wired; owed again.
 
 The checks are not in this repository: they need a dump of the game.
 

@@ -12,7 +12,7 @@ pub(crate) const BUILD: &str = "e0f3ccfaf50065ae4ea01eb5aeb13b1a45da3348";
 pub(crate) const BLEND_FN: u64 = 0x814f_6c60;
 /// The blend whose rotation may be a quaternion: `animation.blendQuat`'s.
 pub(crate) const BLEND_QUAT_FN: u64 = 0x814f_7080;
-/// A bone's rotation as three rows: `animation.rotRows`'.
+/// A bone's rotation as three rows: `animation.rotRows`' (unwired: no site).
 pub(crate) const ROT_ROWS_FN: u64 = 0x814f_5430;
 /// One bone's curves at a frame: `animation.curves`'.
 pub(crate) const CURVES_FN: u64 = 0x814f_0620;
@@ -26,7 +26,8 @@ pub(crate) const WORLD_CALLER_FN: u64 = 0x8150_0960;
 pub(crate) const BONES_THUNK_FN: u64 = 0x802c_8380;
 /// Main's import stub for `sqrtf`, which the bone matrices call.
 pub(crate) const SQRTF_STUB: u64 = 0x83c6_1d40;
-/// The routine the palette's loops are in (`animation.palette` at its +0x30, the loops' way out at +0x330).
+/// The routine the palette's loops are in (`animation.palette` at its +0x30, the loops' way out at +0x330; unwired: no
+/// site).
 pub(crate) const PALETTE_FN: u64 = 0x8150_0200;
 
 // ---- the code each wired piece stands in for (`native_hook::Stock`: a patched byte runs the piece lifted) ----

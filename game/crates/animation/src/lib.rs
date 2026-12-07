@@ -8,9 +8,9 @@
 //! |---|---|---|---|
 //! | blend | `f_814f6c60` | one bone's animation result added, weighted, into its blended record (rotation as three angles) | unwired ([`rotations`]) |
 //! | blend quat | `f_814f7080` | the same, the rotation a quaternion or three angles | unwired ([`rotations`]) |
-//! | rotation rows | `f_814f5430` | one bone's rotation as the three rows of its local matrix | entry, can return ([`rotations`]) |
+//! | rotation rows | `f_814f5430` | one bone's rotation as the three rows of its local matrix | unwired ([`rotations`]) |
 //! | curves | `f_814f0620` | one bone's animation curves at a frame: each value, each curve's cache record | unwired ([`curves`]) |
-//! | palette | the two loops of `f_81500200` | a model's skinning matrix palette | a jump over the loops ([`palette`]) |
+//! | palette | the two loops of `f_81500200` | a model's skinning matrix palette | unwired ([`palette`]) |
 //! | world | `f_81501180` | the bones' world matrices from their parents | unwired ([`world`]) |
 //! | bones | `f_814f9460` | the bones' blended records to their local matrices | entry, can return ([`bones`]) |
 //!
@@ -20,9 +20,10 @@
 //! native-animation/README.md says how that was found, routine by routine). The palette's loops: the palette, and x10,
 //! the one register the rest of `f_81500200` reads of what the loops leave.
 //!
-//! Each wired hook is a hook site (docs/dev/reference/hooks.md): the `animation.*` rows of `game/sites/sites.toml`. The
-//! callbacks are engine callbacks ([`callbacks`], installed at start by `game_core::engine`); `animation.paletteEnd`, at
-//! the loops' way out, gets its own only in check mode.
+//! Each wired hook is a hook site (docs/dev/reference/hooks.md): the `animation.*` rows of `game/sites/sites.toml` (one
+//! since #2235: the bone matrices). The callbacks are engine callbacks ([`callbacks`], installed at start by
+//! `game_core::engine`). An unwired piece has no site and no callback; its hook is run by the tests alone (the
+//! palette's, a jump over the loops, with check mode's compare at their way out).
 //!
 //! A wired piece answers only where its code is the game's own: no ExeFS patch of the build writes a byte of its
 //! routine or of the routines its kernel computes in place of calling them (`native_hook::Stock`, asked on the piece's
@@ -61,7 +62,7 @@ mod world;
 
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
-use game_sites::{SiteCx, SiteFn, SiteId};
+use game_sites::{SiteCx, SiteFn};
 use host_sys::ctx::Ctx;
 
 /// How the animation runs (`HOS_NATIVE_ANIMATION`).
@@ -74,7 +75,8 @@ const SWITCH: &str = "HOS_NATIVE_ANIMATION";
 static MODE: AtomicU8 = AtomicU8::new(0xff);
 const UNLOGGED: u8 = 0x80;
 
-/// Whether check mode's compare at the palette loops' way out has no site in this build (said in the start line).
+/// Whether check mode's compare at the palette loops' way out has no site (the palette is unwired: no site of it is
+/// placed, and its hook is run by the tests alone, which set this).
 static END_MISSING: AtomicU8 = AtomicU8::new(0);
 
 fn read_mode() -> Mode {
@@ -122,11 +124,6 @@ fn mode_at_call() -> Mode {
                     ", on by default; =0 runs it lifted"
                 }
             ));
-            if mode == Mode::Check && END_MISSING.load(Relaxed) != 0 {
-                host_sys::log::info(
-                    "animation: this build places no animation.paletteEnd: the palette loops' answers are not compared",
-                );
-            }
         }
     }
     mode_of(m)
@@ -134,8 +131,7 @@ fn mode_at_call() -> Mode {
 
 /// The animation's engine callbacks, by site: none with `HOS_NATIVE_ANIMATION=0`, and none in a game build other than
 /// the one whose addresses `layout.rs` names (the site rows may find these routines in another build; the hooks'
-/// table cells, evaluators and entries are e0f3ccfa's); the palette loops' way out (check mode's compare) only in check
-/// mode. Called once at start (`game_core::engine::install`).
+/// table cells, evaluators and entries are e0f3ccfa's). Called once at start (`game_core::engine::install`).
 #[must_use]
 pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
     let m = mode();
@@ -151,27 +147,13 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
         return v;
     }
     v.extend_from_slice(ENGINE);
-    if m == Mode::Check {
-        END_MISSING.store(u8::from(!end_placed()), Relaxed);
-        v.push(("animation.paletteEnd", palette::on_palette_end as SiteFn));
-    }
     v
 }
 
-/// Whether this build's lift placed check mode's compare at the palette loops' way out (the build's site table, not
-/// the row's presence in the host's).
-fn end_placed() -> bool {
-    SiteId::by_name("animation.paletteEnd").is_some()
-        && game_sites::placed_in_build("animation.paletteEnd") == Some(true)
-}
-
-/// The pieces that beat the lift. Unwired, slower than `main` @ `fe0f4577d`'s lift (#2235) in the offline bench, their
-/// kernels and hooks kept and tested: the two blends, the curves, the world matrices.
-const ENGINE: &[(&str, SiteFn)] = &[
-    ("animation.rotRows", rotations::on_rot_rows),
-    ("animation.palette", palette::on_palette),
-    ("animation.bones", bones::on_bones),
-];
+/// The pieces that beat the lift. Unwired, slower than `main` @ `fe0f4577d`'s lift (#2235), their kernels and hooks
+/// kept and tested: the two blends, the curves, the world matrices (the kernel alone, offline bench), the rotation rows
+/// and the palette's loops (the production hook).
+const ENGINE: &[(&str, SiteFn)] = &[("animation.bones", bones::on_bones)];
 
 /// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
 pub fn end() {
@@ -293,6 +275,7 @@ pub(crate) fn test_start(m: Mode) -> std::sync::MutexGuard<'static, ()> {
         code.forget();
     }
     MODE.store(m as u8, Relaxed);
+    END_MISSING.store(0, Relaxed);
     stats::reset();
     palette::PENDING.set(None);
     rotations::KERNELS.set(rotations::Kernels::REAL);

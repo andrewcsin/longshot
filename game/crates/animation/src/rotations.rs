@@ -294,7 +294,8 @@ pub(crate) fn on_blend_quat(cx: &mut SiteCx<'_, '_>) -> i32 {
     whole::hook::<BlendQuat>(cx)
 }
 
-/// `animation.rotRows` (entry, can return), first in `f_814f5430`.
+/// `animation.rotRows` (an entry that could return; unwired: no site), first in `f_814f5430`.
+#[cfg_attr(not(test), allow(dead_code, reason = "measured slower than the lift; kept for offline checks"))]
 pub(crate) fn on_rot_rows(cx: &mut SiteCx<'_, '_>) -> i32 {
     whole::hook::<RotRows>(cx)
 }

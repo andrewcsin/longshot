@@ -10,8 +10,11 @@
 //! written again before it is read, or reaches no reader (the call after the loops and the routine's callers write
 //! them first). So the hook stores the palette, sets x10 and answers non-zero: the lifted code goes on at the way out.
 //!
+//! Unwired since #2235 (slower than `main`'s lift in the production-hook timing): neither site is in the table and no
+//! callback is installed; the tests run these hooks directly.
+//!
 //! Check mode: the answer waits ([`PENDING`]), the lifted loops run, and at the way out (`animation.paletteEnd`, a
-//! `before` site installed only in check mode) everything the rest of the routine reads is compared with it: the
+//! `before` site, check mode's only) everything the rest of the routine reads is compared with it: the
 //! palette's bytes (the region from the object's matrix counts, at the call's buffer), x10, the callee-saved registers
 //! that pass through the loops unchanged (x19-x29, SP, the low halves of v8-v15), FPCR and FPSR. An answer whose way out never comes (a
 //! second entry first), or that has no way out to wait for (the build places no `animation.paletteEnd`), is counted as
@@ -139,7 +142,8 @@ fn answer(c: &Ctx, scratch: &mut [u8]) -> Result<(*mut u8, usize), Reason> {
     Ok((dest, n))
 }
 
-/// `animation.palette` (a jump to the loops' way out: non-zero, the loops done).
+/// `animation.palette` (a jump to the loops' way out: non-zero, the loops done; unwired: no site).
+#[cfg_attr(not(test), allow(dead_code, reason = "measured slower than the lift; kept for offline checks"))]
 pub(crate) fn on_palette(cx: &mut SiteCx<'_, '_>) -> i32 {
     let mode = crate::mode_at_call();
     if mode == Mode::Off {
@@ -218,7 +222,8 @@ fn check(c: *mut Ctx) {
 }
 
 /// `animation.paletteEnd` (check mode only): the waiting answer against the lifted loops' palette, x10, x19, x29, SP,
-/// FPCR and FPSR.
+/// FPCR and FPSR. (Unwired with the palette: no site.)
+#[cfg_attr(not(test), allow(dead_code, reason = "measured slower than the lift; kept for offline checks"))]
 pub(crate) fn on_palette_end(cx: &mut SiteCx<'_, '_>) -> i32 {
     let Some(want) = PENDING.take() else { return 0 };
     let got = Regs::of(cx);

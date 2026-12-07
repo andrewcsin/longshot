@@ -203,8 +203,7 @@ fn features() -> Vec<EngineCallback> {
     v.extend(cloth::callbacks().into_iter().map(|(site, f)| rust(site, f)));
     // ---- the software occlusion rasterizer on host code (HOS_NATIVE_OCC_RASTER: none when it is 0) ----
     v.extend(occ_raster::callbacks().into_iter().map(|(site, f)| rust(site, f)));
-    // ---- the skeletal animation maths on host kernels (HOS_NATIVE_ANIMATION: none when it is 0; the palette loops'
-    // compare in check mode) ----
+    // ---- the skeletal animation maths on host kernels (HOS_NATIVE_ANIMATION: none when it is 0) ----
     v.extend(animation::callbacks().into_iter().map(|(site, f)| rust(site, f)));
     v
 }

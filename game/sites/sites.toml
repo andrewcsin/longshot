@@ -762,58 +762,9 @@ builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c } 
 
 # The skeletal animation maths on host kernels with HOS_NATIVE_ANIMATION (game/crates/animation: its kernels/anim_*.c,
 # and the hooks in src/): a kernel does a routine of NintendoWare g3d's animation, or a stretch of one, with the game's
-# exact results, or declines and the lifted code runs it. The wired whole functions (the rotation rows, the bone
-# matrices) are entry sites; the palette's site jumps over its two loops when the host did them. The blends, the curves
-# and the world matrices are unwired (slower than the lift): they have no site. animation.paletteEnd at their way out is check mode's compare, its
-# callback installed only with HOS_NATIVE_ANIMATION=check.
-
-[[site]]
-name = "animation.rotRows"
-engine = "hos_site_animation_rot_rows"
-doc = "One bone's rotation is about to be turned into the three rows of its local matrix (x0 the rows, x1 the result); a callback that answers non-zero has done it (x0 = 1)"
-can_return = true
-shape = "data"
-thread = "worker"
-args = ["x0:ptr:rows", "x1:ptr:result"]
-# e0f3ccfa: one bone's rotation to the rows of its local matrix, f_814f5430 (through the converter slot from two
-# callers). The signature is its branch on the rotation's kind and its read of the quaternion; the guards, its reads of
-# the two coefficient cells and its first store of the rows.
-signature_offset = 0x8
-signature = "54000000/ff00001f 3dc00822"   # (the branch on the rotation's kind; the quaternion read)
-guards = [
-    { offset = 0x128, signature = "ad001404" },   # (the rows stored)
-    { offset = 0x1b8, signature = "f945f508" },   # (the sine coefficients' cell read)
-    { offset = 0x1d8, signature = "f945f908" },   # (the cosine coefficients' cell read)
-]
-builds.e0f3ccfa = { fn = "f_814f5430" }
-
-[[site]]
-name = "animation.palette"
-engine = "hos_site_animation_palette"
-doc = "A model's skinning palette is about to be built (x19 the model, x0 the palette's buffer): non-zero, the host built it"
-at = "jump"
-shape = "data"
-thread = "worker"
-args = ["x0:ptr:palette", "x19:ptr:model", "w20:i32:index"]
-# e0f3ccfa: the skinning matrix palette of f_81500200 (the render calc's model step): the site is right after the call
-# that returns the palette's buffer, before the two loops; the way on is their way out. The signature is the set-up's
-# keeping of the model and its index and the call just before the site (its result is the buffer); the guard, the way
-# out's read of x10, the one value the loops leave that the routine reads.
-signature_offset = 0x20
-signature = "aa0003f3 2a0103f4 9b292020 94000000/fc000000"   # (the model and its index kept; the call)
-guards = [
-    { offset = 0x334, signature = "8b0a0d54" },   # (the way out reads x10)
-]
-builds.e0f3ccfa = { fn = "f_81500200", offset = 0x30, to = 0x330 }   # (after the call) # (the loops' way out)
-
-[[site]]
-name = "animation.paletteEnd"
-engine = "hos_site_animation_palette_end"
-doc = "A model's skinning palette loops have ended (their way out)"
-at = "before"
-shape = "event"
-thread = "worker"
-builds.e0f3ccfa = { fn = "f_81500200", within = "animation.palette", offset = 0x330 }   # (the loops' way out)
+# exact results, or declines and the lifted code runs it. The one wired piece, the bone matrices, is an entry site. The
+# blends, the rotation rows, the curves, the palette's loops and the world matrices are unwired (slower than the lift):
+# they have no site.
 
 [[site]]
 name = "animation.bones"

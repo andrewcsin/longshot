@@ -63,7 +63,15 @@ const INPUTS: u64 = HEAP + 0x6100;
 const OUTPUTS: u64 = TOP + 0x2000;
 
 /// The pieces measured slower than `main`'s lift (#2235) and left unwired: their hooks are tested, not installed.
-const UNWIRED: [&str; 4] = ["animation.blend", "animation.blendQuat", "animation.curves", "animation.world"];
+const UNWIRED: [&str; 7] = [
+    "animation.blend",
+    "animation.blendQuat",
+    "animation.rotRows",
+    "animation.curves",
+    "animation.palette",
+    "animation.paletteEnd",
+    "animation.world",
+];
 
 /// The site's callback run on `c`, as the hook would.
 fn run(site: &str, c: &mut Ctx) -> i32 {
@@ -72,7 +80,10 @@ fn run(site: &str, c: &mut Ctx) -> i32 {
     let unwired: Option<game_sites::SiteFn> = match site {
         "animation.blend" => Some(rotations::on_blend),
         "animation.blendQuat" => Some(rotations::on_blend_quat),
+        "animation.rotRows" => Some(rotations::on_rot_rows),
         "animation.curves" => Some(curves::on_curves),
+        "animation.palette" => Some(palette::on_palette),
+        "animation.paletteEnd" => Some(palette::on_palette_end),
         "animation.world" => Some(world::on_world),
         _ => None,
     };
@@ -303,8 +314,7 @@ fn the_switch_decides_the_callbacks() {
     assert!(crate::callbacks().is_empty(), "HOS_NATIVE_ANIMATION=0: no hook");
     crate::MODE.store(Mode::On as u8, Relaxed);
     let on: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
-    assert!(!on.contains(&"animation.paletteEnd"), "the way out only in check mode");
-    assert_eq!(on, ["animation.rotRows", "animation.palette", "animation.bones"]);
+    assert_eq!(on, ["animation.bones"]);
     // the unwired pieces (slower than the lift): no callback, no site
     for site in UNWIRED {
         assert!(SiteId::by_name(site).is_none(), "{site}: unwired, no site");
@@ -316,7 +326,7 @@ fn the_switch_decides_the_callbacks() {
     table.sort_unstable();
     check.sort_unstable();
     assert_eq!(table, check);
-    assert_eq!(crate::END_MISSING.load(Relaxed), 0);
+    assert_eq!(check, ["animation.bones"], "check mode installs no compare of an unwired piece");
 }
 
 #[test]
@@ -906,8 +916,7 @@ fn a_build_without_the_way_out_compares_nothing_there() {
     // (a build of these addresses whose lift placed no way out: as the start found it)
     crate::END_MISSING.store(1, Relaxed);
     let mut c = palette_call();
-    let id = SiteId::by_name("animation.palette").expect("a site of the table");
-    assert_eq!(Handler::Fn(palette::on_palette).run_for_test(id, &mut c), 0);
+    assert_eq!(run("animation.palette", &mut c), 0);
     let s = |x| stats::total(Piece::Palette, x);
     assert_eq!((s(S::Native), s(S::Unchecked), s(S::Pending)), (1, 1, 0));
     assert!(palette::PENDING.with_borrow(Option::is_none));
@@ -1066,7 +1075,7 @@ fn another_game_build_installs_no_hook() {
     fake::set_build("test", "0123456789abcdef0123456789abcdef01234567");
     assert!(crate::callbacks().is_empty(), "the addresses are e0f3ccfa's");
     fake::set_build("test", crate::layout::BUILD);
-    assert_eq!(crate::callbacks().len(), 3);
+    assert_eq!(crate::callbacks().len(), 1);
 }
 
 #[test]
@@ -1147,9 +1156,9 @@ fn world_call_regs() -> Ctx {
     c
 }
 
-/// A hooked piece's call (the three wired pieces, and the curves and the world matrices: unwired, their hooks kept for
-/// these tests, run as [`run`] runs them): its site, the call's set-up, its code, the bytes it may write, and whether its kernel needs
-/// FMA to answer.
+/// A hooked piece's call (the bone matrices, wired, and the rotation rows, the curves, the palette and the world
+/// matrices: unwired, their hooks kept for these tests, run as [`run`] runs them): its site, the call's set-up, its
+/// code, the bytes it may write, and whether its kernel needs FMA to answer.
 struct Hooked {
     site: &'static str,
     call: fn() -> Ctx,

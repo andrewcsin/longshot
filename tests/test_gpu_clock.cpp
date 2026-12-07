@@ -822,6 +822,21 @@ int main() {
                    io.unreads == 1 && !io.theirs_n && io.changed_to == std::vector<unsigned>{PEAK, STANDARD},
                "worker: the peak held, its own level read after an unread one: still ours, the standard made at the next tick");
     }
+    {   // (the peak held, the level unread at the standard's try and at the next tick, then the peak's own: the rule goes
+        // on through both, said once, the standard made at the tick after)
+        FakeIo io;
+        Worker<FakeIo> wk(io, STANDARD);
+        bool on = true;
+        while (on && io.asked.empty() && io.t < 10 * s) on = tick(wk, 0.12);   // (the peak at 4.5 s)
+        io.lvl = nullptr;
+        while (on && io.reads < 3 && io.t < 40 * s) on = tick(wk, 0.12);   // (unread at 34.5 s and 35 s)
+        const int64_t second = io.t;
+        io.lvl = "profile_peak";
+        while (on && io.asked.size() < 2 && io.t < 60 * s) on = tick(wk, 0.12);
+        expect(second == 35'000'000'000 && on && io.unreads == 1 && !io.theirs_n &&
+                   io.asked.size() == 2 && io.asked[1] == std::make_pair(int64_t(35'500'000'000), unsigned(STANDARD)),
+               "worker: the peak held, two unread levels in a row, then its own: the rule goes on, the standard made at 35.5 s");
+    }
     // (no thread for the rule: the start's standard is not left without it)
     {
         FakeIo io;
@@ -859,6 +874,13 @@ int main() {
         start(rt, deck);
         expect(rt.calls == "nlrfcsh" && rt.asked == PEAK && rt.adapted == NONE,
                "start with the render thread: the peak held, no rule's thread");
+        Facts adaptive = deck;
+        adaptive.env = "adaptive";
+        FakeStart asked_rt;
+        asked_rt.rt = true;
+        start(asked_rt, adaptive);
+        expect(asked_rt.calls == "nlrfcsh" && asked_rt.asked == PEAK && asked_rt.adapted == NONE,
+               "start, RX_VK_GPU_CLOCK=adaptive with the render thread: the peak held, no rule's thread");
         FakeStart chosen;
         chosen.lvl = "manual";
         start(chosen, deck);

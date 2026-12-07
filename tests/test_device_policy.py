@@ -1036,7 +1036,8 @@ def check_source():
     ):
         text = sources.setdefault(path, (VK / path).read_text(encoding="utf-8"))
         body = block(text, marker)
-        code = "".join(re.sub(r"/\*.*?\*/|//[^\n]*", " ", body, flags=re.S).split())   # (comments and spaces out)
+        code = re.sub(r"\\[ \t\v\f]*\r?\n", "", body)   # (line splices joined first, as the compiler reads)
+        code = "".join(re.sub(r"/\*.*?\*/|//[^\n]*", " ", code, flags=re.S).split())   # (then comments and spaces out)
         for need in needs:
             if "".join(need.split()) not in code:   # (as code: a row commented out is not there)
                 raise SystemExit("FAIL: %s: %s no longer has %s" % (path, marker.split("(")[0].split()[-1], need))

@@ -1559,7 +1559,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bodys_write_reads_only_the_half_it_keeps_and_sets_both_halves_in_one_call() {
+    fn a_bodys_write_checks_only_the_half_it_keeps_and_sets_both_halves_in_one_call() {
         let h = Handle { id: 1, generation: 1 };
         let target = WriteTarget::Listed(h);
         let yaw90 = [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0];

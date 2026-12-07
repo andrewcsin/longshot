@@ -1052,9 +1052,10 @@ pub fn source_kind(parts: &HitParts, source: &HitSource) -> Option<SourceKind> {
 }
 
 /// Who dealt a blow or a shot (`player` or `other`) from its source as [`link_source`] read it: Link's when its owner
-/// is Link, another's when its owner is another actor, or when the game names no attacker (`no_attacker`: the link is
-/// empty, [`link_empty`]); unknown when the source or its owner cannot be read (a link set but stale, being deleted or
-/// unreadable). Pure.
+/// is Link, another's when its owner is another actor, or when the game names no attacker (`no_attacker`, as the
+/// caller decides it: a block's link is [`Linked::Empty`] from [`link_state`], its id all ones or no handle; the
+/// damage's write tests the id alone, [`link_empty`], as #3267 settled); unknown when the source or its owner cannot
+/// be read (a link set but stale, being deleted or unreadable). Pure.
 #[must_use]
 pub fn blow_kind(source: &HitSource, no_attacker: bool) -> Option<SourceKind> {
     let player = flags::hash(layout::PLAYER_NAME.as_bytes());

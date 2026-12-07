@@ -15,6 +15,7 @@
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <psapi.h>   /* (K32GetProcessMemoryInfo: Windows', or host/posix's from /proc/self/status) */
 #ifndef _WIN32
 #include <dlfcn.h>
 #include <execinfo.h>
@@ -1046,21 +1047,20 @@ static uint64_t guest_resident(uint64_t lo, uint64_t hi) {
     static WsEx *ws;
     enum { BATCH = 65536 };
     if (!fn) fn = (Fn)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32QueryWorkingSetEx");
-    if (!fn || (!ws && !(ws = (WsEx *)malloc(BATCH * sizeof *ws)))) return 0;
+    if (!fn || (!ws && !(ws = (WsEx *)malloc(BATCH * sizeof *ws)))) return UINT64_MAX;   /* (not known: n/a) */
     uint64_t resident = 0;
     for (uint64_t a = lo & ~0xFFFULL; a < hi;) {
         DWORD n = 0;
         for (; n < BATCH && a < hi; n++, a += 0x1000) ws[n].va = GP(a), ws[n].attributes = 0;
-        if (!fn(GetCurrentProcess(), ws, n * (DWORD)sizeof *ws)) break;
+        if (!fn(GetCurrentProcess(), ws, n * (DWORD)sizeof *ws)) return UINT64_MAX;
         for (DWORD i = 0; i < n; i++) resident += (ws[i].attributes & 1) ? 0x1000 : 0;
     }
     return resident;
 }
-#endif
-/* (with the renderer's mem: lines) HOS_MEM_MAP=1: how much of the guest window is committed, and of that (the map-change proposal
-   02's step 1) the heap's, with its resident part on Windows, the address regions' and the rest's (the image, the mapped pages,
-   the system's) */
-void hos_memory_map_log(void) {
+/* (with the host's mem: line, Windows) HOS_MEM_MAP=1: how much of the guest window is committed, and of that (the map-change
+   proposal 02's step 1) the heap's, with its resident part, the address regions' and the rest's (the image, the mapped pages,
+   the system's); then the largest private allocations outside it */
+static void memory_map_log(void) {
     static int on = -1;
     if (on < 0) on = env_on("HOS_MEM_MAP");
     if (!on) return;
@@ -1077,6 +1077,7 @@ void hos_memory_map_log(void) {
     }
     const uint64_t heap_lo = HOS_HEAP_BASE, heap_hi = HOS_HEAP_BASE + hos_heap_size;
     uint64_t committed = 0, regions = 0, heap = 0, heap_resident = 0, in_regions = 0;
+    int resident_lost = 0;   /* (a query refused: n/a, not a part) */
     for (uint64_t a = 0; a < HOS_GUEST_SPACE;) {
         MEMORY_BASIC_INFORMATION m;
         if (!VirtualQuery(GP(a), &m, sizeof m)) break;
@@ -1086,9 +1087,9 @@ void hos_memory_map_log(void) {
             const uint64_t hl = start > heap_lo ? start : heap_lo, hh = end < heap_hi ? end : heap_hi;
             if (hh > hl) {
                 heap += hh - hl;
-#ifdef _WIN32
-                heap_resident += guest_resident(hl, hh);
-#endif
+                const uint64_t r = guest_resident(hl, hh);
+                if (r == UINT64_MAX) resident_lost = 1;
+                else heap_resident += r;
             }
             for (int i = 0; i < nr; i++) {
                 const uint64_t rl = start > listed[i][0] ? start : listed[i][0], rh = end < listed[i][1] ? end : listed[i][1];
@@ -1098,11 +1099,7 @@ void hos_memory_map_log(void) {
         a = end > a ? end : a + 0x1000;
     }
     char resident[32] = "n/a";
-#ifndef _WIN32
-    (void)heap_resident;   /* (Windows alone counts it) */
-#else
-    snprintf(resident, sizeof resident, "%llu MB", (unsigned long long)(heap_resident >> 20));
-#endif
+    if (!resident_lost) snprintf(resident, sizeof resident, "%llu MB", (unsigned long long)(heap_resident >> 20));
     const uint64_t known = heap + in_regions;
     hos_log("mem: guest window %llu MB committed in %llu regions: the heap %llu MB (resident %s), the address regions %llu MB "
             "(%d), the rest %llu MB", (unsigned long long)(committed >> 20), (unsigned long long)regions,
@@ -1141,17 +1138,22 @@ void hos_memory_map_log(void) {
 static volatile LONG map_walking;
 static DWORD WINAPI map_walk(LPVOID unused) {
     (void)unused;
-    hos_memory_map_log();
+    memory_map_log();
     InterlockedExchange(&map_walking, 0);
     return 0;
 }
+#endif
 void hos_memory_map_log_async(void) {
     static int on = -1;
     if (on < 0) on = env_on("HOS_MEM_MAP");
+#ifdef _WIN32
     if (!on || InterlockedCompareExchange(&map_walking, 1, 0) != 0) return;
     HANDLE t = CreateThread(NULL, 0, map_walk, NULL, 0, NULL);
     if (t) CloseHandle(t);
     else InterlockedExchange(&map_walking, 0);
+#else
+    if (on == 1) on = 2, hos_log("mem: HOS_MEM_MAP: the guest window's walk is Windows' alone");
+#endif
 }
 /* (longshot, the map-change proposal 03's step 1f) The host's memory line at a load's edge (the renderer's load_frame, through
    MkwVkHost mem_report, right after its own vk: line) and on the way out of memory: what the game has mapped, and the
@@ -1163,16 +1165,22 @@ void hos_mem_report(const char *why) {
     const uint64_t touched = (uint64_t)InterlockedAdd64(&touch_commits, 0), regions = hos_region_bytes();
     hos_process_memory(&priv, &ws);
     unsigned long long avail = 0, total = 0, left = 0;   /* (MB: RAM available and in all, commit left: RAM and page file; on
-                                                            Linux free RAM and buffers, and that and free swap) */
+                                                            Linux MemAvailable, and that and free swap, as the renderer's) */
 #ifdef _WIN32
     MEMORYSTATUSEX m = {.dwLength = sizeof m};
     if (GlobalMemoryStatusEx(&m)) avail = m.ullAvailPhys >> 20, total = m.ullTotalPhys >> 20, left = m.ullAvailPageFile >> 20;
 #else
-    struct sysinfo si;
-    if (!sysinfo(&si)) {
-        avail = ((unsigned long long)si.freeram + si.bufferram) * si.mem_unit >> 20;
-        total = (unsigned long long)si.totalram * si.mem_unit >> 20;
-        left = ((unsigned long long)si.freeram + si.bufferram + si.freeswap) * si.mem_unit >> 20;
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (f) {
+        char line[128];
+        unsigned long long kb, swap = 0;
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "MemTotal: %llu", &kb) == 1) total = kb >> 10;
+            else if (sscanf(line, "MemAvailable: %llu", &kb) == 1) avail = kb >> 10;
+            else if (sscanf(line, "SwapFree: %llu", &kb) == 1) swap = kb >> 10;
+        }
+        fclose(f);
+        left = avail + swap;
     }
 #endif
     hos_log("mem: at %s: the game's mapped pages %llu MB (peak %llu), heap %llu MB, address regions %llu MB; committed on first "
@@ -1188,19 +1196,11 @@ void hos_host_thread_register_self(const char *name) {   /* (hos_prof.c: names f
     wchar_t w[64];
     if (MultiByteToWideChar(CP_UTF8, 0, name, -1, w, 64)) SetThreadDescription(GetCurrentThread(), w);
 }
-void hos_process_memory(uint64_t *private_bytes, uint64_t *working_set) {
-    typedef struct {
-        DWORD cb, PageFaultCount;
-        SIZE_T PeakWorkingSetSize, WorkingSetSize, QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage,
-            QuotaPeakNonPagedPoolUsage, QuotaNonPagedPoolUsage, PagefileUsage, PeakPagefileUsage, PrivateUsage;
-    } Counters;
-    typedef BOOL(WINAPI * Fn)(HANDLE, Counters *, DWORD);
-    static Fn fn;
-    if (!fn) fn = (Fn)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "K32GetProcessMemoryInfo");
-    Counters m;
+void hos_process_memory(uint64_t *private_bytes, uint64_t *working_set) {   /* (Linux: the resident set, its anonymous part) */
+    PROCESS_MEMORY_COUNTERS_EX m;
     memset(&m, 0, sizeof m);
     m.cb = sizeof m;
-    if (!fn || !fn(GetCurrentProcess(), &m, sizeof m)) memset(&m, 0, sizeof m);
+    if (!K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&m, sizeof m)) memset(&m, 0, sizeof m);
     *private_bytes = m.PrivateUsage;
     *working_set = m.WorkingSetSize;
 }

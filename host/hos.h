@@ -101,8 +101,8 @@ void *hos_xmalloc(size_t size, const char *what);
 void *hos_xcalloc(size_t count, size_t size, const char *what);
 void *hos_xrealloc(void *old, size_t size, const char *what);
 void hos_out_of_memory(int wait);
-/* (hos_mem.c, longshot) the memory line at a load's edge or on the way out of memory: the game's mapped pages and their peak,
-   RAM, commit, the process's private memory and working set; with HOS_MEM_MAP=1 the guest window's map after it, walked on
+/* (mkw_glue.c, longshot) the memory line at a load's edge or on the way out of memory: the game's mapped pages and their peak,
+   RAM, commit, the process's private memory and working set; with HOS_MEM_MAP=1 on Windows the guest window's map after it, walked on
    a thread of its own (mkw_glue.c hos_memory_map_log_async). None of hos_mem.c's locks taken: a path holding one may call
    it; the line takes the log's lock, as any line does */
 void hos_mem_report(const char *why);

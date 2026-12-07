@@ -647,12 +647,12 @@ struct WaitTimed {
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
     }
 };
-/// The timeout's line (8 at most): who waited, and on the queue's timeline how far its submissions had got (sent: a value past
+/// The timeout's line (8 at most of each timeline's, as before): who waited, and on the queue's timeline how far its submissions had got (sent: a value past
 /// it was never submitted, so no wait could have reached it); whether a map load or its arrival was under way
 void wait_timed_out(uint64_t v, WaitWho who, bool queue) {
     st_tw_out[(size_t)who].fetch_add(1, std::memory_order_relaxed);
-    static std::atomic<int> logged{0};
-    if (logged++ >= 8) return;
+    static std::atomic<int> logged[2];
+    if (logged[queue]++ >= 8) return;
     char sent[64] = "";
     if (queue) {
         const uint64_t s = vk_timeline_sent();

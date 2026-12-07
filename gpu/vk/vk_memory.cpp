@@ -274,7 +274,8 @@ struct ImportTimed {   // (import_pool's driver work, from the hold's check to i
     }
 };
 /// (longshot, the map-change proposal 03's step 1e) An import the driver refused for want of memory, the first: the host's memory
-/// line (the renderer's figures are the presenting thread's; this is any renderer thread, with pools_mu held)
+/// line (the renderer's figures are the presenting thread's; this is the thread that imported: pool_lookup's, the background
+/// importer's, the mirror trim's)
 void import_refused_figures() {
     if (import_result != VK_ERROR_OUT_OF_HOST_MEMORY && import_result != VK_ERROR_OUT_OF_DEVICE_MEMORY) return;
     static std::atomic<bool> said{false};
@@ -4532,6 +4533,7 @@ void bg_main() {
         }
         Pool p;
         const bool ok = import_pool(r.first, r.second, p);
+        if (!ok) import_refused_figures();
         std::lock_guard lk(bg_mu);
         p.prefetched = true;
         if (ok) bg_ready.push_back({r.first, p}), st_bg_imports++;
@@ -7173,6 +7175,7 @@ bool mirrors_trim() {   // (pools_mu held; true when one was trimmed: its parts 
     for (const mirror_trim::Range& r : pick_parts) {   // (all of them first: one that fails leaves everything as it was)
         Pool np;
         if (!import_pool(r.lo, r.hi, np)) {
+            import_refused_figures();
             for (Pool& m : made) {
                 destroy_import_buffer(m.buffer);
                 vkFreeMemory(dev.device, m.memory, nullptr);

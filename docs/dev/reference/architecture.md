@@ -411,17 +411,19 @@ A wait on the GPU for guest memory's write-back (`vk_timeline_wait`) says who wa
 `never submitted` when the value is past them) and `in a load`; every 600 takes a line gives the waits by who waited:
 
 ```
-vk: a capture's wait for write-back <v> timed out (done <v>; by <who>, sent <v>[, never submitted][, in a load])
+vk: a capture's wait for write-back <v> timed out (done <v>; by <who>, sent <v>[, never submitted]|, on the recordings' timeline[, in a load])
 vk: timeline waits for write-back (600 takes): <who> <n> (<ms> ms[, <n> timed out]), ...
 ```
 
 After each of these, the host's own line (`mem_report` on `MkwVkHost`, `host/mkw_glue.c`'s `hos_mem_report`) gives what
-the game has mapped; it is also said on the way out of memory, before the notice. The first refusal for want of memory of
-each kind says the figures too: a submit or a pipeline refused (`vk: memory at a submit refused for want of memory: ...`,
-the pools' line and the host's), an import or a C++ allocation refused (the host's line, which reads counters only). With `HOS_MEM_MAP=1` the guest window's
-map follows it, walked on a thread of its own (it takes seconds): what is committed of the heap (and how much of that is
-resident, on Windows), of the address regions and of the rest. `committed on first touch` is the heap's memory the game
-touched (64 KB at a time, never given back), so far:
+the game has mapped; it is also said on the way out of memory, before the notice. The first refusal for want of memory
+of each kind says the figures too: a submit or a pipeline refused (`vk: memory at a submit refused for want of memory:
+...`, the pools' line and the host's), an import or a C++ allocation refused (the host's line, which reads counters
+only). With `HOS_MEM_MAP=1`, on Windows, the guest window's map follows it, walked on a thread of its own (it takes
+seconds): what is committed of the heap (and how much of that is resident), of the address regions and of the rest, and
+the largest private allocations outside it. On Linux RAM available is `MemAvailable`, and commit left that and
+`SwapFree`, as in the renderer's line. `committed on first touch` is the heap's memory the game touched (64 KB at a
+time, never given back), so far:
 
 ```
 mem: at load <n> start|running|end|arrival's end: the game's mapped pages <MB> MB (peak <MB>), heap <MB> MB, address regions <MB> MB; committed on first touch <MB> MB; RAM <available> of <total> MB available, commit <MB> left; private <MB>, working set <MB>

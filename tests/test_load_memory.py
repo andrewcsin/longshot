@@ -85,7 +85,10 @@ def check_source():
     glue = (ROOT / "host/mkw_glue.c").read_text(encoding="utf-8")
     need("host/mkw_glue.c: hos_mem_report()", block(glue, "void hos_mem_report(const char *why) {"), [
         "hos_mem_mapped_bytes(&mapped, &peak);", "hos_process_memory(&priv, &ws);", "hos_memory_map_log_async();",
-        "InterlockedAdd64(&touch_commits, 0)", "hos_region_bytes()"])
+        "InterlockedAdd64(&touch_commits, 0)", "hos_region_bytes()", 'sscanf(line, "MemAvailable: %llu", &kb)', "left = avail + swap;"])
+    # (the process's figures from the call itself: host/posix/psapi.h answers it on Linux, a lookup by name found nothing there)
+    need("host/mkw_glue.c: hos_process_memory()", block(glue, "void hos_process_memory(uint64_t *private_bytes, uint64_t *working_set) {"), [
+        "K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&m, sizeof m)", "*private_bytes = m.PrivateUsage;"])
     # (the first-touch commits counted where the handler commits, at once or after the wait at the limit: proposal 02, step 1)
     if block(glue, "static LONG CALLBACK commit_on_touch(EXCEPTION_POINTERS *info) {").count("InterlockedIncrement64(&touch_commits);") != 2:
         raise SystemExit("host/mkw_glue.c: commit_on_touch() no longer counts both of its commits")
@@ -103,11 +106,16 @@ def check_source():
         "import_result != VK_ERROR_OUT_OF_HOST_MEMORY && import_result != VK_ERROR_OUT_OF_DEVICE_MEMORY",
         'host->mem_report("an import refused for want of memory");'])
     need("vk_memory.cpp: pool_lookup()", lookup, ["const int64_t refused = ++st_imports_refused;\n                import_refused_figures();"])
+    need("vk_memory.cpp: bg_main()", block(mem, "void bg_main() {"), ["if (!ok) import_refused_figures();"])
+    need("vk_memory.cpp", mem, ["if (!import_pool(r.lo, r.hi, np)) {\n            import_refused_figures();"])
+    need("vk_replay.cpp: wait_timed_out()", block((ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8"),
+                                                  "void wait_timed_out(uint64_t v, WaitWho who, bool queue) {"),
+         ["if (logged[queue]++ >= 8) return;"])
     need("vk_main.cpp: new_refused()", block((ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8"), "void new_refused() {"), [
         'if (!n && host && host->mem_report) host->mem_report("a C++ allocation refused");'])
     # (HOS_MEM_MAP's walk: the heap, with its resident part on Windows, the address regions and the rest)
-    need("host/mkw_glue.c: hos_memory_map_log()", block(glue, "void hos_memory_map_log(void) {"), [
-        "int nr = hos_regions(listed, cap);", "heap_resident += guest_resident(hl, hh);", "in_regions += rh - rl;"])
+    need("host/mkw_glue.c: memory_map_log()", block(glue, "static void memory_map_log(void) {"), [
+        "int nr = hos_regions(listed, cap);", "if (r == UINT64_MAX) resident_lost = 1;", "in_regions += rh - rl;"])
     need("host/mkw_glue.c: guest_resident()", block(glue, "static uint64_t guest_resident(uint64_t lo, uint64_t hi) {"), [
         '"K32QueryWorkingSetEx"', "resident += (ws[i].attributes & 1) ? 0x1000 : 0;"])
     need("host/hos_mem.c: hos_mem_mapped_bytes()", block((ROOT / "host/hos_mem.c").read_text(encoding="utf-8"),

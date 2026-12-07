@@ -46,6 +46,9 @@ fixture replays the queue when a case says, as the render thread does behind the
   - unheld: HOS_NVN_DEFER_COPY=0, the arrays rewritten while the first submission waits: the second rewrites the recording in
     place without holding it, so after its push it does not read the recording's mark (counted by the fixture): a release once
     the replay passed both could have let it go, as on main, where the push is a submit's last access.
+  - unheld-twice: HOS_NVN_DEFER_COPY=0, the arrays rewritten while the first submission waits, then one submission names the
+    recording twice: the first rewrites it in place without holding it, the second then finds the arrays it has and holds it.
+    The submission marks it at that second one, so no token stays on it (a released recording would be kept forever).
   - twice: one submission names the recording twice; right after its push the replay passes it and the game releases the
     recording. The submission marks the recording at its first only: a second compare-and-swap of its mark, which then holds no
     token (counted by the fixture), could come after a walk of the dead list had let it go.
@@ -76,7 +79,8 @@ Broken builds, one per change, each must fail its case: a recording another subm
 (concurrent-same); the submit's lock left out (concurrent-write); how far the replay is read under that lock (resubmit); a
 game's recording let go at its release's after alone (release-held, release-submitting, release-pushed); a dead recording whose
 mark had not settled looked at again only once the replay moves (release-pushed); a recording twice in a submission marked at
-both (twice); a recording rewritten in place without its token marked (unheld); the copies not let go at a submission that makes one (concurrent); the inlined bind charged its
+both (twice); a recording rewritten in place without its token marked (unheld); an earlier occurrence rewritten in place
+without its token taken for the marked one (unheld-twice); the copies not let go at a submission that makes one (concurrent); the inlined bind charged its
 whole record (inline); a first submit's binds not resolved (first); every handle's recording marked, a copy's too (settle); a copy's submission marking its recording (copied); a held mark read as outstanding while anything is held (held-settle) or as the last flush's (held-behind); the bind after a release not noted, let go while still
 bound, or kept after a null bind (program-released); a program bound at its release not noted, or a null bind not recorded
 (program); a program bound on a game queue's state not counted (program-queue). The present's call of release_rebound is checked in the source.
@@ -584,6 +588,18 @@ int main(int argc, char **argv) {
         if (!fails) std::printf("PASS: %s: a recording rewritten in place without its token is not read after the push\n", k);
         return fails ? 1 : 0;
     }
+    if (!std::strcmp(k, "unheld-twice")) {   // (HOS_NVN_DEFER_COPY=0: twice in one submission, the first not held)
+        fx_arrays(1);
+        const uint64_t r = fx_recording();
+        fx_submit(r);
+        fx_arrays(2);
+        fx_submit_twice(r);   // (the first rewrites it in place, not held; the second finds those arrays and holds it)
+        CHECK(fx_pushed == 2, "FAIL: %llu submissions pushed, not 2", (unsigned long long)fx_pushed);
+        CHECK(fx_mark(r) == 2, "FAIL: own: the recording's mark is %#llx after a submission that held it at its second "
+              "occurrence, its push (2) wanted: a token left on it keeps the recording once released", (unsigned long long)fx_mark(r));
+        if (!fails) std::printf("PASS: %s: the occurrence that holds the recording marks it\n", k);
+        return fails ? 1 : 0;
+    }
     if (!std::strcmp(k, "twice")) {   // (one submission names the recording twice; released right after the push)
         static uint64_t r;
         fx_arrays(1);
@@ -858,6 +874,7 @@ CASES = [
     ("release-pushed", {}, True, None, None),
     ("twice", {}, True, None, None),
     ("unheld", {"HOS_NVN_DEFER_COPY": "0"}, True, "submitted again", None),
+    ("unheld-twice", {"HOS_NVN_DEFER_COPY": "0"}, True, "submitted again", None),
     ("inline", {}, True, None, None),
     ("inline", {"HOS_NVN_PROG_COPY": "0"}, True, None, None),
 ]
@@ -874,6 +891,7 @@ BROKEN = [
      ["release-held", "release-submitting", "release-pushed"]),
     ("const uint64_t again = at == ~0ull ? done : at;", "const uint64_t again = at == ~0ull ? done + 1 : at;", ["release-pushed"]),
     ("if (!first) continue;", "(void)first;", ["twice"]),
+    ("first &= made[j] || own[j] != own[i];", "first &= made[j] == 1 || own[j] != own[i];", ["unheld-twice"]),
     ("        *made = 2;\n", "", ["unheld"]),
     ("        if (made[i]) continue;   /* (a copy's, or not held: its recording is not read again after the push) */\n", "",
      ["copied", "unheld"]),

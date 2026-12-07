@@ -1123,7 +1123,6 @@ void occ_reap_freeing() {
         }
     }
 }
-bool occ_part_in_open_burst(uint64_t part);
 void occ_collect() {
     if (!occ_pool) return;
     occ_reap_freeing();
@@ -1162,7 +1161,6 @@ void occ_collect() {
     size_t ready = 0;
     for (size_t r = 0; r < span; r++) {
         const OccReport& o = occ_pending[r];
-        if (occ_part_in_open_burst(o.part)) break;
         const uint64_t from = o.first - first, to = from + o.n;
         bool all = true;
         for (uint64_t i = from; i < to && all; i++) all = got[2 * i + 1] != 0;
@@ -1337,8 +1335,8 @@ void occ_take(NvnState& s, DrawArgs& da) {
 }
 
 /// The next recording slot, begun, for the submission that will signal value
-Recording& begin_recording(uint64_t value, bool collect_occ = true) {
-    if (collect_occ) occ_collect();
+Recording& begin_recording(uint64_t value) {
+    occ_collect();
     Recording& r = recordings[recording_index];
     recording_index = (recording_index + 1) % kRecordings;
     if (r.value) {
@@ -1771,7 +1769,7 @@ void submit_engine_with_mirrors(engine::EngList* l, uint64_t value, bool signal,
     ReplayStream& rs = rstream();
     rs.rec_value_now = value;
     rs.ub_first_of_recording = rs.ub_updates.size();
-    Recording& r = begin_recording(value, false);
+    Recording& r = begin_recording(value);
     memory_begin_submission();
     memory_gpu_writes_begin();
     memory_eng_sync_mirrors(l->mirror_binds);
@@ -3358,11 +3356,9 @@ void log_order_stats() {
 // ~8 a frame. The burst's recording is tagged with the newest value among them (what is used in it is kept until
 // that one is done; the timeline is signalled at its end as far as allowed, as for any). ----
 bool burst_open = false;
-uint64_t burst_start_part = 0;
 uint64_t burst_value = 0;
 void burst_begin(uint64_t value) {
     burst_open = !dump_on();
-    burst_start_part = rec_part_next;
     burst_value = value;
     for (const auto& [queue, q] : qruns) {
         if (q.waiting) burst_value = std::max(burst_value, q.value);
@@ -3383,7 +3379,6 @@ void burst_end() {
     // equal, took no look, and read the page table before the burst's recording had noted its pages: found by mooki000)
     if (ev_looked_any) ev_cpu_settled.store(ev_looked, std::memory_order_release), ev_looked_any = false;
 }
-bool occ_part_in_open_burst(uint64_t part) { return burst_open && part > burst_start_part; }
 
 void rb_span_begin(uint64_t value, uint64_t part);   // (RX_VK_LOG_RB_WRITERS: below, with the readback's)
 void rb_span_end(uint64_t value, uint64_t part);
@@ -6460,7 +6455,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         present_shown_wait = game_wait;
         rstream().rec_value_now = value;
         rstream().ub_first_of_recording = rstream().ub_updates.size();
-        Recording& r = begin_recording(value, false);
+        Recording& r = begin_recording(value);
         memory_begin_submission();
         memory_gpu_writes_begin();   // (ub_snapshot's guard: a submission's start, not a part's: split_part)
         // A held present may resume after its generation's texture release. Finish its bookkeeping

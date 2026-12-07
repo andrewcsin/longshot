@@ -5840,19 +5840,23 @@ namespace {
 // two refreshes, memory_note_readback, and only go here: rb_pages' size), one of them old enough to go (the oldest read),
 // the imports (one leaving the table counts in imports_taken, one coming in changes imported's size), or a pool a page's lookup came
 // to (its range, or whether it has a mirror). Every recording still records the copies, and the shadows' after them, in its
-// own uploads as before. RX_VK_RB_REFRESH_PLAN: 0 made at every refresh, as before; 1 (unset) kept; check: made at every
-// refresh all the same, compared with the kept one and used, the mismatches logged
+// own uploads as before. A joined recording that holds its pages (RX_VK_FOLLOW_STORES) makes a plan without copy regions,
+// made with them at the next recording that copies. RX_VK_RB_REFRESH_PLAN: 0 made at every refresh, as before; 1 (unset)
+// kept; check: kept as with 1, and a plan made at every refresh all the same, compared with the kept one and used, the
+// mismatches logged
 struct RbPlan {
     struct Seen { Pool* p; uint64_t lo, hi; bool mirrored; };   // (a pool a page's lookup came to, as it was)
     struct Run { Pool* p; int64_t pages; std::vector<VkBufferCopy> rs; };   // (a pool's copies, by Pool* as before)
     bool made = false;
+    bool copies = false;            // (its runs made: not in a joined recording's plan, which holds its pages)
     uint64_t taken = 0, oldest = 0;   // (imports_taken; the oldest read among the pages)
     size_t pools = 0, pages = 0;    // (imported's size, rb_pages')
     int64_t eligible = 0;           // (the pages with a mirror to be copied into: held instead in a joined recording)
     std::vector<Seen> seen;
     std::vector<Run> runs;
 };
-std::atomic<int64_t> st_rb_plan_made{0}, st_rb_plan_kept{0}, st_rb_plan_checked{0}, st_rb_plan_mismatches{0};
+std::atomic<int64_t> st_rb_plan_made{0}, st_rb_plan_kept{0}, st_rb_plan_checked{0}, st_rb_plan_mismatches{0}, st_rb_plan_copying{0};
+int64_t st_rb_plan_ns[2], st_rb_plan_timed[2];   // (every 16th refresh that plans, timed: [0] its plan kept, [1] made; pools_mu)
 int rb_plan_mode() {   // (0 off, 1 on, 2 check: read once)
     static const int m = [] {
         const char* e = getenv("RX_VK_RB_REFRESH_PLAN");
@@ -5867,9 +5871,9 @@ int rb_plan_mode() {   // (0 off, 1 on, 2 check: read once)
 /// The plan of the pages and the pools as they are, the pages not read for a while let go (pools_mu held). runs false: only the
 /// pages counted (a joined recording's, held, with the plan not kept: as before, no copies made to be thrown away)
 void rb_plan_make(RbPlan& plan, bool keep, bool runs = true) {
-    std::map<Pool*, std::vector<VkBufferCopy>> by_pool;
+    std::map<Pool*, std::vector<VkBufferCopy>> by_pool;   // (each pool a page's lookup came to, once: kept, its pages' copies)
     plan.seen.clear(), plan.runs.clear();
-    plan.eligible = 0, plan.oldest = mirror_epoch;
+    plan.eligible = 0, plan.oldest = mirror_epoch, plan.copies = runs;
     for (auto it = rb_pages.begin(); it != rb_pages.end();) {
         if (it->second + 600 < mirror_epoch) { it = rb_pages.erase(it); continue; }   // (not read for a while)
         plan.oldest = std::min(plan.oldest, it->second);
@@ -5879,21 +5883,18 @@ void rb_plan_make(RbPlan& plan, bool keep, bool runs = true) {
         if (pit == imported.begin()) continue;
         --pit;
         Pool& p = pit->second;
-        const bool mirrored = p.mstate == Pool::MIRROR_ON && p.mirror;
-        if (keep) plan.seen.push_back({&p, p.lo, p.hi, mirrored});
-        if (g < p.lo || g >= p.hi || !mirrored) continue;
-        const uint64_t a = g - p.lo, b = std::min(g + 4096, p.hi) - p.lo;
-        plan.eligible++;
-        if (runs) by_pool[&p].push_back({a, a, b - a});
-    }
-    if (keep) {
-        const auto by_p = [](const RbPlan::Seen& x, const RbPlan::Seen& y) { return x.p < y.p; };
-        std::sort(plan.seen.begin(), plan.seen.end(), by_p);
-        plan.seen.erase(std::unique(plan.seen.begin(), plan.seen.end(), [](const RbPlan::Seen& x, const RbPlan::Seen& y) {
-            return x.p == y.p;
-        }), plan.seen.end());
+        const bool copied = g >= p.lo && g < p.hi && p.mstate == Pool::MIRROR_ON && p.mirror;
+        plan.eligible += copied;
+        if (!keep && !(copied && runs)) continue;
+        std::vector<VkBufferCopy>& rs = by_pool[&p];
+        if (copied && runs) {
+            const uint64_t a = g - p.lo, b = std::min(g + 4096, p.hi) - p.lo;
+            rs.push_back({a, a, b - a});
+        }
     }
     for (auto& [pp, rs] : by_pool) {
+        if (keep) plan.seen.push_back({pp, pp->lo, pp->hi, pp->mstate == Pool::MIRROR_ON && pp->mirror});
+        if (rs.empty()) continue;
         const int64_t pages = (int64_t)rs.size();
         // (longshot) pages next to each other as one copy (~530 a frame in Hyrule Field, a copy a page)
         std::sort(rs.begin(), rs.end(), [](const VkBufferCopy& x, const VkBufferCopy& y) { return x.srcOffset < y.srcOffset; });
@@ -5934,26 +5935,30 @@ bool rb_plan_same(const RbPlan& x, const RbPlan& y) {
     }
     return true;
 }
-/// RX_VK_RB_REFRESH_PLAN=check: a plan made now against the kept one, which it replaces (its counts: rb_plan_log)
-void rb_plan_check(RbPlan& kept, bool fresh) {
-    if (fresh) {
-        RbPlan now;
-        rb_plan_make(now, true);
-        st_rb_plan_checked++;
-        if (!rb_plan_same(kept, now) && st_rb_plan_mismatches++ == 0)
-            logf("vk: RX_VK_RB_REFRESH_PLAN=check: the first mismatch, submission %llu: the kept plan copies %lld pages of %zu "
-                 "pools, a plan made now %lld pages of %zu", (unsigned long long)mirror_epoch, (long long)kept.eligible,
-                 kept.runs.size(), (long long)now.eligible, now.runs.size());
-        kept = std::move(now);
-    }
+/// RX_VK_RB_REFRESH_PLAN=check: a plan made now against the kept one, which stays as 1 keeps it (its oldest read too, found
+/// again by rb_plan_fresh's walk); the plan the refresh copies by: the one made now (its counts: rb_plan_log)
+const RbPlan& rb_plan_check(const RbPlan& kept, bool fresh) {
+    if (!fresh) return kept;
+    static RbPlan now;   // (its storage kept between refreshes, as =0's)
+    rb_plan_make(now, false, kept.copies);   // (copy regions where the kept plan has them: a joined recording's has none)
+    st_rb_plan_checked++;
+    st_rb_plan_copying += now.eligible > 0;
+    if (!rb_plan_same(kept, now) && st_rb_plan_mismatches++ == 0)
+        logf("vk: RX_VK_RB_REFRESH_PLAN=check: the first mismatch, submission %llu: the kept plan copies %lld pages of %zu "
+             "pools, a plan made now %lld pages of %zu", (unsigned long long)mirror_epoch, (long long)kept.eligible,
+             kept.runs.size(), (long long)now.eligible, now.runs.size());
+    return now;
 }
-/// RX_VK_RB_REFRESH_PLAN=check: its counts every 5 s, at every refresh asked for (one with no page left to copy too)
+/// RX_VK_RB_REFRESH_PLAN=check: its counts every 5 s, at every refresh asked for (one with no page left to copy too), and
+/// the buffer mirrors' policy: with none (the Steam Deck's default) no plan copies a page
 void rb_plan_log() {
     static int64_t logged_ms = 0;
     if (const int64_t ms = import_now_ms(); ms - logged_ms >= 5000) {
         logged_ms = ms;
-        logf("vk: RX_VK_RB_REFRESH_PLAN=check: %lld kept plans checked, %lld mismatches (plans made %lld: one a refresh)",
-             (long long)st_rb_plan_checked.load(), (long long)st_rb_plan_mismatches.load(), (long long)st_rb_plan_made.load());
+        logf("vk: RX_VK_RB_REFRESH_PLAN=check: %lld kept plans checked, %lld mismatches (plans made %lld: one a refresh); %lld of "
+             "the plans checked copy pages; buffer mirrors %s, %lld made and not freed",
+             (long long)st_rb_plan_checked.load(), (long long)st_rb_plan_mismatches.load(), (long long)st_rb_plan_made.load(),
+             (long long)st_rb_plan_copying.load(), mirror_on() ? "on" : "off", (long long)(st_mirrors - st_mirrors_freed));
     }
 }
 }
@@ -5971,20 +5976,29 @@ bool memory_rb_refresh(VkCommandBuffer up) {
     if (st_mirrors == st_mirrors_freed && (++unmirrored & 63)) return false;   // (made and freed: a sparse mirror may hold no byte yet)
     static RbPlan kept, each;   // (RX_VK_RB_REFRESH_PLAN: see RbPlan; each: =0's, made at every refresh in storage kept)
     RbPlan& plan = plan_mode ? kept : each;
-    const bool fresh = plan_mode && rb_plan_fresh(kept);
-    if (!fresh) rb_plan_make(plan, plan_mode != 0, plan_mode != 0 || !(joined && follow_stores));
+    const bool hold = joined && follow_stores;   // (its pages held, no copies: below)
+    static uint32_t planned = 0;
+    const bool timed = (++planned & 15) == 0;   // (the planning's replay time, every 16th refresh: the 3000th's line)
+    const auto t0 = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const bool fresh = plan_mode && rb_plan_fresh(kept) && (kept.copies || hold);   // (a held one's regions: at the next to copy)
+    if (!fresh) rb_plan_make(plan, plan_mode != 0, !hold);
     (fresh && plan_mode == 1 ? st_rb_plan_kept : st_rb_plan_made)++;   // (=0, and check, which uses the one it makes: every refresh)
-    if (plan_mode == 2) rb_plan_check(kept, fresh);
-    if (joined && follow_stores) {   // (not here: see above)
-        st_rb_held += plan.eligible;
+    const RbPlan& use = plan_mode == 2 ? rb_plan_check(kept, fresh) : plan;
+    if (timed) {
+        const int k = !(fresh && plan_mode == 1);
+        st_rb_plan_ns[k] += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+        st_rb_plan_timed[k]++;
+    }
+    if (hold) {   // (not here: see above)
+        st_rb_held += use.eligible;
         return false;
     }
-    if (plan.runs.empty()) return false;
+    if (use.runs.empty()) return false;
     up = upload_command_buffer();
     full_barrier(up);   // (after the older submissions' write-backs into guest memory and this one's other uploads)
     GprofSpan gp(up, "rbrefresh copies (readback pages guest -> mirror)");
     gp.items = 0;
-    for (const auto& [pp, pages, rs] : plan.runs) {
+    for (const auto& [pp, pages, rs] : use.runs) {
         st_rb_refresh += pages;
         // (guest memory at the GPU's time, and not noted for the readback's part wait: see note_in_place_read)
         vkCmdCopyBuffer(up, pp->buffer, pp->mirror, (uint32_t)rs.size(), rs.data());
@@ -5995,7 +6009,7 @@ bool memory_rb_refresh(VkCommandBuffer up) {
     // game's writes here before the replay takes their capture, which is what tells the shadow of them: a counter the game
     // cleared and the GPU counts up to the same value again equalled the shadow's old word, and was not written back)
     bool shadowed = false;
-    for (const auto& [pp, pages, rs] : plan.runs) {
+    for (const auto& [pp, pages, rs] : use.runs) {
         if (!pp->shadow) continue;
         if (!shadowed) transfer_barrier(up);
         shadowed = true;
@@ -6004,8 +6018,10 @@ bool memory_rb_refresh(VkCommandBuffer up) {
     static std::atomic<int64_t> n{0};
     if (++n % 3000 == 1)
         logf("vk: readback pages refreshed from guest memory: %lld pages so far (%lld held: may be written ahead in their submission); "
-             "their plan kept %lld times, made %lld (RX_VK_RB_REFRESH_PLAN)", (long long)st_rb_refresh.load(),
-             (long long)st_rb_held.load(), (long long)st_rb_plan_kept.load(), (long long)st_rb_plan_made.load());
+             "their plan kept %lld times (%.2f us each), made %lld (%.2f us each; a 16th of each timed) (RX_VK_RB_REFRESH_PLAN)",
+             (long long)st_rb_refresh.load(), (long long)st_rb_held.load(), (long long)st_rb_plan_kept.load(),
+             st_rb_plan_timed[0] ? st_rb_plan_ns[0] / 1e3 / st_rb_plan_timed[0] : 0.0, (long long)st_rb_plan_made.load(),
+             st_rb_plan_timed[1] ? st_rb_plan_ns[1] / 1e3 / st_rb_plan_timed[1] : 0.0);
     return true;
 }
 

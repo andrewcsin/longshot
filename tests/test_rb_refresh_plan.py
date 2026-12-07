@@ -5,7 +5,9 @@ uploads.
 
 The plan's struct and functions, memory_rb_refresh, memory_note_readback, memory_rb_recording_begun and shadow_sync_copy are
 cut from the source as they are; memory_rb_refresh three times, with the switch's three values (0: planned at every refresh,
-as before; 1: kept; check: planned and compared). The pools, the recorded commands and the counters are the test's own.
+as before; 1: kept; check: kept as with 1, a plan made at every refresh compared and copied by). The pools, the recorded
+commands and the counters are the test's own. A joined recording that holds its pages makes a plan without copy regions
+(each value), made with them at the next recording that copies.
 
 1. Random runs (readback notes, submissions with small and large steps of mirror_epoch, so pages go; imports in and out of
    the table, mirrors and shadows made and given back, with and without pools_gen bumped, a pool's range changed, the
@@ -24,9 +26,13 @@ as before; 1: kept; check: planned and compared). The pools, the recorded comman
    the syncs copied, the pages refreshed and held counted a page a page (st_rb_refresh, st_rb_held: from the model of the
    world too), the span's counts those of the copies into the mirrors recorded in it (regions and bytes); each
    refresh that plans counts one plan, kept or made with the switch on, made with =0 and check,
-   and check compares wherever the switch's 1 keeps its plan (a joined recording's too). --fixed also runs rb_plan_same on plans unlike in one field, each it compares, and reads 600 pages in turn, one a submission, none
-   let go: the plan made once all are noted is kept (its oldest read found again by a walk of the pages), each refresh as
-   the one planned each time.
+   and check compares wherever the switch's 1 keeps its plan (a joined recording's too), its count of the plans
+   compared that copy pages the fixture's own. --fixed also runs rb_plan_same on plans unlike in one field, each it
+   compares, and reads 600 pages in turn, one a submission, none let go: the plan made once all are noted is kept (its
+   oldest read found again by a walk of the pages), each refresh as the one planned each time; then the same with check
+   beside 1, from the same state each refresh, and page 0 no longer read: check compares exactly where 1 keeps its plan,
+   through its oldest read's date passing (the walk), its plan made again once, when page 0 goes, no mismatch; and a
+   joined recording's plan has no copy regions, the next recording that copies makes them, then keeps them.
 2. Broken variants, cut from the same source and changed here, must be caught: a kept plan that ignores a pool's change,
    a prune, an import coming into the table or leaving it, a new readback page. Each must differ from the plan made at every refresh, and
    check must count mismatches for it. And ones the comparison cannot see (the three refreshes share one source): copies
@@ -40,18 +46,23 @@ as before; 1: kept; check: planned and compared). The pools, the recorded comman
    held counted as one, a copy into a guest buffer too, the span's bytes counted twice, rb_plan_same comparing no copy's size
    (--fixed), no comparison in a joined recording, a sparse
    shadow's pages noted synced from the regions asked, the plan made again when its oldest read's
-   date passes though no page is old enough (--fixed), a summary with no mismatch
+   date passes though no page is old enough (--fixed), the plan's oldest read dated at the walk's submission, not
+   the oldest read's (--fixed: caught by check's mismatch count, which only a plan check keeps can see), a joined
+   recording's plan kept for the next recording that copies (--fixed), the plans compared all counted as copying pages, a summary with no mismatch
    counted (with the same), a mismatch counter stopping at one (with the same), the summary skipped with no mirror or
    logged late (its time rounded up), the plans checked counted twice, the sparse shadows skipped. Check's lines say what
-   it counted when they are logged, in the random runs (on a clock of their own: a summary every 5 steps, each one logged
+   it counted when they are logged (with the plans compared that copy pages, the buffer mirrors' policy and how many), in the random runs (on a clock of their own: a summary every 5 steps, each one logged
    at the step it is due) too, and its mismatch and checked counters are the fixture's own counts of the plans that
    differed and were compared. The source checks read the code without comments: imported_take, the table's
    only way out, counts each import it takes (imports_taken), its body exactly (the count removed, after its return,
    under an if, commented out: caught), and nothing else takes an import out.
 3. The switch read by value: unset and 1 on, 0/off/false/no off, check and 2 check; one log line for any number of reads.
-4. A timing loop: a frame of 4 recordings over 512 readback pages in 64 imports, ns per refresh each way.
+4. A timing loop: a frame of 4 recordings over 512 readback pages in 64 imports, ns per refresh each way, and the
+   refresh's own sampled timings (every 16th refresh that plans) of the plans kept and made.
 
-python -I -B tests/test_rb_refresh_plan.py [--cxx clang++]
+The fixture is compiled with the CRT's deprecation warnings off (MSVC's CRT deprecates getenv and sscanf).
+
+python -I -B tests/test_rb_refresh_plan.py [--cxx clang++]   (default: $CXX, else clang++)
 """
 import argparse
 import os
@@ -107,6 +118,8 @@ std::mutex pools_mu;
 uint64_t mirror_epoch = 1;
 bool mirror_upload = false;
 int64_t st_mirrors = 1, st_mirrors_freed = 0;
+bool mirrors_policy = true;   // (dev.policy.mirrors: buffer_mirrors)
+bool mirror_on() { return mirrors_policy; }
 std::unordered_map<uint32_t, uint64_t> rb_pages;
 std::atomic<int64_t> st_rb_refresh{0}, st_rb_held{0};
 thread_local uint64_t rb_joined = 0;
@@ -119,12 +132,13 @@ int64_t import_now_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 // (check's counters, defined by the cut source below: what its lines must say when they are logged)
-extern std::atomic<int64_t> st_rb_plan_made, st_rb_plan_checked, st_rb_plan_mismatches;
+extern std::atomic<int64_t> st_rb_plan_made, st_rb_plan_checked, st_rb_plan_mismatches, st_rb_plan_copying;
 int logged = 0, summaries = 0, summaries_wrong = 0, summaries_mismatched = 0, firsts = 0, firsts_late = 0;   // (summaries: check's 5-second line)
 int summaries_due = 0;        // (the random runs' model of rb_plan_log: a summary due every 5 s of their clock)
 int64_t summary_due_ms = 0;   // (as its logged_ms, from 0)
 int64_t plan_differed = 0;    // (rb_plan_same's false answers, the fixture's own count: check's mismatches)
 int64_t plan_compared = 0;    // (rb_plan_same's calls: check's plans checked)
+int64_t plan_copying = 0;     // (... of them, those whose plan made now copies a page: check's count of them)
 int64_t refresh_runs = 0;     // (run()'s refreshes, counted as each begins)
 int64_t first_found_at = -1;  // (the refresh whose comparison found the first plan that differed)
 void logf(const char* f, ...) {   // (counted and read; only check's first mismatch printed)
@@ -136,10 +150,13 @@ void logf(const char* f, ...) {   // (counted and read; only check's first misma
     va_end(a);
     if (std::strstr(f, "kept plans checked")) {   // (its counts: the counters' now)
         summaries++;
-        long long c = -1, m = -1, k = -1;
-        if (std::sscanf(line, "vk: RX_VK_RB_REFRESH_PLAN=check: %lld kept plans checked, %lld mismatches (plans made %lld", &c, &m,
-                        &k) != 3 ||
-            c != st_rb_plan_checked.load() || m != st_rb_plan_mismatches.load() || k != st_rb_plan_made.load())
+        long long c = -1, m = -1, k = -1, n = -1, live = -1;
+        char policy[4] = {};
+        if (std::sscanf(line, "vk: RX_VK_RB_REFRESH_PLAN=check: %lld kept plans checked, %lld mismatches (plans made %lld: one a "
+                        "refresh); %lld of the plans checked copy pages; buffer mirrors %3[^,], %lld made and not freed", &c, &m, &k,
+                        &n, policy, &live) != 6 ||
+            c != st_rb_plan_checked.load() || m != st_rb_plan_mismatches.load() || k != st_rb_plan_made.load() ||
+            n != st_rb_plan_copying.load() || std::strcmp(policy, mirror_on() ? "on" : "off") || live != st_mirrors - st_mirrors_freed)
             summaries_wrong++;
         if (st_rb_plan_mismatches.load()) summaries_mismatched++;
     }
@@ -542,10 +559,11 @@ int random_runs(uint64_t seed, int steps, bool broken) {
                 "%zu pages, %zu pools at the end\n", (unsigned long long)seed, (long long)refreshes, (long long)kept,
                 100.0 * (double)kept / (double)refreshes, (long long)differed, (long long)st_rb_plan_checked.load(),
                 (long long)mismatches, rb_pages.size(), imported.size());
-    if (mismatches != plan_differed || st_rb_plan_checked.load() != plan_compared) {   // (each comparison and mismatch once)
-        std::fprintf(stderr, "check's counters: %lld mismatches for %lld plans that differed, %lld checked for %lld compared\n",
-                     (long long)mismatches, (long long)plan_differed, (long long)st_rb_plan_checked.load(),
-                     (long long)plan_compared);
+    if (mismatches != plan_differed || st_rb_plan_checked.load() != plan_compared ||
+        st_rb_plan_copying.load() != plan_copying) {   // (each comparison and mismatch once; the plans that copy pages)
+        std::fprintf(stderr, "check's counters: %lld mismatches for %lld plans that differed, %lld checked for %lld compared, "
+                     "%lld copying for %lld\n", (long long)mismatches, (long long)plan_differed, (long long)st_rb_plan_checked.load(),
+                     (long long)plan_compared, (long long)st_rb_plan_copying.load(), (long long)plan_copying);
         return 1;
     }
     if (broken) {
@@ -568,6 +586,7 @@ int random_runs(uint64_t seed, int steps, bool broken) {
     }
     CHECK(mismatches == 0 && firsts == 0 && summaries_wrong == 0 && summaries > 1);
     CHECK(kept > refreshes / 10);   // (the runs reach the kept plan, or they test nothing)
+    CHECK(plan_copying > 0 && plan_copying < plan_compared);   // (plans compared that copy pages and some that do not)
     return 0;
 }
 
@@ -611,6 +630,11 @@ int timing(bool shadows) {
     }
     std::printf("timing (%zu readback pages, 64 imports%s): ns per refresh: %s %.0f, %s %.0f, %s %.0f\n", rb_pages.size(),
                 shadows ? ", every other one with a shadow" : "", names[0], ns[0], names[1], ns[1], names[2], ns[2]);
+    // (the refresh's own: every 16th refresh that plans, kept with 1, made with 0 and check, and before them)
+    CHECK(st_rb_plan_timed[0] > 0 && st_rb_plan_timed[1] > 0);
+    std::printf("  the refreshes' own timings (every 16th that plans): kept %lld, %.2f us each; made %lld, %.2f us each\n",
+                (long long)st_rb_plan_timed[0], st_rb_plan_ns[0] / 1e3 / st_rb_plan_timed[0], (long long)st_rb_plan_timed[1],
+                st_rb_plan_ns[1] / 1e3 / st_rb_plan_timed[1]);
     return 0;
 }
 
@@ -671,6 +695,53 @@ int fixed_cases() {
     CHECK(made_after == 0);
     std::puts("PASS fixed: 600 pages read in turn, none let go: the plan made once all are noted is kept (its oldest read "
               "found again by a walk), its refreshes as the ones planned each time");
+    // (the same with check beside 1, each from the same state, then page 0 no longer read: check keeps its plan as 1 does,
+    // compared at each refresh where 1 keeps its own, through its oldest read's date passing (the walk); made again once,
+    // when page 0 goes; and no mismatch, which a plan dated wrongly at the walk would show)
+    imported.clear(), rb_pages.clear(), shadow_synced.clear();
+    imported.emplace(p.lo, p);
+    imports_taken++;   // (a new table: the kept plans made again)
+    const int64_t mismatched = st_rb_plan_mismatches.load();
+    int64_t made_again = 0;
+    for (int s = 0; s < 2400; s++) {
+        mirror_epoch++;
+        if (s < 1800 || s % 600) memory_note_readback(p.lo + ((uint64_t)(s % 600) << kPageShift), 1);
+        memory_rb_recording_begun();
+        const State before = save();
+        const int64_t k0 = st_rb_plan_kept.load(), c0 = st_rb_plan_checked.load();
+        const Out on = run(refresh_on);
+        const bool on_kept = st_rb_plan_kept.load() != k0;
+        load(before);
+        const Out ch = run(refresh_check);
+        CHECK(st_rb_plan_mismatches.load() == mismatched);
+        CHECK((st_rb_plan_checked.load() != c0) == on_kept && same(on, ch));
+        if (s >= 600) made_again += !on_kept;
+    }
+    CHECK(made_again == 1 && rb_pages.size() == 599);
+    std::puts("PASS fixed: check keeps its plan as 1 does (compared where 1 keeps its own, through the walk), made again once "
+              "when a page goes, no mismatch");
+    // (a joined recording that holds its pages, RX_VK_FOLLOW_STORES: its plan without copy regions, each value; the next
+    // recording that copies makes them, and keeps them for the next)
+    if (follow_stores_on()) {
+        imported.clear(), rb_pages.clear(), shadow_synced.clear();
+        imported.emplace(p.lo, p);
+        imports_taken++;
+        for (uint32_t i = 0; i < 8; i++) rb_pages[(uint32_t)(p.lo >> kPageShift) + i] = mirror_epoch;
+        bool (*refresh[3])(VkCommandBuffer) = {refresh_off, refresh_on, refresh_check};
+        for (int m = 0; m < 3; m++) {
+            mirror_epoch++, mirror_upload = true;
+            memory_rb_recording_begun();
+            const int64_t held = st_rb_held.load(), k0 = st_rb_plan_kept.load(), m0 = st_rb_plan_made.load();
+            CHECK(!refresh[m](5) && st_rb_held.load() - held == 8 && st_rb_plan_made.load() - m0 == 1);
+            mirror_upload = false;
+            memory_rb_recording_begun();
+            trace.clear();
+            CHECK(refresh[m](5) && st_rb_plan_made.load() - m0 == 2 && st_rb_plan_kept.load() == k0);   // (its regions made)
+            CHECK(refresh[m](5) && st_rb_plan_kept.load() - k0 == (m == 1 ? 1 : 0));   // (kept with 1, regions and all)
+        }
+        std::puts("PASS fixed: a joined recording's plan has no copy regions; the next recording that copies makes them, "
+                  "then keeps them (RX_VK_FOLLOW_STORES=1)");
+    }
     return 0;
 }
 
@@ -703,6 +774,11 @@ int log_cases() {
     CHECK(refresh_off(5) && summaries == 3);   // (=0 with pages to copy, 5 s on: no summary)
     fake_now_ms += 5000;
     CHECK(refresh_on(5) && summaries == 3);    // (1: the same)
+    mirrors_policy = false, st_mirrors_freed = st_mirrors;   // (buffer_mirrors=Off: said so; the guard's 64th refresh plans)
+    fake_now_ms += 5000;
+    refresh_check(5);
+    CHECK(summaries == 4);
+    mirrors_policy = true, st_mirrors_freed = 0;
     CHECK(summaries_wrong == 0 && st_rb_plan_checked.load() > 0);   // (each summary's counts as counted then, not all 0)
     std::puts("PASS log: check's summary every 5 s, not sooner, while plans are made and with no page left to copy, its "
               "counts the counters' then; =0 and 1 log none, with pages to copy or none");
@@ -745,14 +821,20 @@ BROKEN = {
 # arguments and environment; each must fail)
 ABSOLUTE_BROKEN = {
     "copies with no barrier before them": ("    full_barrier(up);   // (after the older submissions' write-backs", "    // (", [], {}),
-    "makes a joined recording's copy regions with =0": ("if (runs) by_pool[&p]", "if (runs || !keep) by_pool[&p]", ["--fixed"], {}),
+    "makes a joined recording's copy regions with =0": ("copied && runs", "copied", ["--fixed"], {}),
+    "keeps a joined recording's plan for the next recording that copies": ("rb_plan_fresh(kept) && (kept.copies || hold)",
+                                                                          "rb_plan_fresh(kept)", ["--fixed"],
+                                                                          {"RX_VK_FOLLOW_STORES": "1"}),
+    "dates its oldest read at the walk's submission (seen by check alone)": (
+        "        if (oldest + 600 >= mirror_epoch) plan.oldest = oldest;",
+        "        if (oldest + 600 >= mirror_epoch) plan.oldest = mirror_epoch;", ["--fixed"], {}),
+    "counts every plan check compares as copying pages": ("st_rb_plan_copying += now.eligible > 0;", "st_rb_plan_copying++;", [], {}),
     "copies into the first recording's upload command buffer": ("    up = upload_command_buffer();\n",
                                                                 "    static const VkCommandBuffer first_up = upload_command_buffer();\n"
                                                                 "    up = first_up;\n", [], {}),
-    "copies into the mirrors at offset 0": ("if (runs) by_pool[&p].push_back({a, a, b - a});",
-                                            "if (runs) by_pool[&p].push_back({a, 0, b - a});", [], {}),
-    "returns before recording its copies": ("    if (plan.runs.empty()) return false;\n",
-                                            "    if (plan.runs.empty() || plan.eligible) return false;\n", [], {}),
+    "copies into the mirrors at offset 0": ("rs.push_back({a, a, b - a});", "rs.push_back({a, 0, b - a});", [], {}),
+    "returns before recording its copies": ("    if (use.runs.empty()) return false;\n",
+                                            "    if (use.runs.empty() || use.eligible) return false;\n", [], {}),
     "logs check's summary only with pages left": (
         "    if (plan_mode == 2) rb_plan_log();   // (before the returns below: what was counted before the last page went is logged)\n"
         "    const bool joined = rb_joined && rb_joined == mirror_epoch;\n    if (rb_pages.empty() || !up) return false;\n",
@@ -761,7 +843,7 @@ ABSOLUTE_BROKEN = {
     "logs check's summary every second": ("ms - logged_ms >= 5000", "ms - logged_ms >= 1000", ["--log"], {}),
     "logs check's summary once": ("ms - logged_ms >= 5000) {", "ms - logged_ms >= 5000 && !logged_ms) {", ["--log"], {}),
     "syncs the shadows with no barrier when more than one pool copies": (
-        "        if (!shadowed) transfer_barrier(up);", "        if (!shadowed && plan.runs.size() == 1) transfer_barrier(up);",
+        "        if (!shadowed) transfer_barrier(up);", "        if (!shadowed && use.runs.size() == 1) transfer_barrier(up);",
         [], {}),
     "syncs only the first pool's shadow": ("        shadow_sync_copy(up, pp->mirror, *pp, rs);\n    }",
                                            "        shadow_sync_copy(up, pp->mirror, *pp, rs);\n        break;\n    }", [], {}),
@@ -779,11 +861,11 @@ ABSOLUTE_BROKEN = {
     "skips the sparse shadows": ("        if (!pp->shadow) continue;\n", "        if (!pp->shadow || pp->shadow_sparse) continue;\n",
                                  [], {}),
     "logs check's summary with no mismatch counted": (
-        ("(long long)st_rb_plan_mismatches.load(), (long long)st_rb_plan_made.load());", "plan.pages != rb_pages.size() ||"),
-        ("0LL, (long long)st_rb_plan_made.load());", ""), ["--broken"], {}),
+        ("(long long)st_rb_plan_mismatches.load(), (long long)st_rb_plan_made.load(),\n", "plan.pages != rb_pages.size() ||"),
+        ("0LL, (long long)st_rb_plan_made.load(),\n", ""), ["--broken"], {}),
     "logs zeros in check's summary": (
-        "(long long)st_rb_plan_checked.load(), (long long)st_rb_plan_mismatches.load(), (long long)st_rb_plan_made.load());",
-        "0LL, 0LL, 0LL);", ["--log"], {}),
+        "(long long)st_rb_plan_checked.load(), (long long)st_rb_plan_mismatches.load(), (long long)st_rb_plan_made.load(),\n",
+        "0LL, 0LL, 0LL,\n", ["--log"], {}),
     "logs check's first mismatch at the second": (("st_rb_plan_mismatches++ == 0)", "plan.pages != rb_pages.size() ||"),
                                                   ("st_rb_plan_mismatches++ == 1)", ""), ["--broken"], {}),
     "counts check's mismatches up to one": (
@@ -797,16 +879,16 @@ ABSOLUTE_BROKEN = {
                                                 "if (st_mirrors == st_mirrors_freed && ++unmirrored != 0) return false;", [], {}),
     "counts check's plans kept": ("(fresh && plan_mode == 1 ? st_rb_plan_kept : st_rb_plan_made)++;",
                                   "(fresh ? st_rb_plan_kept : st_rb_plan_made)++;", [], {}),
-    "compares no plan in a joined recording": ("    if (plan_mode == 2) rb_plan_check(kept, fresh);",
-                                                "    if (plan_mode == 2 && !(joined && follow_stores)) rb_plan_check(kept, fresh);",
+    "compares no plan in a joined recording": ("plan_mode == 2 ? rb_plan_check(kept, fresh) : plan;",
+                                                "plan_mode == 2 && !hold ? rb_plan_check(kept, fresh) : plan;",
                                                 [], {"RX_VK_FOLLOW_STORES": "1"}),
     "notes a sparse shadow's pages synced from the regions asked, not those copied": (
         "    for (const VkBufferCopy& r : *use)\n        for (uint64_t pg", "    for (const VkBufferCopy& r : rs)\n        for (uint64_t pg",
         [], {}),
     "counts the merged copies as the pages refreshed": ("        st_rb_refresh += pages;",
                                                         "        st_rb_refresh += (int64_t)rs.size();", [], {}),
-    "counts a joined recording's pages held as one": ("        st_rb_held += plan.eligible;",
-                                                      "        st_rb_held += plan.eligible > 0;", [], {"RX_VK_FOLLOW_STORES": "1"}),
+    "counts a joined recording's pages held as one": ("        st_rb_held += use.eligible;",
+                                                      "        st_rb_held += use.eligible > 0;", [], {"RX_VK_FOLLOW_STORES": "1"}),
     "counts each copy's bytes twice in the span": ("for (const VkBufferCopy& r : rs) gp.bytes += r.size;",
                                                    "for (const VkBufferCopy& r : rs) gp.bytes += 2 * r.size;", [], {}),
     "compares no copy's size": (" || a.rs[k].size != b.rs[k].size", "", ["--fixed"], {}),
@@ -817,12 +899,11 @@ ABSOLUTE_BROKEN = {
                                         "        vkCmdCopyBuffer(up, pp->buffer, imported.begin()->second.buffer, (uint32_t)rs.size(), "
                                         "rs.data());\n", [], {}),
     "logs check's first mismatch at the next refresh": (
-        ("st_rb_plan_mismatches++ == 0)\n            logf(", "    if (fresh) {\n        RbPlan now;",
-         "plan.pages != rb_pages.size() ||"),
-        ("st_rb_plan_mismatches++ == 0)\n            first_late = true;\n        if (false) logf(",
+        ("st_rb_plan_mismatches++ == 0)\n        logf(", "    if (!fresh) return kept;\n", "plan.pages != rb_pages.size() ||"),
+        ("st_rb_plan_mismatches++ == 0)\n        first_late = true;\n    if (false) logf(",
          "    static bool first_late = false;\n"
          "    if (first_late) first_late = false, logf(\"vk: RX_VK_RB_REFRESH_PLAN=check: the first mismatch, submission %llu\", "
-         "(unsigned long long)mirror_epoch);\n    if (fresh) {\n        RbPlan now;", ""), ["--broken"], {}),
+         "(unsigned long long)mirror_epoch);\n    if (!fresh) return kept;\n", ""), ["--broken"], {}),
     "makes its plan again when its oldest read's date passes, none old enough": (
         "        if (oldest + 600 >= mirror_epoch) plan.oldest = oldest;", "        (void)oldest;", ["--fixed"], {}),
     "copies a joined recording's pages (never joined)": ("rb_joined = mirror_upload ? mirror_epoch : 0;", "rb_joined = 0;", [],
@@ -834,7 +915,7 @@ ABSOLUTE_BROKEN = {
 # compared with)
 SAME_COUNTED = """bool rb_plan_same(const RbPlan& x, const RbPlan& y) {
     const bool same = rb_plan_same_cut(x, y);
-    plan_compared++, plan_differed += !same;
+    plan_compared++, plan_differed += !same, plan_copying += y.eligible > 0;   // (y: the plan made now)
     if (!same && plan_differed == 1) first_found_at = refresh_runs;
     return same;
 }
@@ -843,12 +924,13 @@ SAME_COUNTED = """bool rb_plan_same(const RbPlan& x, const RbPlan& y) {
 
 def source_of(text):
     """The cut functions, memory_rb_refresh three times (refresh_off, refresh_on, refresh_check: the switch's values)"""
-    plan = "\n".join([block(text, "struct RbPlan {") + ";", between(text, "std::atomic<int64_t> st_rb_plan_made", "\n")] + [
+    plan = "\n".join([block(text, "struct RbPlan {") + ";", between(text, "std::atomic<int64_t> st_rb_plan_made", "\n"),
+                      between(text, "int64_t st_rb_plan_ns", "\n")] + [
         block(text, marker) for marker in (
             "int rb_plan_mode() {", "void rb_plan_make(RbPlan& plan, bool keep, bool runs = true) {", "bool rb_plan_fresh(RbPlan& plan) {",
-            "bool rb_plan_same(const RbPlan& x, const RbPlan& y) {", "void rb_plan_check(RbPlan& kept, bool fresh) {",
+            "bool rb_plan_same(const RbPlan& x, const RbPlan& y) {", "const RbPlan& rb_plan_check(const RbPlan& kept, bool fresh) {",
             "void rb_plan_log() {")])
-    same_head, check_head = "bool rb_plan_same(const RbPlan& x, const RbPlan& y) {", "void rb_plan_check(RbPlan& kept, bool fresh) {"
+    same_head, check_head = "bool rb_plan_same(const RbPlan& x, const RbPlan& y) {", "const RbPlan& rb_plan_check(const RbPlan& kept, bool fresh) {"
     if plan.count(same_head) != 1 or plan.count(check_head) != 1:
         raise SystemExit("rb_plan_same or rb_plan_check no longer cut as `%s`, `%s`: update this check" % (same_head, check_head))
     plan = plan.replace(same_head, same_head.replace("rb_plan_same", "rb_plan_same_cut")).replace(check_head, SAME_COUNTED + check_head)
@@ -867,8 +949,9 @@ def source_of(text):
 def build(cxx, source, exe):
     src = exe.with_suffix(".cpp")
     src.write_text(FIXTURE.replace("@SOURCE@", source), encoding="utf-8")
-    subprocess.run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "gpu/vk"), "-o", str(exe), str(src)],
-                   check=True)
+    # (_CRT_SECURE_NO_WARNINGS: MSVC's CRT deprecates getenv and sscanf, as the game's own Windows build passes)
+    subprocess.run([cxx, "-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-D_CRT_SECURE_NO_WARNINGS", "-I", str(ROOT / "gpu/vk"),
+                    "-o", str(exe), str(src)], check=True)
 
 
 def top_level_statement(body, at):
@@ -895,7 +978,7 @@ def strip_comments(text):
 def wiring_problems(text):
     """what the fixture cannot see in vk_memory.cpp as the game builds it: an import leaving the table uncounted (the kept
     plan, which compares imports_taken, would read its Pool*: imported_take counts each, at its top level; pools_gen, which
-    the plan does not read, is its callers' as on main), the refresh span's count not reset, and =0 making the copies a
+    the plan does not read, is its callers' as on main), the refresh span's count not reset, and a plan making the copies a
     joined recording holds"""
     p = []
     text = strip_comments(text)   # (the code: a bump commented out is none, a // in a string literal no comment)
@@ -922,7 +1005,7 @@ def wiring_problems(text):
                  % plain[max(0, m.start() - 40):m.start() + 40])
         break
     refresh = block(text, "bool memory_rb_refresh(VkCommandBuffer up) {")
-    for need in ("gp.items = 0;", "rb_plan_make(plan, plan_mode != 0, plan_mode != 0 || !(joined && follow_stores));"):
+    for need in ("gp.items = 0;", "rb_plan_make(plan, plan_mode != 0, !hold);"):
         if need not in refresh:
             p.append("memory_rb_refresh: %s missing" % need)
     if "x.pages != y.pages" not in block(text, "bool rb_plan_same(const RbPlan& x, const RbPlan& y) {"):
@@ -968,13 +1051,13 @@ def test_wiring(text):
     for what, t in controls:
         if t == text or not wiring_problems(t):
             raise SystemExit("the wiring check passed a source with %s" % what)
-    print("PASS wiring: imported_take, the only way out, counts each import it takes (exactly); the span's count reset; =0 makes no held copies; "
-          "check compares the pages after the prune")
+    print("PASS wiring: imported_take, the only way out, counts each import it takes (exactly); the span's count reset; no plan "
+          "makes a joined recording's held copies; check compares the pages after the prune")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cxx", default="clang++")
+    parser.add_argument("--cxx", default=os.environ.get("CXX") or "clang++")
     parser.add_argument("--source", type=Path, default=ROOT / "gpu/vk/vk_memory.cpp")
     args = parser.parse_args()
     text = args.source.read_text(encoding="utf-8")
@@ -1000,11 +1083,13 @@ def main():
                 print(r.stdout + r.stderr, file=sys.stderr)
                 raise SystemExit("RX_VK_RB_REFRESH_PLAN=%r is not read as %d, once" % (value, want))
         print("RX_VK_RB_REFRESH_PLAN: unset and 1 on, 0/off/false/no off, check and 2 check, read once")
-        r = subprocess.run([str(exe), "--fixed"], capture_output=True, text=True, timeout=60, env=base_env)
-        print(r.stdout, end="")
-        if r.returncode:
-            print(r.stderr, end="", file=sys.stderr)
-            raise SystemExit("the fixed cases failed")
+        for follow in ("", "1"):   # (RX_VK_FOLLOW_STORES=1: a joined recording's plan too)
+            r = subprocess.run([str(exe), "--fixed"], capture_output=True, text=True, timeout=60,
+                               env=dict(base_env, **({"RX_VK_FOLLOW_STORES": follow} if follow else {})))
+            print(r.stdout, end="")
+            if r.returncode:
+                print(r.stderr, end="", file=sys.stderr)
+                raise SystemExit("the fixed cases failed (RX_VK_FOLLOW_STORES=%s)" % (follow or "unset"))
         r = subprocess.run([str(exe), "--log"], capture_output=True, text=True, timeout=60, env=base_env)
         print(r.stdout, end="")
         if r.returncode:

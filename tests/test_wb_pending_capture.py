@@ -366,10 +366,11 @@ def main():
     collect = block(text, 'void memory_collect_written() {')
     refresh = block(text, 'bool memory_rb_refresh(VkCommandBuffer up) {')
     # (its plan, RX_VK_RB_REFRESH_PLAN: kept while its pages and pools stay as they were; tests/test_rb_refresh_plan.py)
-    plan = "\n".join([block(text, 'struct RbPlan {') + ';', between(text, 'std::atomic<int64_t> st_rb_plan_made', '\n')] + [
+    plan = "\n".join([block(text, 'struct RbPlan {') + ';', between(text, 'std::atomic<int64_t> st_rb_plan_made', '\n'),
+                      between(text, 'int64_t st_rb_plan_ns', '\n')] + [
         block(text, marker) for marker in (
             'int rb_plan_mode() {', 'void rb_plan_make(RbPlan& plan, bool keep, bool runs = true) {', 'bool rb_plan_fresh(RbPlan& plan) {',
-            'bool rb_plan_same(const RbPlan& x, const RbPlan& y) {', 'void rb_plan_check(RbPlan& kept, bool fresh) {',
+            'bool rb_plan_same(const RbPlan& x, const RbPlan& y) {', 'const RbPlan& rb_plan_check(const RbPlan& kept, bool fresh) {',
             'void rb_plan_log() {')])
     made = reports(block(text, 'std::unique_ptr<Capture> capture_make() {'))
     taken = reports(block(text, 'bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed) {'))
@@ -380,8 +381,9 @@ def main():
         src, exe = Path(d) / 'pending.cpp', Path(d) / 'pending.exe'
         src.write_text(source, encoding='utf-8')
         subprocess.run([args.cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-I', str(ROOT / 'gpu/vk'), '-o', str(exe), str(src)], check=True)
+        # (RX_VK_RB_REFRESH_PLAN set: the kept plan, the game's default, whatever the caller's shell has)
         for mode in '012':
-            subprocess.run([str(exe)], check=True, env={**os.environ, 'CW_MODE': mode})
+            subprocess.run([str(exe)], check=True, env={**os.environ, 'CW_MODE': mode, 'RX_VK_RB_REFRESH_PLAN': '1'})
 
 
 if __name__ == '__main__':

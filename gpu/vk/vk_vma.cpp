@@ -8,10 +8,12 @@
 #include <vk_mem_alloc.h>
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <thread>
@@ -79,9 +81,9 @@ bool vma_init(PFN_vkGetInstanceProcAddr gipa) {
 // memory type the pool's is not, are allocated as before.
 VmaPool sparse_pool = VK_NULL_HANDLE;   // (the sparse mirrors' blocks': sparse_blocks_pool)
 uint32_t sparse_pool_type = UINT32_MAX;
+std::atomic<uint32_t> sparse_pool_refused{0};   // (pages its blocks refused, then asked of VMA's own: alloc_sparse_block)
 VmaPool image_pool = VK_NULL_HANDLE;
 bool image_pool_tried = false;
-uint32_t image_pool_type = UINT32_MAX;   // (the memory type of the images' pools: the textures' and the targets' are of it)
 // (the image_block_mb setting, RX_VK_IMAGE_BLOCK_MB=<n>, 16 and up: the block's size; 0 Auto, 32. VMA keeps one block empty for
 // the next image, 128 MB of VRAM that a 64 MB block would halve, at twice the memory objects: the driver allows ~4096, the
 // imported pools take ~2400. Read at the first pool, not at the start of the library: the settings are not there yet)
@@ -163,7 +165,7 @@ VmaPool images_pool() {
     uint32_t type = 0;
     if (vmaFindMemoryTypeIndexForImageInfo(vma, &rep, &ai, &type) != VK_SUCCESS) return VK_NULL_HANDLE;
     VmaPoolCreateInfo pi{};
-    pi.memoryTypeIndex = image_pool_type = type;
+    pi.memoryTypeIndex = type;
     // (longshot) Compacted, the textures have a pool of their own and this one holds the scratch images and DLSS's and the frame
     // interpolation's: 3 to 5 images of 6 MB all play long, in one 32 MB block (26 MB of it free: VRAM, or the machine's RAM on
     // an integrated GPU). Blocks of 8 MB there; an image bigger than that is a memory object of its own (create_image)
@@ -199,7 +201,7 @@ VmaPool textures_pool() {
     uint32_t type = 0;
     if (vmaFindMemoryTypeIndexForImageInfo(vma, &rep, &ai, &type) != VK_SUCCESS) return VK_NULL_HANDLE;
     VmaPoolCreateInfo pi{};
-    pi.memoryTypeIndex = image_pool_type = type;
+    pi.memoryTypeIndex = type;
     pi.blockSize = image_block();
     pi.priority = memory_tiers().textures;
     texture_pool_kept = make_pool(pi, blocks_at_start(true), texture_pool) * image_block();
@@ -927,12 +929,21 @@ bool create_sparse_buffer(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buf
 // holes in blocks that stayed (0.19-0.33 GB free in 55-100 ranges, no block empty: VMA gives a block back only when none of its
 // allocations is left); in blocks of their own 8 MB wide, more of them empty and are given back (0.16 GB free, 8 MB blocks;
 // 0.11 GB, 4 MB blocks) and the default blocks hold little free (0.01 GB). 0 puts them in the default blocks as before
+// (its value: 0, or 1 to 256 MB, the whole text a number; anything else is logged and the measured 8 kept)
+static int sparse_block_mb(const char* e) {
+    if (!e || !*e) return 8;
+    int mb = -1;
+    const char* end = e + std::strlen(e);
+    const auto [at, error] = std::from_chars(e, end, mb);
+    if (error == std::errc{} && at == end && mb >= 0 && mb <= 256) return mb;
+    logf("vk: RX_VK_SPARSE_BLOCK_MB=%s is not 0 or 1 to 256 (MB): 8", e);
+    return 8;
+}
 static VmaPool sparse_blocks_pool(const VkMemoryRequirements& req) {
     static std::once_flag once;
     std::call_once(once, [&] {
-        const char* e = getenv("RX_VK_SPARSE_BLOCK_MB");
-        const int mb = e && *e ? atoi(e) : 8;
-        if (mb <= 0) return;
+        const int mb = sparse_block_mb(getenv("RX_VK_SPARSE_BLOCK_MB"));
+        if (!mb) return;
         VmaAllocationCreateInfo ai{};   // (only to find the memory type)
         ai.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
         ai.priority = memory_tiers().rest;
@@ -951,17 +962,25 @@ static VmaPool sparse_blocks_pool(const VkMemoryRequirements& req) {
     return sparse_pool && (req.memoryTypeBits >> sparse_pool_type & 1) ? sparse_pool : VK_NULL_HANDLE;
 }
 /// One block of device memory for a sparse buffer (req's alignment and memory types), from VMA's blocks: counted in its
-/// budget as the rest of the device's memory is
-bool alloc_sparse_block(const VkMemoryRequirements& req, VmaAllocation& allocation, VkDeviceMemory& memory, uint64_t& offset) {
+/// budget as the rest of the device's memory is. A mirror's page comes from the sparse mirrors' pool (sparse_blocks_pool); a
+/// write-back shadow's from VMA's default blocks, as before: it lives as long as its write-back, not as a pool's heat
+bool alloc_sparse_block(const VkMemoryRequirements& req, VmaAllocation& allocation, VkDeviceMemory& memory, uint64_t& offset,
+                        SparseBlock use) {
     VkMemoryRequirements r = req;
     r.size = req.alignment;
     VmaAllocationCreateInfo ai{};
     ai.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     ai.priority = memory_tiers().rest;
     if (dev.memory_budget) ai.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
-    ai.pool = sparse_blocks_pool(req);
+    ai.pool = use == SparseBlock::mirror ? sparse_blocks_pool(req) : VK_NULL_HANDLE;
     VmaAllocationInfo info{};
-    if (vmaAllocateMemory(vma, &r, &ai, &allocation, &info) != VK_SUCCESS) {
+    VkResult res = vmaAllocateMemory(vma, &r, &ai, &allocation, &info);
+    if (res != VK_SUCCESS && ai.pool) {   // (the pool's blocks refused it, a new one not made: VMA's own may still hold room)
+        sparse_pool_refused.fetch_add(1, std::memory_order_relaxed);
+        ai.pool = VK_NULL_HANDLE;
+        res = vmaAllocateMemory(vma, &r, &ai, &allocation, &info);
+    }
+    if (res != VK_SUCCESS) {
         allocation = nullptr;
         return false;
     }
@@ -979,43 +998,44 @@ void destroy_sparse_buffer(VkBuffer buffer) {   // (its blocks' memory is the ca
 /// (every heap: what VMA has in blocks and allocations there, what the process uses of it, its budget; one line)
 /// The image pools: their blocks, the images in them, and the free ranges between them (every 600 presents, with the heaps)
 void vma_log_image_blocks() {
-    for (VmaPool pool : {image_pool, target_image_pool, texture_pool, sparse_pool}) {
+    for (VmaPool pool : {image_pool, target_image_pool, texture_pool}) {
         if (!pool) continue;
         VmaDetailedStatistics d{};
         vmaCalculatePoolStatistics(vma, pool, &d);
         logf("vk: image blocks%s: %u blocks %llu MB, %u images %llu MB; %u free ranges, the largest %llu MB",
-             pool == target_image_pool    ? " (render targets)"
-             : pool == texture_pool ? " (textures, compacted)"
-             : pool == sparse_pool  ? " (sparse mirrors)"
-                                    : "", d.statistics.blockCount,
+             pool == target_image_pool ? " (render targets)" : pool == texture_pool ? " (textures, compacted)" : "", d.statistics.blockCount,
              (unsigned long long)(d.statistics.blockBytes >> 20), d.statistics.allocationCount,
              (unsigned long long)(d.statistics.allocationBytes >> 20), d.unusedRangeCount,
              (unsigned long long)(d.unusedRangeSizeMax >> 20));
     }
+    // (the sparse mirrors' pool holds 64 KB pages, not images; and the pages its blocks refused, made in VMA's own blocks then)
+    if (sparse_pool) {
+        VmaDetailedStatistics d{};
+        vmaCalculatePoolStatistics(vma, sparse_pool, &d);
+        logf("vk: sparse mirror blocks: %u blocks %llu MB, %u pages %llu MB; %u free ranges, the largest %llu MB; %u pages refused, "
+             "in VMA's blocks",
+             d.statistics.blockCount, (unsigned long long)(d.statistics.blockBytes >> 20), d.statistics.allocationCount,
+             (unsigned long long)(d.statistics.allocationBytes >> 20), d.unusedRangeCount,
+             (unsigned long long)(d.unusedRangeSizeMax >> 20), sparse_pool_refused.load(std::memory_order_relaxed));
+    }
 }
-/// What VMA's default blocks hold (the buffers and the images no pool takes), by device-local memory type, the pools' taken off:
-/// the free space there is "blocks free" less the pools'
+/// The free space in VMA's blocks a texture or a whole buffer can take: block_free (vram_usage's, every block's) less the sparse
+/// mirrors' pool's, which only their 64 KB pages take
+uint64_t reusable_block_free(uint64_t block_free) {
+    if (!sparse_pool) return block_free;
+    VmaStatistics s{};
+    vmaGetPoolStatistics(vma, sparse_pool, &s);
+    return block_free - std::min(block_free, s.blockBytes - std::min(s.blockBytes, s.allocationBytes));
+}
+/// What VMA's default blocks hold (the buffers and the images no pool takes), by device-local memory type: read from its default
+/// block vectors themselves, with no pool's blocks and no allocation of a memory object of its own in it
 void vma_log_default_blocks() {
-    VmaTotalStatistics ts{};
-    vmaCalculateStatistics(vma, &ts);
-    const struct { VmaPool pool; uint32_t type; } pools[] = {{image_pool, image_pool_type},
-                                                            {target_image_pool, target_image_pool_type},
-                                                            {texture_pool, image_pool_type},
-                                                            {texture_small_pool, image_pool_type},
-                                                            {sparse_pool, sparse_pool_type}};
     for (uint32_t t = 0; t < dev.memory.memoryTypeCount; t++) {
-        if (!(dev.memory.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) || !ts.memoryType[t].statistics.blockCount) continue;
-        VmaDetailedStatistics d = ts.memoryType[t];
-        for (const auto& [pool, type] : pools) {
-            if (!pool || type != t) continue;
-            VmaDetailedStatistics p{};
-            vmaCalculatePoolStatistics(vma, pool, &p);
-            d.statistics.blockCount -= std::min(d.statistics.blockCount, p.statistics.blockCount);
-            d.statistics.blockBytes -= std::min(d.statistics.blockBytes, p.statistics.blockBytes);
-            d.statistics.allocationCount -= std::min(d.statistics.allocationCount, p.statistics.allocationCount);
-            d.statistics.allocationBytes -= std::min(d.statistics.allocationBytes, p.statistics.allocationBytes);
-            d.unusedRangeCount -= std::min(d.unusedRangeCount, p.unusedRangeCount);
-        }
+        if (!(dev.memory.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) || !vma->m_pBlockVectors[t]) continue;
+        VmaDetailedStatistics d;
+        VmaClearDetailedStatistics(d);
+        vma->m_pBlockVectors[t]->AddDetailedStatistics(d);
+        if (!d.statistics.blockCount) continue;
         logf("vk: default blocks (memory type %u): %u blocks %llu MB, %u allocations %llu MB; %llu MB free in %u ranges", t,
              d.statistics.blockCount, (unsigned long long)(d.statistics.blockBytes >> 20), d.statistics.allocationCount,
              (unsigned long long)(d.statistics.allocationBytes >> 20),

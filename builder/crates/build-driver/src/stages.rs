@@ -46,6 +46,9 @@ pub struct Patches {
     pub applied: usize,
     /// The switch table the game folder keeps (`exefs_switch.txt`, `game_files::switches`); empty: no switch.
     pub switches: String,
+    /// The main module's offsets the taken patches change (`exefs_ranges.txt`, `game_files::patches::ranges_text`), for
+    /// the native hooks; empty: not known, and no file is written.
+    pub ranges: String,
     /// The mods' code module files (`game_files::modules`), each built in or left out.
     pub modules: Vec<game_files::modules::ModuleFile>,
 }

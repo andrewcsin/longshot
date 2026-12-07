@@ -261,7 +261,13 @@ impl P<'_, '_> {
         }
         let k = 22.0 * s;
         let (cx, cy) = ((a[0] + a[2]) * 0.5, (a[1] + a[3]) * 0.5);
-        let ink = col(if focused || hovered || open { ColorToken::InkBright } else { ColorToken::Muted });
+        // (the power button is the theme's danger colour, lit or not)
+        let power = props.icon.is_some() && props.icon.map(usize::from) == crate::icons::icon("power");
+        let ink = col(match (power, focused || hovered || open) {
+            (true, _) => ColorToken::Danger,
+            (false, true) => ColorToken::InkBright,
+            (false, false) => ColorToken::Muted,
+        });
         if let Some(i) = props.icon {
             crate::icons::paint(
                 usize::from(i),
@@ -736,6 +742,8 @@ impl P<'_, '_> {
                     );
                 }
             }
+            // (a window with `titleBar={false}` has none: its contents from its top)
+            Kind::Window if props.no_title_bar => {}
             Kind::Window => {
                 let bar = rect(r[0], r[1], r[2], r[1] + TITLE_BAR * s);
                 let top_radii = [radii[0], radii[1], 0.0, 0.0];
@@ -744,7 +752,9 @@ impl P<'_, '_> {
                 let title =
                     self.cx.title.clone().or_else(|| props.title.as_deref().map(str::to_string)).unwrap_or_default();
                 let side = bar[3] - bar[1];
-                let boxes = if self.cx.popout == 0 { 1.0 } else { 2.0 };
+                // (the pop-out box is the root window's: a Window inside it has none)
+                let popout = if i == 0 { self.cx.popout } else { 0 };
+                let boxes = if popout == 0 { 1.0 } else { 2.0 };
                 let tb = rect(bar[0] + pad, bar[1], bar[2] - side * boxes - pad, bar[3]);
                 self.label(
                     &title,
@@ -760,8 +770,8 @@ impl P<'_, '_> {
                 let m = side / 3.0;
                 let close = rect(bar[2] - side + m, bar[1] + m, bar[2] - m, bar[3] - m);
                 crate::icons::paint(crate::icons::CLOSE, close, col(ColorToken::Muted), clip, &mut self.out.list);
-                if self.cx.popout != 0 {
-                    let icon = if self.cx.popout == 2 { crate::icons::POP_IN } else { crate::icons::POP_OUT };
+                if popout != 0 {
+                    let icon = if popout == 2 { crate::icons::POP_IN } else { crate::icons::POP_OUT };
                     let r = rect(bar[2] - side * 2.0 + m, bar[1] + m, bar[2] - side - m, bar[3] - m);
                     crate::icons::paint(icon, r, col(ColorToken::Muted), clip, &mut self.out.list);
                 }

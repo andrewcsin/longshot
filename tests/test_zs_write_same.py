@@ -19,6 +19,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compiler_command import parse_compiler  # noqa: E402
+
 RUN_ALL_ARGS = ["--cc", "{cc}"]
 ROOT = Path(__file__).resolve().parents[1]
 ZSTD = ROOT / "third_party/zstd/lib"
@@ -81,7 +84,7 @@ def main():
         shutil.copy(ROOT / "gpu/vk/compat/longshot_env.h", tmp / "gpu/vk/compat/longshot_env.h")
         (tmp / "main.c").write_text(MAIN, encoding="utf-8")
         exe = tmp / ("zs_write.exe" if os.name == "nt" else "zs_write")
-        command = [a.cc, "-std=gnu11", "-O1", "-w", "-I", str(inc), "-I", str(ZSTD), "-DZSTD_DISABLE_ASM"]
+        command = (parse_compiler(a.cc) or [a.cc]) + ["-std=gnu11", "-O1", "-w", "-I", str(inc), "-I", str(ZSTD), "-DZSTD_DISABLE_ASM"]
         sources = [str(tmp / "main.c")] + [str(inc / n) for n in ("romfs.c", "romfs_index.c", "zs.c")] + [str(ZSTD / s) for s in ZSTD_SOURCES]
         if os.name != "nt":
             command += ["-I", str(ROOT / "host/posix"), "-D_GNU_SOURCE"]
@@ -91,12 +94,13 @@ def main():
         if built.returncode:
             print(built.stdout + built.stderr)
             return 1
-        out = tmp / "cache" / "External.bfotf.zs"
+        rel = "cache/External.bfotf.zs"   # (relative, from tmp: the fixture's narrow argv holds any TEMP)
+        out = tmp / rel
         out.parent.mkdir()
         old = 1_000_000_000   # (2001: a time no write here gives the file)
 
         def write(seed, n):
-            run = subprocess.run([str(exe), str(out), str(seed), str(n)], capture_output=True, text=True, timeout=60)
+            run = subprocess.run([str(exe), rel, str(seed), str(n)], cwd=tmp, capture_output=True, text=True, timeout=60)
             if run.returncode:
                 raise SystemExit("FAIL: seed %d, %d bytes: %s" % (seed, n, run.stderr.strip()))
             if Path(str(out) + ".new").exists():

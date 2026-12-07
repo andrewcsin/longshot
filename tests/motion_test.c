@@ -261,6 +261,36 @@ int main(void) {
         }
     }
 
+    /* ... and a hold near upright keeps the scaled tilt: from 1.2 rad nose up, 0.4 more at 200% is 0.8 out (past
+       straight up), inverted -0.4 */
+    for (int c = 0; c < 2; c++) {
+        const float sv = c ? 1.0f : 2.0f, want = c ? -0.4f : 0.8f;
+        float h0, t0, h1, t1;
+        start(&m, 0, cosf(1.2f), -sinf(1.2f));
+        run(&m, 0, 0, 0, 2.5f, 1, sv, 0, c);
+        NEAR(hos_motion_heading_tilt(m.out.direction, &h0, &t0), 1, 0);
+        run(&m, 1, 0, 0, 0.4f, 1, sv, 0, c);
+        NEAR(hos_motion_heading_tilt(m.out.direction, &h1, &t1), 1, 0);
+        NEAR(hos_motion_wrap(t1 - t0), want, 0.03);
+    }
+
+    /* the pad on its side (its right axis up, where heading and tilt can't be told) still turns as scaled: rolled onto
+       its side from flat, a half radian turn about the world's up at 200% and inverted, rolled back; the forward axis's
+       heading has turned 1.0 and -0.5 out, and the right axis is level again */
+    for (int c = 0; c < 2; c++) {
+        const float sh = c ? 1.0f : 2.0f, want = c ? -0.5f : 1.0f;
+        start(&m, FLAT);
+        run(&m, 0, 0, 0, 0.5f, sh, 1, c, 0);
+        const float a0 = atan2f(m.out.direction[4], m.out.direction[3]);
+        run(&m, 0, 0, 1.5708f, 1, sh, 1, c, 0);
+        NEAR(fabsf(m.out.direction[2]) > 0.99f, 1, 0);
+        run(&m, su[0] * 0.5f, su[1] * 0.5f, su[2] * 0.5f, 1, sh, 1, c, 0);
+        run(&m, 0, 0, -1.5708f, 1, sh, 1, c, 0);
+        run(&m, 0, 0, 0, 0.5f, sh, 1, c, 0);
+        NEAR(hos_motion_wrap(atan2f(m.out.direction[4], m.out.direction[3]) - a0), want, 0.04);
+        NEAR(m.out.direction[2], 0, 0.02);
+    }
+
     /* a repeat of the last reading is no reading (its time goes into the next), and a stall is no step */
     start(&m, FLAT);
     run(&m, 0, 0, 0, 0.2f, 1, 1, 0, 0);

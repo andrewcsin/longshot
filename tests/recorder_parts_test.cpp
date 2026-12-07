@@ -130,7 +130,15 @@ static VkResult VKAPI_CALL fake_wait_fences(VkDevice, uint32_t, const VkFence*, 
     note("fence wait");
     return VK_SUCCESS;
 }
+// (slot_reuse_*: the reused slot's previous part, and its GPU work, the gates the release thread opens. A slot's resets and
+// begins before its GPU work is done are a fault, whichever thread makes them and whatever order the log shows)
+static std::atomic<uint64_t> g_reuse_ticket{0};
+static std::atomic<bool> g_gpu_waiting{false}, g_gpu_done{false};
+static void slot_gate_open() {
+    if (g_reuse_ticket && !g_gpu_done) fail("the slot's resets and begins reached the driver before its GPU work completed");
+}
 static VkResult VKAPI_CALL fake_reset_pool(VkDevice, VkCommandPool p, VkCommandPoolResetFlags) {
+    slot_gate_open();
     note("reset " + name(p));
     return slot_result();
 }
@@ -139,6 +147,7 @@ static void VKAPI_CALL fake_destroy_image(VkDevice, VkImage i, const VkAllocatio
 static void VKAPI_CALL fake_destroy_view(VkDevice, VkImageView v, const VkAllocationCallbacks*) { note("destroy view " + name(v)); }
 static bool g_begin_on_main = false;   // (a command buffer's begin made on the main thread, the producer)
 static VkResult VKAPI_CALL fake_begin(VkCommandBuffer cb, const VkCommandBufferBeginInfo*) {
+    slot_gate_open();
     if (std::this_thread::get_id() == g_main_id) g_begin_on_main = true;
     note("begin " + name(cb));
     return slot_result();
@@ -210,8 +219,6 @@ static mkwvk::QueueMutex queue_mu;   // (the replay's queue's: the one a part's 
 static const VkFence kSlotFence = (VkFence)(uintptr_t)0xF0;
 static const VkSemaphore kBatchTimeline = (VkSemaphore)(uintptr_t)0xF1;
 static constexpr uint64_t kBatchValue = 7;
-static uint64_t g_reuse_ticket;
-static std::atomic<bool> g_gpu_waiting{false}, g_gpu_done{false};
 static bool g_reuse_batch;
 
 namespace mkwvk {
@@ -233,7 +240,7 @@ static void queue_flush_locked() {
 }
 namespace fps_stats { constexpr int kRtGpu = 0; }
 struct FpsRtWait { explicit FpsRtWait(int) {} };
-static int64_t st_wait_ns;
+[[maybe_unused]] static int64_t st_wait_ns;   // (begin_recording's count, read by nothing here)
 static uint64_t rec_part_next;
 static struct { int (*ab_value)(const char*, int); } *host = nullptr;
 static void occ_collect() {}
@@ -310,7 +317,8 @@ static void reuse_slot(bool batched, bool already_flushed) {
 
     gate(false);
     vkCmdSetLineWidth(kC, kGated);
-    rec_ticket[0] = rec::post_part([&r, batched, already_flushed] {
+    rec_ticket[0] = rec::post_part([batched, already_flushed] {
+        Recording& r = recordings[0];   // (a global's: no capture, as clang's -Wunused-lambda-capture would have it)
         std::lock_guard lk(dev.present_mu);
         if (batched) r.batch = kBatchValue;
         if (already_flushed) batch_flushed = kBatchValue;
@@ -325,6 +333,8 @@ static void reuse_slot(bool batched, bool already_flushed) {
         if (!soon([] { return rec::g_rec.part_waiters.load() != 0; })) fail("reuse did not wait for the previous part");
         gate(true);
         if (!soon([] { return g_gpu_waiting.load(); })) fail("reuse did not wait for the slot's GPU work");
+        // (the recorder idle before the GPU work completes: a slot's startup posted early has reached the driver by then)
+        if (!soon([] { return rec::g_rec.R.load() == rec::g_rec.W.load(); })) fail("the recorder did not go idle during the GPU wait");
         {
             std::lock_guard lk(g_mu);
             g_gpu_done = true;

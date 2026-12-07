@@ -15,7 +15,9 @@ real vk_work.h, vk_recorder.h and vk_internal.h's QueueMutex.
     and begin_recording's fallback (OwnSlot) makes them on the producer at once; the post publishes the packet.
     env_slot_begin_on/_off: RX_VK_RECORDER_SLOT_BEGIN as mode_init reads it from the environment
   - slot_fail_*: a fake driver refusal at each slot operation takes the renderer's fatal path before any more commands run.
-  - slot_reuse_*: the real begin_recording and recording_wait, with the previous part and GPU separately gated.
+  - slot_reuse_*: the real begin_recording and recording_wait, with the previous part and GPU separately gated; the fake
+    resets and begins fail when they reach the driver before the slot's GPU work completed (the recorder idle by then),
+    and a control posts the slot's startup before its GPU wait (fence and batch).
     Reuse waits for the slot's fence or batch timeline value and flushes a held batch when needed.
   - timeout: a wait for a part with a deadline comes back unmet in time, and owes the next part's submit a flush of what is held
     (vk_replay.cpp part_submit: a waiter's flush that came before its part was held, RX_VK_BATCH), once; a poll owes none
@@ -529,8 +531,9 @@ def main():
         ("a slot's resets and begins posted with RX_VK_RECORDER_SLOT_BEGIN=0", "slot_begin_off",
          "posted with RX_VK_RECORDER_SLOT_BEGIN=0",
          broken(recorder, POST, POST.replace("!g_slot_begin.load(std::memory_order_relaxed) || ", ""), "slot_begin switch")),
+        # (made there, the producer's own resets wait for the recorder held in the packet in flight: the case's watchdog)
         ("a slot's resets and begins made on the producer, ahead of the ring", "slot_begin",
-         "the slot's reset reached the driver ahead of the packet in flight",
+         "watchdog: a slot's resets and begins waited for the recorder held in another packet",
          broken(recorder, POST, POST + "    if (g_slot_begin) return f(), true;\n", "slot_begin producer")),
         ("a slot's resets and begins not published at their post", "slot_begin",
          "the slot's packet not published at its post",
@@ -598,6 +601,22 @@ def main():
                            % (new, expected, case, code, out_text))
             else:
                 print("PASS control: %s fails with %s" % (case, new))
+        # (a slot's startup posted before its GPU wait: the recorder makes the resets and begins while the wait is still
+        # blocked, the fakes' gate closed, whatever order the log shows)
+        begin = block(replay, "Recording& begin_recording(uint64_t value) {", where="vk_replay.cpp")
+        old = "        recording_wait(r);\n"
+        new = "        rec::post_slot_begin(SlotBegin{dev.device, r.pool, VK_NULL_HANDLE, r.cmd, VK_NULL_HANDLE});\n" + old
+        if begin.count(old) != 1:
+            raise SystemExit("begin_recording: the control anchor %r must appear once" % old)
+        expected = "the slot's resets and begins reached the driver before its GPU work completed"
+        for case in ("slot_reuse_batch", "slot_reuse_fence"):
+            changed = replay.replace(begin, begin.replace(old, new), 1)
+            code, out_text = run(build(cxx, args.headers, out, recorder, "early_control_" + case, changed), case)
+            if code != 1 or "FAIL: " + expected not in out_text.splitlines():
+                bad.append("the control with the slot's startup posted before its GPU wait expected %r in %s with exit 1, "
+                           "got exit %s\n%s" % (expected, case, code, out_text))
+            else:
+                print("PASS control: %s fails with the slot's startup posted before its GPU wait" % case)
     if bad:
         raise SystemExit("FAIL:\n  " + "\n  ".join(bad))
     print("PASS: the recorder takes whole parts and submits them; what needs a part submitted waits for that, and the queue's "

@@ -19,10 +19,14 @@ A binding in such a pool got no import (gpu_buffer's empty answer), and the pool
 mirrors, mirrors_trim, the capture's pool ranges) took its memory for memory no pool holds. Also, both readers of
 hos_gpu_pools asked for at most 8192 pools and left the highest ones out past that.
 
+Since the host counts the pools by range, a pool object the game finalized twice took a second live pool of the same
+range out of the list (nvnMemoryPoolFinalize untracked whatever its object still named).
+
 The host fixture is host/nvdrv.c's GPU address-space section as it is (the mappings, hos_gpu_track, hos_gpu_pools),
-with stand-ins for the lock and the log. It runs named sequences, a thousand pools and a random sequence of up to 700
-at once, and after every step compares what hos_gpu_pools lists with the live pools counted by range: each listed
-once, in address order.
+and host/nvn_native.c's nvnMemoryPoolFinalize as it is, with stand-ins for the lock, the log and the virtual pools.
+It runs named sequences, a thousand pools, a random sequence of up to 700 at once and a pool object finalized twice,
+and after every step compares what hos_gpu_pools lists with the live pools counted by range: each listed once, in
+address order.
 
 The renderer fixture is vk_memory.cpp's GuestPool, memory_sync, game_pool_of and gpu_pool_piece as they are, fed pool
 lists by a stand-in host: disjoint, adjacent, nested (one and several inside one), the same start, overlapping, a chain,
@@ -47,7 +51,8 @@ RUN_ALL_ARGS = ["--cc", "gcc", "--cxx", "{cxx}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 
-HOST_CASES = ["same-start", "same-range", "inside", "outer-first", "ioctl-map", "order", "cap", "many", "random"]
+HOST_CASES = ["same-start", "same-range", "inside", "outer-first", "ioctl-map", "order", "cap", "many", "random",
+              "finalize-twice"]
 RENDERER_CASES = ["disjoint", "adjacent", "nested", "nested-many", "same-start", "overlap", "chain", "duplicate", "aligned", "cap"]
 
 HOST_FIXTURE = r"""
@@ -67,6 +72,27 @@ void hos_gpu_pages_set(uint64_t guest, uint64_t size) { (void)guest; (void)size;
 
 /* ACTUAL */
 
+/* (stand-ins for what nvnMemoryPoolFinalize calls: guest pointers are host pointers here, and no pool is virtual) */
+typedef struct { uint64_t x[31]; } Ctx;
+#define NV(name) static void n_##name(Ctx *c, void *u_)
+#define P(i) ((void *)(uintptr_t)c->x[i])
+#define NVN_MAGIC(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
+#define NVN_MEMORY_POOL_FLAGS_VIRTUAL 0x200u
+#define VPAGE 0x10000ull
+typedef int SRWLOCK;
+#define AcquireSRWLockExclusive(l) ((void)(l))
+#define ReleaseSRWLockExclusive(l) ((void)(l))
+/* NVN_POOL */
+struct nvn_vmap { uint64_t gpu, size; uint64_t *page; uint32_t *run; struct nvn_vmap *next; };
+static struct nvn_vmap *vmaps, *dead_vmaps;
+static SRWLOCK vmap_lock;
+static LONG vmap_gen;
+static struct nvn_vmap *pool_vmap(const nvn_pool *o) { (void)o; return NULL; }
+static void rx_nvn_vmap_changing(uint64_t gpu, uint64_t size) { (void)gpu; (void)size; }
+static void game_prompts_pool_gone(uint64_t mem) { (void)mem; }
+
+/* FINALIZE */
+
 /* ---- the live pools, counted by their page-rounded range, as the game made and finalized them ---- */
 typedef struct { uint64_t lo, hi; int n; } Live;
 static Live live[4096];
@@ -74,8 +100,7 @@ static int nlive;
 static int failures;
 static const char *step = "";
 
-static void pool(uint64_t guest, uint64_t size, int on) {
-    hos_gpu_track(guest, size, on);
+static void count(uint64_t guest, uint64_t size, int on) {
     const uint64_t lo = guest & ~0xFFFULL, hi = (guest + size + 0xFFF) & ~0xFFFULL;
     int i = 0;
     while (i < nlive && (live[i].lo != lo || live[i].hi != hi)) i++;
@@ -85,6 +110,24 @@ static void pool(uint64_t guest, uint64_t size, int on) {
     } else if (i < nlive && --live[i].n == 0) {
         live[i] = live[--nlive];
     }
+}
+static void pool(uint64_t guest, uint64_t size, int on) {
+    hos_gpu_track(guest, size, on);
+    count(guest, size, on);
+}
+/* a pool object made as nvnMemoryPoolInitialize makes one, and finalized by the real nvnMemoryPoolFinalize */
+static void made(nvn_pool *o, uint64_t guest, uint64_t size) {
+    memset(o, 0, sizeof *o);
+    o->magic = NVN_MAGIC('P', 'O', 'O', 'L');
+    o->mem = o->gpu = guest;
+    o->size = size;
+    pool(guest, size, 1);
+}
+static void finalized(nvn_pool *o, int live_before) {   /* (live_before: the game had not finalized it yet) */
+    Ctx c = {{0}};
+    c.x[0] = (uint64_t)(uintptr_t)o;
+    if (live_before) count(o->mem, o->size, 0);
+    n_nvnMemoryPoolFinalize(&c, NULL);
 }
 static int by_range(const void *a, const void *b) {
     const Live *x = (const Live *)a, *y = (const Live *)b;
@@ -188,6 +231,14 @@ int main(int argc, char **argv) {
                 STEP(text, pool(guest, size, 0));
             }
         }
+    } else if (!strcmp(c, "finalize-twice")) {   /* (a pool object finalized again: a live pool of its range stays) */
+        static nvn_pool a, b;
+        STEP("a 1 MB pool object at A", made(&a, A, MB));
+        STEP("another 1 MB pool object at A", made(&b, A, MB));
+        STEP("the first finalized", finalized(&a, 1));
+        STEP("the first finalized again", finalized(&a, 0));
+        STEP("the second finalized", finalized(&b, 1));
+        STEP("the second finalized again", finalized(&b, 0));
     } else {
         printf("no case %s\n", c);
         return 2;
@@ -383,10 +434,14 @@ READERS = {
 }
 
 
-def host_fixture(nvdrv):
-    """host/nvdrv.c's GPU address-space section (the mappings, hos_gpu_track, hos_gpu_pools), as it is, in the fixture"""
+def host_fixture(nvdrv, native, rx_nvn):
+    """host/nvdrv.c's GPU address-space section (the mappings, hos_gpu_track, hos_gpu_pools), and host/nvn_native.c's
+    nvnMemoryPoolFinalize with the pool object it reads (gpu/render/rx_nvn.h), as they are, in the fixture"""
     section = between(nvdrv, "/* ---- the GPU address space", "/* The guest memory the GPU can reach")
-    return HOST_FIXTURE.replace("/* ACTUAL */", section)
+    pool = between(rx_nvn, "typedef struct {\n    uint32_t magic, flags;\n    uint64_t mem;", "typedef struct { const nvn_pool *pool;")
+    finalize = block(native, "static int no_pool(") + "\n" + block(native, "NV(nvnMemoryPoolFinalize) {") + "\n"
+    return (HOST_FIXTURE.replace("/* ACTUAL */", section).replace("/* NVN_POOL */", pool)
+            .replace("/* FINALIZE */", finalize))
 
 
 def renderer_fixture(memory):
@@ -423,13 +478,15 @@ def main():
     p.add_argument("--cxx", default="clang++")
     a = p.parse_args()
     nvdrv = (a.source / "host/nvdrv.c").read_text(encoding="utf-8")
+    native = (a.source / "host/nvn_native.c").read_text(encoding="utf-8")
+    rx_nvn = (a.source / "gpu/render/rx_nvn.h").read_text(encoding="utf-8")
     memory = (a.source / "gpu/vk/vk_memory.cpp").read_text(encoding="utf-8")
     failed = ["source: " + problem for problem in source_problems(memory)]
     for problem in failed:
         print("FAIL", problem, flush=True)
     with tempfile.TemporaryDirectory(prefix="gpu-pools-") as temp:
         temp = Path(temp)
-        (temp / "host.c").write_text(host_fixture(nvdrv), encoding="utf-8")
+        (temp / "host.c").write_text(host_fixture(nvdrv, native, rx_nvn), encoding="utf-8")
         failed += build_and_run([a.cc, "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                                  "-Wno-unused-variable", "-Wno-unused-parameter", str(temp / "host.c"), "-o", str(temp / "host.exe")],
                                 temp / "host.exe", HOST_CASES, "host")
@@ -442,7 +499,7 @@ def main():
     if failed:
         print("FAILED:", ", ".join(failed), flush=True)
         sys.exit(1)
-    print("PASS: every live pool is listed once, in address order, and every address and range inside one finds the last pool "
+    print("PASS: every live pool is listed once, in address order (a pool object finalized twice too), and every address and range inside one finds the last pool "
           "starting at or below it that holds it", flush=True)
 
 

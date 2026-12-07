@@ -133,6 +133,11 @@ unsafe extern "C" {
     pub fn hos_wait_on(word: *mut u32, expected: u32, ms: u32);
     /// Wakes every waiter on the host-memory word `word`.
     pub fn hos_wake_all(word: *mut u32);
+    /// Locks the guest nn::os mutex at `guest` as the game's LockMutex does (recursive for the calling thread); `c` the guest
+    /// context, or null. 1 when another thread held it as it was asked for (the lock waited), 0 when not.
+    pub fn hos_guest_mutex_lock(guest: u64, c: *mut Ctx) -> c_int;
+    /// Unlocks the guest nn::os mutex at `guest` as the game's UnlockMutex does.
+    pub fn hos_guest_mutex_unlock(guest: u64);
     /// The calling guest thread gives its virtual core up for a block: 1 when it held one (then [`hos_vcore_back`]).
     pub fn hos_vcore_away() -> c_int;
     /// The calling guest thread takes a virtual core back after a block.

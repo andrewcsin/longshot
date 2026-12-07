@@ -204,6 +204,11 @@ int hos_wait_bound(void);
 void hos_wait_on(volatile uint32_t *word, uint32_t expected, uint32_t ms);
 /* Wakes every waiter on the host-memory word `word`. */
 void hos_wake_all(volatile uint32_t *word);
+/* Locks the guest nn::os mutex at `guest` as the game's LockMutex does (recursive for the calling thread); `c` the guest
+   context, or null. 1 when another thread held it as it was asked for (the lock waited), 0 when not. */
+int hos_guest_mutex_lock(uint64_t guest, Ctx *c);
+/* Unlocks the guest nn::os mutex at `guest` as the game's UnlockMutex does. */
+void hos_guest_mutex_unlock(uint64_t guest);
 /* The calling guest thread gives its virtual core up for a block: 1 when it held one (then [`hos_vcore_back`]). */
 int hos_vcore_away(void);
 /* The calling guest thread takes a virtual core back after a block. */

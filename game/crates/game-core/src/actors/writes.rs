@@ -1402,6 +1402,48 @@ mod tests {
     }
 
     #[test]
+    fn a_write_accepted_while_its_actors_entry_is_published_is_made_on_its_own_ticket() {
+        world();
+        put_actor(0, 1);
+        put_life(0, "Enemy_Keese", 2, 8);
+        let model = MISC + 0x600;
+        fake::write_u64(components(0) + layout::MODEL.offset(), model);
+        fake::write(model + layout::MODEL_SHOWN.offset(), &[1]);
+        let list = listed(&[0]);
+        let h = Handle { id: 1, generation: 1 };
+        let mut q = queue();
+        let mut published = Published::default();
+        // frame N: a life write, published and waiting for its actor
+        q.writes(&list, features(), &[life_write(1, 4)], &mut |t| {
+            published.0.push(t);
+            true
+        });
+        let first = published.last().entries()[0].ticket;
+        // frame N+1: a hide of the same actor accepted (the API answered true) ...
+        let hide = ActorWrite { shown: Some(false), ..ActorWrite::new(WriteTarget::Listed(h)) };
+        assert!(q.queue(&list, features(), &hide));
+        // ... and, before the frame's table is up, the actor's update takes frame N's entry: the life alone
+        site(published.0[0].as_deref().unwrap(), actor(0));
+        assert_eq!(life_now(actor(0)), Some(4));
+        q.writes(&list, features(), &[], &mut |t| {
+            published.0.push(t);
+            true
+        });
+        let t = published.0.last().unwrap().as_deref().expect("the hide still to make: a table up");
+        assert_eq!(t.n, 1, "frame N's write is made and reaped, the hide waits");
+        let e = t.entries()[0];
+        assert_eq!(WriteKinds(e.what), WriteKinds::SHOWN, "the hide alone");
+        assert_ne!(e.ticket, first, "on its own ticket");
+        site(t, actor(0));
+        assert_eq!(layout::MODEL_SHOWN.read(model), Some(0), "hidden");
+        q.writes(&list, features(), &[], &mut |t| {
+            published.0.push(t);
+            true
+        });
+        assert_eq!(q.counts(), WriteCounts { made: 2, dropped: 0 });
+    }
+
+    #[test]
     fn a_position_write_calls_the_controllers_method_with_the_vector_below_the_stack() {
         world();
         put_actor(0, 1);

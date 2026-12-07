@@ -1653,6 +1653,21 @@ mod tests {
     }
 
     #[test]
+    fn the_first_start_with_an_xbox_pad_writes_no_pad_line() {
+        use host_sys::fake::set_pad_device;
+        use std::sync::atomic::Ordering::Relaxed;
+        let _one = lock(&FAKE_LINK);
+        // (Auto layout preset reads the PC layout from the pad; the next start reads the same, so no pad_ line differs)
+        set_pad_device(1);
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(1, Relaxed);
+        let d = doc("", &[]);
+        let text = d.text();
+        host_sys::devices::FAKE_KEYBOARD_LAYOUT.store(0, Relaxed);
+        set_pad_device(0);
+        assert!(text.contains("key_layout=1") && !text.contains("pad_"), "{text}");
+    }
+
+    #[test]
     fn the_first_start_writes_a_default_key_the_file_holds_and_one_left_empty() {
         use binds::Set;
         use std::sync::atomic::Ordering::Relaxed;

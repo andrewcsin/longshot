@@ -45,9 +45,19 @@ inline Choice choose(const char* env, bool native_mesh, bool marker, bool compre
 ///   of waits, and also one session of 62.6 ms: it is taken back at its first session over kNowMs (the second of two there,
 ///   at 2,559 ms), not always at its first;
 /// - over kStrikeMs: the marker only if the session before this one was over it too (a strike file says so, taken away at
-///   each start: two sessions running, not two ever)
+///   each start: two sessions running, not two ever);
+/// - a wait that ended while the PC's RAM was short (ram_short) is not counted at all, neither for the marker nor the strike:
+///   there the loads wait on the memory, not on the driver. On a 32 GB PC (RTX 5080, Windows) a session played beside another
+///   game waited 17 to 30 times longer (median 10.6 ms against 0.63 ms) and left the marker (2,034 ms), and the start it set
+///   took 16 GB of RAM at the first frame against 4.2 GB, the pressure that set the marker. The log says it once a session
 constexpr double kLongMs = 20.0, kStrikeMs = 500.0, kNowMs = 2000.0;
 inline bool counts(double wait_ms) { return wait_ms > kLongMs; }
+/// The RAM available (MB: Windows' available physical memory, Linux's MemAvailable or a cgroup's room) under which a wait is
+/// not counted, as the wait ends. The same 1536 MB as linux_pressure.h's kDefaultAvailReserve, where Linux's reclaim begins
+/// to stall texture uploads; on that 32 GB PC the session above read 965 MB available (median), a healthy one 8.8 GB or
+/// more all through. A wait that began short and ended with room counts
+constexpr uint64_t kShortRamMb = 1536;
+inline bool ram_short(uint64_t avail_mb) { return avail_mb < kShortRamMb; }
 enum class Waits { kFine, kStrike, kStart };
 inline Waits waits_verdict(double long_waits_ms, bool struck_last_session) {
     if (long_waits_ms > kNowMs) return Waits::kStart;

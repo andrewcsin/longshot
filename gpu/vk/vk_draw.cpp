@@ -6512,6 +6512,9 @@ VkResult own_cache_sdk_pipelines(PFN_vkCreateComputePipelines create, VkDevice d
 /// (longshot) The driver faults the pipeline compiles caught so far (guarded_graphics, guarded_compute): the preparation's
 /// watchdog says so (vk_main.cpp). Outside the unnamed namespace: vk_main.cpp links to it
 int driver_faults() { return st_driver_faults.load(std::memory_order_relaxed); }
+/// (longshot) memory_available_mb, for vk_programs.cpp's load_wait_note: declared in the header itself it would be a second
+/// function (the definition sits in the unnamed namespace), as extern_guarded_graphics below says
+uint64_t available_ram_mb() { return memory_available_mb(); }
 std::atomic<int64_t> st_driver_out_of_memory{0};
 /// (longshot) The guarded driver calls, for vk_shader.cpp and vk_temporal.cpp. Declaring guarded_* itself in the header
 /// is a second function (the definitions sit in the unnamed namespace) and every call in this file is ambiguous.

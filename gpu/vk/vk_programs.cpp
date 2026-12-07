@@ -403,13 +403,23 @@ namespace {
 /// this session. Over kNowMs of them, or over kStrikeMs in this session and in the one before it, and the next start of this
 /// install loads before the title again (longshot_load_start.txt; a preparation removes it). Over kStrikeMs for the first
 /// time only leaves a strike for the next session to find. Loads at create are for PCs where a first use hardly ever meets one
-std::atomic<int64_t> wait_worst_ns{0}, wait_long_ns{0};
+// (wait_short_ns: the long waits left out because the RAM was short as they ended, load_default.h ram_short)
+std::atomic<int64_t> wait_worst_ns{0}, wait_long_ns{0}, wait_short_ns{0};
 std::atomic<bool> wait_struck{false};
 // (the two writers share a file: a waits verdict must win even if they arrive together)
 std::mutex marker_mu;
 bool wait_marked = false, lacked_marked = false;
 void load_wait_note(int64_t ns) {
     if (!precompile_wanted()) return;
+    // (the RAM read only for a wait that would count, as it ends: load_default.h ram_short)
+    if (load_default::counts(ns / 1e6))
+        if (const uint64_t avail_mb = available_ram_mb(); load_default::ram_short(avail_mb)) {
+            if (!wait_short_ns.fetch_add(ns))
+                logf("vk: a first use waited %.0f ms for its load with %llu MB of RAM available, under %llu MB: waits while the "
+                     "RAM is short are not counted toward longshot_load_start.txt in this session", ns / 1e6,
+                     (unsigned long long)avail_mb, (unsigned long long)load_default::kShortRamMb);
+            return;
+        }
     int64_t worst = wait_worst_ns.load(std::memory_order_relaxed);
     while (ns > worst && !wait_worst_ns.compare_exchange_weak(worst, ns)) {}
     if (!load_default::counts(ns / 1e6)) return;
@@ -786,12 +796,13 @@ void programs_census_log(const char* when) {
     }
     logf("vk: program loads at create (%s): %lld queued, %lld loaded (median %.2f ms, 99th percentile %.2f ms, worst %.2f ms, %.0f "
          "ms and %.1f MB read in all); %lld programs (%lld of them compute variants without their code, %lld graphics programs no note names), %lld graphics pipelines (%lld not in a cache), %lld compute pipelines (%lld "
-         "not in a cache); a first use ran %lld itself and waited for %lld (%.1f ms); %lld pipelines made at create taken by "
+         "not in a cache); a first use ran %lld itself and waited for %lld (%.1f ms; %.0f ms of long waits not counted toward "
+         "longshot_load_start.txt, the RAM short); %lld pipelines made at create taken by "
          "draws; %lld create calls with nothing kept for their stages, %lld before the index; units %zu (%zu ready, %zu "
          "loading), %zu programs alive; %lld noted graphics pipeline probes deferred to first use",
          when, n(c.units_queued), n(c.units_loaded), median, p99, worst, c.load_ns.load() / 1e6, c.load_bytes.load() / 1048576.0,
          n(c.load_programs), n(c.load_light), n(c.load_unlisted), n(c.load_pipes), n(c.load_pipes_cold), n(c.load_computes), n(c.load_computes_cold),
-         n(c.units_run_by_draw), n(c.units_waited), c.unit_wait_ns.load() / 1e6, n(c.pipes_taken), n(c.units_nothing),
+         n(c.units_run_by_draw), n(c.units_waited), c.unit_wait_ns.load() / 1e6, wait_short_ns.load() / 1e6, n(c.pipes_taken), n(c.units_nothing),
          n(c.units_early), units, ready, loading, alive, n(c.load_pipes_deferred));
     if (drop_loaded_modules_on())
         logf("vk: program loads at create (%s): %lld shader modules let go once their programs' noted pipelines were built, %lld "

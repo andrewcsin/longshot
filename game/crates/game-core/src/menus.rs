@@ -1676,7 +1676,8 @@ impl Screens {
 
     /// Tracks the screen's update; whether the mouse is for it, whether the menus have closed, and whether the panel is
     /// in front.
-    /// `pointing`: the platform's menus point with the mouse (Windows): the Map page is looked for too.
+    /// `pointing`: the platform's menus point with the mouse (Windows): the Map page is told to the pointing too
+    /// (`MAP_PAGE`).
     fn update(&mut self, screen: u64, now: i64, pointing: bool) -> (bool, bool, bool) {
         let me = self.place(screen, now);
         if !self.seen[me].running {
@@ -1718,19 +1719,18 @@ impl Screens {
                 ));
             }
         }
-        // (the Map page: the panel's frame running alone; the pointing's alone)
-        if pointing {
-            let running = self.seen.iter().filter(|s| s.screen != 0 && s.running);
-            let (mut frame, mut other) = (false, false);
-            for s in running {
-                frame |= s.vt == layout::PANEL_FRAME_VTABLE;
-                other |=
-                    s.vt == layout::KEY_ITEMS_VTABLE || s.vt == layout::THREADS_VTABLE || s.screen == pause_screen();
-            }
-            let map = frame && !other;
-            if MAP_PAGE.swap(map, Ordering::Relaxed) != map && trace() {
-                host_sys::log::info(&format!("menu: the panel's Map page {}", if map { "shown" } else { "gone" }));
-            }
+        // (the Map page: the panel's frame running alone. It shows no focused button, so it is in front by this alone,
+        // on every platform: without it the menus would seem closed on it where the menus don't point (Linux), and the
+        // camera would take the mouse back. `MAP_PAGE`, for the pointing's wheel and turns, is told only where they run)
+        let running = self.seen.iter().filter(|s| s.screen != 0 && s.running);
+        let (mut frame, mut other) = (false, false);
+        for s in running {
+            frame |= s.vt == layout::PANEL_FRAME_VTABLE;
+            other |= s.vt == layout::KEY_ITEMS_VTABLE || s.vt == layout::THREADS_VTABLE || s.screen == pause_screen();
+        }
+        let map = frame && !other;
+        if pointing && MAP_PAGE.swap(map, Ordering::Relaxed) != map && trace() {
+            host_sys::log::info(&format!("menu: the panel's Map page {}", if map { "shown" } else { "gone" }));
         }
         // The mouse is for the one in front: of those that ran in the last 100 ms with a focused button shown (or one
         // gone for under 0.5 s: the map's list loses it for 6 to 24 frames as it moves; the panel's pages and the item
@@ -1740,6 +1740,7 @@ impl Screens {
             let takes = s.focus
                 || now - s.lost_ns < 500_000_000
                 || panel_page_vt(s.vt) >= 0
+                || (map && s.vt == layout::PANEL_FRAME_VTABLE)
                 || s.vt == layout::ITEM_CHOICE_VTABLE;
             if s.screen != 0
                 && takes

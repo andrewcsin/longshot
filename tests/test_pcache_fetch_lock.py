@@ -202,6 +202,10 @@ def main():
     assert queue_ms in lock, "kFetchQueueMs changed: update the shortened copy below"
     lock = lock.replace(queue_ms, "constexpr int kFetchQueueMs = 300;")
     own_save = cut(draw, "bool own_pipeline_cache_save(", "\n}\n") + "\n}\n"
+    # (the program below gives up at the first fetch, so it never reaches the file's write: its own bound is checked here)
+    assert "play_file_write(cache, cache_path(name), kFetchQueueMs)" in own_save, \
+        "own_pipeline_cache_save's file write waits for the builds without a bound (play_file_write's default)"
+    assert "PcacheFetch fetch(kFetchQueueMs, true);" in own_save and "PcacheFetch fetch(-1" not in own_save
     with tempfile.TemporaryDirectory(prefix="pcache-fetch-") as tmp:
         source, exe = Path(tmp) / "check.cpp", Path(tmp) / "check.exe"
         source.write_text(HEAD + lock + SAVE_HEAD + write + "\n}\n" + own_save + MAIN, encoding="utf-8")

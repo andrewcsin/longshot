@@ -835,6 +835,11 @@ int main() {
         start(asked, peak);
         expect(asked.calls == "nlrfcsh" && asked.asked == PEAK && asked.held_level == "manual",
                "start, RX_VK_GPU_CLOCK=peak: the peak whatever the level, held");
+        FakeStart fd0;
+        fd0.fd = 0;   // (a valid file: descriptor 0 free when the node is opened)
+        start(fd0, deck);
+        expect(fd0.calls == "nlrfcsha" && fd0.state_fd == 0 && fd0.adapt_fd == 0,
+               "start, the render node opened on descriptor 0: a file like any other");
         Facts standard = deck;
         standard.env = "standard";
         FakeStart held_standard;

@@ -48,7 +48,7 @@ def check_source():
     # (game_wait: wait() itself, through vk_gpu_clock.h gpu_clock_timed, which times it only while the GPU clock adapts;
     # tests/test_gpu_clock.py)
     game_wait = block(replay, "int game_wait(uint64_t f, uint64_t timeout_ns) {")
-    need("t.nvn_wait = game_wait;" in replay and game_wait.count("wait(f, timeout_ns)") == 1
+    need("t.nvn_wait = game_wait;" in replay and "".join(game_wait.split()).count("wait(f,timeout_ns)") == 1
          and "returngpu_clock_timed(timeout_ns,[&]{returnwait(f,timeout_ns);});" in "".join(game_wait.split())
          and '"RX_VK_FRAME_WAIT_EARLY"' not in replay and "RX_VK_FRAME_WAIT_EARLY" not in table,
          "the game's waits are not wait(), or the removed early wait is back")

@@ -15,6 +15,8 @@
 // Off unless the Graphics tab's Ray tracing rows or RX_VK_RT turn a part on: nothing here may cost a draw anything then (mode() is one load).
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 
 #include "rt_scene_format.h"
@@ -28,6 +30,15 @@ struct Texture;
 struct Program;
 
 namespace rt {
+
+/// RX_VK_CHECKPOINTS: a marker before a ray tracing pass's GPU work, named in a lost device's report ("rt pass <name>",
+/// vk_draw.cpp's checkpoint_kind 'R'; the marker's key is the name's index in a table, never the pointer). `name` is a
+/// string literal: the table keeps it, and the report prints it after the frame that set it. Recorded through
+/// vk_work.h, as the work after it: before the boundary of a call that records into cmd itself. Nothing is recorded
+/// while the checkpoints are off (tests/test_rt_checkpoints.py: every dispatch and build here has a marker)
+template <size_t N> inline void rt_mark(VkCommandBuffer cmd, const char (&name)[N]) {
+    checkpoint_name_mark(cmd, name);
+}
 
 /// RX_VK_RT_LOG, read once: each part's extra status and probe lines (the sun gate's share, the light blocks, the alpha census, the
 /// scene's candidate draws)
@@ -200,6 +211,12 @@ VkBufferUsageFlags scene_buffer_usage();
 // ---- vk_rt_mask.cpp ---------------------------------------------------------------------------------------------------
 /// The frame's view, for every part: taken from the scene's draws (vk_temporal.cpp's rule: the vertex stage's uniform
 /// buffer 3 holds the view-projection at 0x30, row major, clip = M * position)
+/// The least a scene is, in pixels: the game draws a 128 x 128 environment probe before the scene, some frames, with cameras
+/// of its own (Market_Child: at the player, 3.8 m from the scene's camera), and a model's portrait or a reflection is smaller
+/// than the scene too. Neither the view (mask_note_draw) nor the scene part takes a target under it. 1280 x 720 at a third,
+/// the lowest dynamic resolution, is 427 x 240
+constexpr uint64_t kSceneMinArea = 320 * 180;
+
 struct View {
     bool valid = false;
     uint64_t frame = 0;                 // (texture_frame_no() when taken)

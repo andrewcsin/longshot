@@ -173,19 +173,26 @@ fn a_key_is_taken_from_the_others_but_not_by_notes_or_the_hud() {
 #[test]
 fn defaults_and_one_controls_reset() {
     let mut t = Table::default();
-    assert!((0..N).all(|i| t.is_default(i, false)));
-    assert!(t.is_default(N, false));
+    assert!((0..N).all(|i| t.is_default(i, false, false)));
+    assert!(t.is_default(N, false, false));
     t.set(Set::Pad, A, 1, PADDLE);
-    assert!(!t.is_default(A, false));
-    assert!(!t.is_default(SPRINT, true), "Sprint on: Shift and the left stick, not yet bound");
+    assert!(!t.is_default(A, false, false));
+    assert!(!t.is_default(SPRINT, true, false), "Sprint on: Shift and the left stick, not yet bound");
     t.set(Set::Pad, ZL, 1, LPADDLE);
     t.set(Set::Key, ZL, 0, key(b'Q'));
     t.set(Set::Key, ZL, 1, 0);
     t.set(Set::Key, R, 0, key(b'P'));
-    t.reset(ZL, false);
-    assert!(t.is_default(ZL, false) && !t.is_default(R, false));
-    t.reset(N, false);
+    t.reset(ZL, false, false);
+    assert!(t.is_default(ZL, false, false) && !t.is_default(R, false, false));
+    t.reset(N, false, false);
     assert_eq!(t.key(R, 0), key(b'P'));
+
+    t.apply_preset(1);
+    t.set(Set::Key, A, 0, key(b'Q'));
+    t.reset(A, false, true);
+    assert!(t.is_default(A, false, true));
+    assert_eq!(t.pad(A, 0), pad::SOUTH);
+    assert_eq!(t.pad(B, 0), pad::EAST);
 }
 
 #[test]
@@ -340,7 +347,7 @@ fn azerty_moves_wasd_to_zqsd_and_keeps_a_key_the_player_chose() {
     assert_eq!(moves, b"ZSQD".map(key));
     assert_eq!((t.key(L, 0), t.key(ZL, 0), t.key(MINUS, 0)), (key(b'A'), key(b'W'), key(b'M')));
     assert_eq!(t.key(X, 0), key(b'G'), "the player's own key stays");
-    assert!((0..N).filter(|&i| i != X).all(|i| t.is_default(i, false)), "the rest is AZERTY's defaults");
+    assert!((0..N).filter(|&i| i != X).all(|i| t.is_default(i, false, false)), "the rest is AZERTY's defaults");
     let again = restarted(&t);
     assert_eq!((again.keyboard(), again.key(MOVE_UP, 0)), (1, key(b'Z')), "kept over a restart");
     t.set_keyboard(0, false);
@@ -369,5 +376,5 @@ fn reset_and_sprint_follow_the_keyboard() {
     assert_eq!((t.keyboard(), t.key(MOVE_UP, 0), t.key(B, 0)), (3, 0xBC, key(b'K')));
     t.set_keyboard(4, true);
     assert_eq!((t.key(MOVE_UP, 0), t.key(B, 0), t.key(SPRINT, 0)), (key(b'W'), key(b'V'), SHIFT));
-    assert!((0..N).all(|i| t.is_default(i, true)), "Colemak's defaults, Sprint on");
+    assert!((0..N).all(|i| t.is_default(i, true, false)), "Colemak's defaults, Sprint on");
 }

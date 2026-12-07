@@ -8,7 +8,7 @@ which settings to start with on your PC, and what every row does.
 | Input | Open or close the menu | Move around it |
 |---|---|---|
 | **Keyboard** | <kbd>F1</kbd>, <kbd>Insert</kbd> or <kbd>Esc</kbd> | <kbd>Q</kbd> and <kbd>E</kbd> (or <kbd>Tab</kbd> and <kbd>Shift</kbd>+<kbd>Tab</kbd>) switch tabs, the arrow keys choose and change, <kbd>Enter</kbd> changes too, <kbd>Esc</kbd> goes back |
-| **Controller** | **Select** and **Start** together, or the button picked in **Controls → Controller menu button** (**Home** by default; a back button, or the touchpad's click on a DualShock 4 or DualSense) | LB and RB (or the triggers) switch tabs, the D-pad chooses and changes, A changes and opens a page, B goes back |
+| **Controller** | **Select** and **Start** together, or the button picked in **Controls → Controller menu button** (**Home** by default; a back button, or the touchpad's click on a DualShock 4 or DualSense) | LB and RB (or the triggers) switch tabs, the D-pad or the left stick chooses and changes, A changes and opens a page, B goes back |
 | **Mouse** | | Click a tab or a row's name, click the left or right half of a value to lower or raise it, drag a slider, turn the wheel to scroll, right-click to go back |
 
 - <kbd>F1</kbd> always opens the menu. **Controls → Menu shortcut** can take <kbd>Esc</kbd> or <kbd>Insert</kbd> off
@@ -143,7 +143,7 @@ preset.
 | | Mute in background | Off, On; on, and locked, while Pause in background (Gameplay) is on | Off |
 | | Output device | Default or a named Windows playback device; applies live | Default |
 | | Speaker layout | Auto, Stereo, 5.1, Mono (layout changes after a restart; Mono/Stereo live on stereo output) | Auto |
-| | Controller speaker | Opens the Controller speaker page, for a DualSense on a USB cable: Speaker volume (0% to 200%, in steps of 10; 100%), Controller sync (-100 ms to 150 ms, in steps of 10: below 0 the TV waits, above 0 the controller waits; 0 ms), Controller headphones (Off, Controller sounds, All sound; All sound), Headphone volume (0% to 100%, in steps of 10; 80%), then where each kind of sound plays (Off, Controller only, Controller + TV): the fairy companion's voice (Controller only) and flight sounds (Controller + TV), targeting (Controller only), the instrument (Controller + TV), Pick-ups (Controller only), Items (Controller + TV), Fairies (Controller + TV), Menu sounds (Controller only), Stone of Agony (Controller only), Low health alarm (Controller only), Fishing (Controller only), Bottles (Controller only) | |
+| | Controller speaker | Opens the Controller speaker page, for a DualSense on a USB cable: Controller speaker (Off, On; On — turns all controller-speaker sounds off without losing your per-sound choices), Speaker volume (0% to 200%, in steps of 10; 100%), Controller sync (-100 ms to 150 ms, in steps of 10: below 0 the TV waits, above 0 the controller waits; 0 ms), Controller headphones (Off, Controller sounds, All sound; All sound), Headphone volume (0% to 100%, in steps of 10; 80%), then where each kind of sound plays (Off, Controller only, Controller + TV): the fairy companion's voice (Controller only) and flight sounds (Controller + TV), targeting (Controller only), the instrument (Controller + TV), Pick-ups (Controller only), Items (Controller + TV), Fairies (Controller + TV), Menu sounds (Controller only), Stone of Agony (Controller only), Low health alarm (Controller only), Fishing (Controller only), Bottles (Controller only) | |
 | | Microphone | Off, Default, or each microphone by name | Default |
 | | Microphone gain | 0% to 400%, in steps of 10: the game's own input level, without changing the system's volume | 100% |
 | | Test microphone | Start/stop capture; the Microphone level line under it shows the level while it runs | Stopped |
@@ -160,14 +160,14 @@ preset.
 | | Area name banner | Off, On (the place's name at the top of the screen for a few seconds as you enter a new area) | Off |
 | | Skip opening | Off, On (skips the new-game opening: the story movie and the fairy waking your character; later cutscenes and the title screen stay) | Off |
 | | Discord status | Opens the Discord status page ([Discord status](#discord-status)): Status text, Picture, Picture's text, Discord application id, Let mods set my Discord status (Off, On) | |
-| | Bug report | Saves a report into a new folder in `bug-reports` | |
+| | Bug report | Saves a report into a new folder in `diagnostics/bug-reports` (`bug-reports` before 4.0) | |
 | | Menu size | Small, Medium, Large | Medium |
 | | Compact menu | Off, On: the menu small at the bottom left, so more of the game shows (the Compact menu key, or a controller's Y, switches it too) | Off |
 | | Menu theme | Modern dark (the launcher's browns), Modern blue (slate greys and blue), Classic (the game's own tan and gold), then any [themes your mods add](../modding/themes.md); the menu, the FPS counter and the start-up screen. If a mod's theme cannot be read, open the menu and press F10 (or Y on a controller five times) to get Modern dark back | Modern dark |
 | | Game language | The game's 16 languages, each by its own name (after a restart) | The language your version was built in, else English (US) |
 | | Menu language | Auto (the game's language), or English, Português (Brasil), Español (Latinoamérica), Español (España), Français, Deutsch, Italiano, Nederlands, Polski, Русский, 日本語, 한국어, 简体中文, 繁體中文 | Auto |
 | Controls | Controls | Opens the Controls page | |
-| | Layout preset | Nintendo (Def), Xbox / PC, Swap Face, Switch 2 Pro; Custom once you bind a button yourself (on the Controls page) | Nintendo (Def) |
+| | Layout preset | Auto follows the first controller. Confirm is on the right on Switch controllers and on the bottom on Xbox, PlayStation, Steam and other PC controllers. Nintendo, Xbox / PC, Swap Face and Switch 2 Pro select a fixed layout. A face-button rebind also selects a fixed layout. | Auto |
 | | Keyboard layout | Auto (the keyboard Windows uses), QWERTY, AZERTY, QWERTZ, Dvorak, Colemak: the default keys go to their places on it (Z Q S D on AZERTY), the keys you bound yourself stay (on the Controls page; Windows only, Linux reads the keys by their place) | Auto |
 | | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard (on the Controls page; changes at once where the game allows it, else after a restart) | Auto |
 | | Keyboard | Opens the Keyboard page (on the Controls page): each control's two keys (Confirm, then the key; Delete puts it back), its Reset, its Toggle where it has one, and Reset to defaults | |

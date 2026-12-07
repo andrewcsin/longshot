@@ -767,6 +767,7 @@ bool create_device() {
     // their reset from the CPU once read (both on when the device has them: the queried chain is what it is created with)
     dev.occlusion_precise = f.features.occlusionQueryPrecise == VK_TRUE;
     dev.host_query_reset = f12.hostQueryReset == VK_TRUE;
+    dev.storage_16bit = f11.storageBuffer16BitAccess == VK_TRUE && f11.uniformAndStorageBuffer16BitAccess == VK_TRUE;
     dev.custom_border_color = dev.custom_border_color && border.customBorderColors && border.customBorderColorWithoutFormat;
     dev.depth_clip_control = dev.depth_clip_control && clip.depthClipControl;
     dev.graphics_pipeline_library = dev.graphics_pipeline_library && gpl.graphicsPipelineLibrary;
@@ -1275,6 +1276,7 @@ namespace {
 bool open_window_surface(bool log_failure);
 void window_size(uint32_t* width, uint32_t* height);
 int system_hdr_on(std::string* display);
+[[maybe_unused]] VkResult last_surface_caps_result = VK_SUCCESS;
 }
 
 bool create_swapchain(uint32_t width, uint32_t height) {
@@ -1284,6 +1286,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     // chain and clears that vector. A present still in the making keeps its chain: answer not-made,
     // and the resize path re-publishes its request for the next frame (vk_replay.cpp)
     if (!swapchain_made_ready()) return false;
+    last_surface_caps_result = VK_SUCCESS;
     if (!dev.surface) {
         window_size(&width, &height);
         if (!width || !height) return false;
@@ -1296,6 +1299,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     }
     VkSurfaceCapabilitiesKHR caps;
     VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(dev.physical, dev.surface, &caps);
+    last_surface_caps_result = result;
     if (invalidate_lost_surface(result)) return false;
     if (result != VK_SUCCESS) {
         logf("vk: querying surface capabilities failed (VkResult %d)", (int)result);
@@ -2044,12 +2048,33 @@ bool started_up() {
         // from the start: PrepareBar. The fixed shares it had (70%, 20%, 10%) kept the predicted pipelines' minutes in a fifth)
         static int part;
         static PrepareBar bar;
+        static PrepareCountsLine counts;
         prepare_watchdog();
+        // (the builder's text, "Preparing shaders · 5,000 of 65,000 programs": the real counts, not the bar's weighted work. See
+        // PrepareCountsLine. The programs' are prepare_run's own: its bar counts a compute program's driver compiles at their cost)
+        static const auto say_counts = [](size_t done, size_t total, bool force) {
+            if (part == 0) {
+                const PrepareProgramsDone& p = prepare_programs_done();
+                if (p.total.load()) done = p.done.load(), total = p.total.load();
+            }
+            const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            if (force) counts.part = -1;
+            if (!counts.due(part, done, total, now)) return;
+            char line[96];
+            prepare_counts_text(line, sizeof line, part, counts.done, counts.total);
+            printf("%s\n", line);
+            fflush(stdout);
+        };
+        static const auto say_phase = [](const char* text) {
+            printf("@@phase %s\n", text);
+            fflush(stdout);
+        };
         const auto progress = [](size_t done, size_t total) {
             static int last = -1;
             if (!total) return;
             prepare_moved(part, done, total);
             bar.at(part, done, total);
+            say_counts(done, total, false);
             const int at = (int)(bar.fraction() * 1000);
             if (at == last) return;
             last = at;
@@ -2058,6 +2083,7 @@ bool started_up() {
         };
         printf("@@stage shaders Preparing shaders\n");
         fflush(stdout);
+        say_phase("Reading the game's shaders");
         // The FSR driver may need several GB of commit before the game shader cache is loaded.
         prepare_moved(4, 0, 0);
         fsr4_prepare_shaders();
@@ -2070,6 +2096,7 @@ bool started_up() {
         if (!compile_all()) bar.skip(1);   // (Most: no prediction, and no guess of it in the total while the programs run)
         part = 0;
         const bool prepared = prepare_run(progress, false, true);
+        if (prepared && prepare_programs_done().total.load()) say_counts(0, 0, true);   // (the last count: the loop above ended at it)
         // (or the last run did not finish the prediction; Compile shaders on Most: never, compile_all)
         // An explicit All request also upgrades a folder prepared on Most. Completed All work stays skipped.
         const bool predict = compile_all() && (prepared || predict_pending() || !predicted_complete());
@@ -2079,12 +2106,15 @@ bool started_up() {
         if (!predict) bar.skip(1);
         part = 1;
         prepare_moved(1, 0, 0);
+        if (predict) say_phase("Reading the pipeline notes");
         if (predict) predict_run(progress);
         part = 2;
         prepare_moved(2, 0, 0);
+        say_phase("Loading the shader cache");
         bar.reach(2);
         precompile_run(progress);
         prepare_moved(3, 0, 0);   // (the pipeline cache written out: the watchdog reports it, and stops it only when risky)
+        say_phase("Saving the pipeline cache");
         pipeline_cache_save(true);
         program_cache_publish();   // (the next game folder begins from it: vk_progcache.cpp seed_path)
         remove(skipped_path().c_str());
@@ -2250,6 +2280,37 @@ void auto_profile() {
     auto_for_gpu(p, hw);
 }
 
+#ifdef _WIN32
+// (longshot, #2348) AMD Windows drivers can transiently return VK_ERROR_UNKNOWN (-13) from
+// vkGetPhysicalDeviceSurfaceCapabilitiesKHR right after window/surface creation. Retry bounded
+// (3 x 50 ms) on startup only, releasing present_image_mu across the sleep so mkwvk_close_asked
+// is never stalled and checking dev.closing on every attempt.
+bool create_startup_swapchain(uint32_t width, uint32_t height) {
+    constexpr int kMaxRetries = 3;
+    for (int attempt = 0;; ++attempt) {
+        {
+            std::lock_guard pi(present_image_mu);
+            if (dev.closing.load(std::memory_order_acquire)) return false;
+            if (!dev.surface) {
+                window_size(&width, &height);
+                if (!width || !height) return false;
+                if (!open_window_surface(true)) return false;
+            }
+            last_surface_caps_result = VK_SUCCESS;
+            if (create_swapchain(width, height)) return true;
+            if (last_surface_caps_result != VK_ERROR_UNKNOWN || attempt >= kMaxRetries) return false;
+            if (dev.surface) {
+                vkDestroySurfaceKHR(dev.instance, dev.surface, nullptr);
+                dev.surface = VK_NULL_HANDLE;
+                dev.present_queue_supported = false;
+            }
+        }
+        logf("vk: surface capabilities returned VK_ERROR_UNKNOWN on startup; retrying (%d/%d)", attempt + 1, kMaxRetries);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
+#endif
+
 int start(void* hwnd) {
     main_window = (HWND)hwnd;
     {   // (which switches the run has set, and any RX_ name set that is none: switches.h)
@@ -2275,15 +2336,11 @@ int start(void* hwnd) {
     if (!open_window_surface(true)) return 0;
     RECT r{};
     GetClientRect((HWND)hwnd, &r);
-    {
-        // (longshot) the same guard as the SDL path below: hos_win runs the renderer on its own
-        // thread, so the window's close (display.c, main thread) can be asked while the initial
-        // chain is being made. The close takes present_image_mu through its retire; take it here
-        // and check its flag — a window already closing gets no chain.
-        std::lock_guard pi(present_image_mu);
-        if (dev.closing.load(std::memory_order_acquire)) return 0;
-        if (!create_swapchain((uint32_t)(r.right - r.left), (uint32_t)(r.bottom - r.top))) return 0;
-    }
+    // (longshot) the same guard as the SDL path below: hos_win runs the renderer on its own
+    // thread, so the window's close (display.c, main thread) can be asked while the initial
+    // chain is being made. create_startup_swapchain takes present_image_mu and checks dev.closing
+    // on every attempt — a window already closing gets no chain.
+    if (!create_startup_swapchain((uint32_t)(r.right - r.left), (uint32_t)(r.bottom - r.top))) return 0;
 #else
     const MkwVkWindow* w = (const MkwVkWindow*)hwnd;
     prep_window = w;
@@ -2385,6 +2442,7 @@ void mkwvk_close_asked(void) {
     present_probe_close();            // (RX_VK_PRESENT_PROBE: its lines queued written, its file flushed and closed, vk_replay.cpp)
     import_stats_log("close");        // (guest-memory imports made, refused by the driver, held after a refusal: vk_memory.cpp)
     fsr4_close();             // (AMD FSR 4's tuned layers: their background builds stopped first, what they made then saved below)
+    xess_close();             // (XeSS's pipeline cache, after its context initializations)
     pipeline_cache_close();   // (in play: the pipelines made since the last save, kept for the next start)
     if (prep_running.load() && !prepare_stopped()) {
         logf("vk: the window was closed while the shaders were prepared: stopping, what is done is kept");

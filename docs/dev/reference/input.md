@@ -1,8 +1,8 @@
 # Input
 
 The game sees one Pro Controller on Npad No. 1. [`host/nn_hid.c`](../../../host/nn_hid.c) builds it by merging every
-source: SDL controllers, XInput, the keyboard and the mouse. Buttons map by position (the bottom face button is the
-Switch's bottom one, B). Player-facing controls are in [Settings](../../user/graphics-and-controls.md).
+source: SDL controllers, XInput, the keyboard and the mouse. The bindings map physical button positions to game inputs.
+Player-facing controls are in [Settings](../../user/graphics-and-controls.md).
 
 ## Bindings
 
@@ -11,11 +11,13 @@ press each control) and its rules: the defaults, what a rebind takes from other 
 presets. `longshot-game` keeps it beside the settings (`settings_now.rs`), reads it from the file's `pad_<name>`,
 `key_<name>`, `sprint_auto_bind` and `key_layout` lines, and writes them back with every change, so nothing has to report
 that the bindings moved. Turning the Sprint row on or off, choosing a Layout preset or a Keyboard layout and Reset to
-defaults are changes of it like a rebind. A start changes none of them, but for the Keyboard layout's: Windows names a
-letter key by the letter the system's keyboard puts on it, so the default keys (W A S D and those about them, written by
-a US keyboard's places) move to the same places on the keyboard the row names (Auto: Windows' keyboard at this start,
-`hos_keyboard_layout`), a key the player chose staying. On Linux the keys are read by their place
-(`host/posix/display_sdl.c`) and the row is hidden.
+defaults are changes of it like a rebind. Auto uses the first controller's detected type. The Switch layout puts A on the
+right, and the PC layout puts A on the bottom. When the controller changes, the automatic layout updates the live
+bindings. A saved manual layout or face-button binding keeps its choices. A start changes none of them, but for the
+Keyboard layout's: Windows names a letter key by the letter the system's keyboard puts on it,
+so the default keys (W A S D and those about them, written by a US keyboard's places) move to the same places on the
+keyboard the row names (Auto: Windows' keyboard at this start, `hos_keyboard_layout`), a key the player chose staying. On
+Linux the keys are read by their place (`host/posix/display_sdl.c`) and the row is hidden.
 
 The host only reads: `host/nn_hid.c` copies the table when `game_binds_generation` moves (`game_binds_read`), and a read
 of the controllers keeps the copy it began with. Sprint's row and Toggle are in the copy, published with the bindings

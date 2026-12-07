@@ -1037,6 +1037,7 @@
  "Ultra": "ウルトラ",
  "Ray tracing settings": "レイトレーシング設定",
  "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern lights and reflections, each set on its own.": "[実験的] レイトレーシング設定ページを開きます：環境光遮蔽、太陽とランプの影、グローバルイルミネーション、ランタンの光、反射をそれぞれ個別に設定します。",
+ "Plays the chosen game sounds on a DualSense's speaker. Turn off to play all of them on the TV without losing your per-sound choices.": "選んだゲーム音をDualSenseのスピーカーで再生します。オフにすると、音ごとの設定を保ったまますべてテレビで再生します。",
  "Keyboard layout": "キーボード配列",
  "The keyboard Windows uses, at each start.": "Windowsが使っているキーボード（起動のたびに判定）。",
  "W A S D to move: the US and UK keyboards, and most others.": "W A S Dで移動：米国・英国のキーボードとその他ほとんど。",

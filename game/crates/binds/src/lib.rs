@@ -144,6 +144,7 @@ pub fn key_on(keyboard: usize, code: u8) -> u8 {
 
 /// The Switch's buttons on a Switch pad's own: their default inputs.
 const PAD_DEFAULT: [i32; SWITCH_N] = [1, 0, 3, 2, 7, 8, 9, 10, 15, 16, 6, 4, 13, 11, 14, 12];
+const PC_FACE: [i32; 4] = [pad::SOUTH, pad::EAST, pad::WEST, pad::NORTH];
 
 /// The default keys (those of totk-pc-recomp's docs/controls.md, github.com/valentderah/totk-pc-recomp, MIT): the
 /// mouse's left button Y and right button ZL, WASD the left stick, the arrows or IJKL the camera, Caps Lock walk. Plus
@@ -565,8 +566,11 @@ impl Table {
     }
 
     /// A control's default inputs with the Sprint setting at `sprint`: (the pad's, the first key, the second).
-    fn defaults_of(&self, button: usize, sprint: bool) -> (i32, i32, i32) {
+    fn defaults_of(&self, button: usize, sprint: bool, pc_layout: bool) -> (i32, i32, i32) {
         let mut primary = if button < SWITCH_N { PAD_DEFAULT[button] } else { -1 };
+        if pc_layout && let Some(input) = PC_FACE.get(button) {
+            primary = *input;
+        }
         let [mut first, second] = self.key_defaults()[button].map(i32::from);
         let shift = i32::from(vk::SHIFT);
         if sprint && button == SPRINT {
@@ -587,11 +591,11 @@ impl Table {
 
     /// Whether a control's inputs are its defaults.
     #[must_use]
-    pub fn is_default(&self, button: usize, sprint: bool) -> bool {
+    pub fn is_default(&self, button: usize, sprint: bool, pc_layout: bool) -> bool {
         if button >= N {
             return true;
         }
-        let (primary, first, second) = self.defaults_of(button, sprint);
+        let (primary, first, second) = self.defaults_of(button, sprint, pc_layout);
         self.pad(button, 0) == primary
             && self.pad(button, 1) == -1
             && self.key(button, 0) == first
@@ -599,11 +603,11 @@ impl Table {
     }
 
     /// One control's inputs back to its defaults, each slot set as an edit sets it.
-    pub fn reset(&mut self, button: usize, sprint: bool) {
+    pub fn reset(&mut self, button: usize, sprint: bool, pc_layout: bool) {
         if button >= N {
             return;
         }
-        let (primary, first, second) = self.defaults_of(button, sprint);
+        let (primary, first, second) = self.defaults_of(button, sprint, pc_layout);
         if has_pad(button) {
             self.set(Set::Pad, button, 1, -1);
             self.set(Set::Pad, button, 0, primary);
@@ -674,11 +678,8 @@ impl Table {
     /// A Layout preset's inputs bound: 0 to 2 the face buttons (Nintendo, Xbox / PC, Swap Face), 3 every button the
     /// Switch pad's own. Another value binds nothing.
     pub fn apply_preset(&mut self, preset: i64) {
-        const WANT: [[i32; 4]; 3] = [
-            [pad::EAST, pad::SOUTH, pad::NORTH, pad::WEST],
-            [pad::SOUTH, pad::EAST, pad::WEST, pad::NORTH],
-            [pad::SOUTH, pad::EAST, pad::NORTH, pad::WEST],
-        ];
+        const WANT: [[i32; 4]; 3] =
+            [[pad::EAST, pad::SOUTH, pad::NORTH, pad::WEST], PC_FACE, [pad::SOUTH, pad::EAST, pad::NORTH, pad::WEST]];
         let wanted: Vec<(usize, i32)> = match preset {
             0..=2 => [A, B, X, Y].into_iter().zip(WANT[usize::try_from(preset).unwrap_or(0)]).collect(),
             3 => (0..SWITCH_N).zip(PAD_DEFAULT).collect(),
@@ -710,7 +711,7 @@ impl Table {
             let own = prompts == 1 && now != 0 && (0..SWITCH_N).all(|i| self.pad(i, 0) == PAD_DEFAULT[i]);
             return if own { 3 } else { 0 };
         }
-        if faces == [pad::SOUTH, pad::EAST, pad::WEST, pad::NORTH] {
+        if faces == PC_FACE {
             return 1;
         }
         if faces == [pad::SOUTH, pad::EAST, pad::NORTH, pad::WEST] {
@@ -753,7 +754,8 @@ impl Table {
         };
         let mut moving = Vec::new();
         for button in 0..N {
-            let (_, first, second) = self.defaults_of(button, sprint);
+            // (the keys only: the pad's layout does not move them)
+            let (_, first, second) = self.defaults_of(button, sprint, false);
             for (slot, default) in [(0, first), (1, second)] {
                 let code = self.key(button, slot);
                 if code != 0 && code == default && moved(code) != code {

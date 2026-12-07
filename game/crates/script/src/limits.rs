@@ -29,12 +29,18 @@
 
 /// Bytes of one mod's heap, its workers' included.
 pub const HEAP_LIMIT: usize = 64 << 20;
-/// CPU time of one callback.
-pub const CALLBACK_NS: i64 = 5_000_000;
+/// CPU time of one callback (hard hang guard).
+pub const CALLBACK_NS: i64 = 50_000_000;
 /// CPU time of one mod's script in a frame that is warned about.
 pub const MOD_FRAME_WARN_NS: i64 = 2_000_000;
-/// CPU time of one mod's script in a frame that is a fault.
-pub const MOD_FRAME_FAULT_NS: i64 = 8_000_000;
+/// CPU time of one mod's script in a frame that is a fault (aligned with [`CALLBACK_NS`]).
+pub const MOD_FRAME_FAULT_NS: i64 = 50_000_000;
+/// Steady per-frame CPU allowance before sustained slowdown overrun accumulates.
+pub const STEADY_FRAME_NS: i64 = 5_000_000;
+/// Wall-time drain rate of the sustained slowdown leaky bucket (ns of overrun drained per wall second).
+pub const SLOW_DRAIN_PER_SEC_NS: i64 = 300_000_000;
+/// Accumulated overrun threshold that triggers a sustained slowdown notice.
+pub const SLOW_BUCKET_NS: i64 = 500_000_000;
 /// CPU time of every mod's script together in a frame that is warned about.
 pub const ALL_FRAME_WARN_NS: i64 = 4_000_000;
 /// The shortest time between two warnings of one kind.

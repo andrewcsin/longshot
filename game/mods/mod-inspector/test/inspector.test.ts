@@ -266,7 +266,7 @@ export default {
     await choose(game, 1);
     assert.equal(game.ui.find(TABLE).props?.selected, 1);
     const text = windowText(game);
-    for (const s of ["mooki/heart-hud", "3.00 ms", "2.50 ms", "6.00 ms", "38% of 8 ms", "2.0 MB", "of 64.0 MB", "0.50 ms", "7 runs",
+    for (const s of ["mooki/heart-hud", "3.00 ms", "2.50 ms", "6.00 ms", "6% of 50 ms", "2.0 MB", "of 64.0 MB", "0.50 ms", "7 runs",
       "12 nodes", "40 ops", "camera", "Slow frames", "over 2 ms", "the slowest of the last 3: 9.00 ms, the newest"])
       assert.ok(text.includes(s), `${s} in: ${text}`);
   },
@@ -313,7 +313,7 @@ export default {
     assert.ok(draw.length <= 120 + 18, `${draw.length} commands`);
     const danger = JSON.stringify(game.ui.color("$danger"));
     assert.equal(rects.filter((r) => JSON.stringify(r.fill) === danger).length, 1, "the 12 ms frame, past a callback's budget");
-    for (const label of ["warning 2 ms", "callback 5 ms", "fault 8 ms"])
+    for (const label of ["warning 2 ms", "callback 50 ms", "fault 50 ms"])
       assert.ok(texts(draw).includes(label), label);
     assert.equal(lines.length, 5, "the middle, three budget lines and the cursor");
     await pressButton(game, "Slowest");

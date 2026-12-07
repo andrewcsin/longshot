@@ -355,7 +355,7 @@ pub struct Row {
     /// A built-in mod stopped by its faults starts again by itself at this time (host ns), once a session.
     auto_restart_at: Option<i64>,
     /// It was started again by itself once: stopped by its faults again, it stays stopped.
-    auto_restarted: bool,
+    last_auto_restart_ns: Option<i64>,
     gone: bool,
     /// Added while the game runs ([`Loader::sync_mods`]).
     late: bool,
@@ -413,7 +413,7 @@ impl Row {
             confine_wait: false,
             restart_asked: false,
             auto_restart_at: None,
-            auto_restarted: false,
+            last_auto_restart_ns: None,
             gone: false,
             late: false,
             hot: false,
@@ -2606,13 +2606,17 @@ impl Loader {
             return;
         }
         r.fault_stop.clone_from(&stop.faults);
-        if r.system && !r.auto_restarted && stop.faults.is_some() {
-            // (a built-in mod is never lost for the session to one bad moment: started again once, after a pause)
-            r.auto_restarted = true;
-            r.auto_restart_at = Some(host_sys::time::now_ns().saturating_add(SYSTEM_RESTART_NS));
+        const SYSTEM_RESTART_COOLDOWN_NS: i64 = 60_000_000_000;
+        let now = host_sys::time::now_ns();
+        let can_auto_restart = r
+            .last_auto_restart_ns
+            .is_none_or(|last| now.saturating_sub(last) >= SYSTEM_RESTART_COOLDOWN_NS);
+        if r.system && can_auto_restart && stop.faults.is_some() {
+            // (a built-in mod is never lost for the session to one bad moment: started again after a pause, with cooldown)
+            r.last_auto_restart_ns = Some(now);
+            r.auto_restart_at = Some(now.saturating_add(SYSTEM_RESTART_NS));
             warn(&format!(
-                "script runtime: {id}: a built-in mod stopped by its faults: it starts again by itself in {} s, once \
-                 this session ({why})",
+                "script runtime: {id}: a built-in mod stopped by its faults: it starts again by itself in {} s ({why})",
                 SYSTEM_RESTART_NS / 1_000_000_000
             ));
         }
@@ -3046,7 +3050,7 @@ impl Loader {
             Edit::Restart { id } => {
                 if let Some(i) = self.row(&id)
                     && self.rows[i].chosen.is_some()
-                    && matches!(self.rows[i].state, State::Failed | State::Stopped)
+                    && matches!(self.rows[i].state, State::Running | State::Failed | State::Stopped)
                 {
                     self.rows[i].restart_asked = true;
                     self.switch_dirty = true;

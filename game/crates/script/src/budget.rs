@@ -397,6 +397,38 @@ pub fn frame_average(avg: i64, spent: i64) -> i64 {
     if avg == 0 { spent } else { (avg * 31 + spent) / 32 }
 }
 
+/// Wall-time-drained leaky bucket for sustained per-frame slowdown detection: ignores isolated UI/init spikes,
+/// triggers once per session when accumulated overrun past [`crate::limits::STEADY_FRAME_NS`] crosses
+/// [`crate::limits::SLOW_BUCKET_NS`].
+#[derive(Debug, Clone, Default)]
+pub struct SlowBucket {
+    /// Accumulated CPU overrun past [`crate::limits::STEADY_FRAME_NS`], in nanoseconds.
+    pub overrun_ns: i64,
+    /// Last wall-clock timestamp recorded, in nanoseconds.
+    pub last_now_ns: i64,
+    /// Whether the sustained-slowdown notice has already fired this session.
+    pub prompted: bool,
+}
+
+impl SlowBucket {
+    /// Record `spent_ns` of script CPU at wall time `now_ns`. Returns `true` once when sustained slowdown is detected.
+    pub fn record(&mut self, spent_ns: i64, now_ns: i64) -> bool {
+        if self.last_now_ns > 0 && now_ns > self.last_now_ns {
+            let dt_ns = now_ns - self.last_now_ns;
+            let drain = (dt_ns as i128 * crate::limits::SLOW_DRAIN_PER_SEC_NS as i128 / 1_000_000_000) as i64;
+            self.overrun_ns = (self.overrun_ns - drain).max(0);
+        }
+        self.last_now_ns = now_ns;
+        let excess = (spent_ns - crate::limits::STEADY_FRAME_NS).max(0);
+        self.overrun_ns = self.overrun_ns.saturating_add(excess);
+        if !self.prompted && self.overrun_ns >= crate::limits::SLOW_BUCKET_NS {
+            self.prompted = true;
+            return true;
+        }
+        false
+    }
+}
+
 /// `s` cut to at most `max` bytes, at a character's start (the C's fixed buffers: what a mod sees of a long line).
 #[must_use]
 pub fn cut(s: &str, max: usize) -> String {
@@ -417,17 +449,39 @@ mod tests {
     #[test]
     fn deadlines_are_cpu_first_then_the_wall_cap() {
         let d = Deadline::CALLBACK.from(1_000, 2_000);
-        assert_eq!(d, Deadlines { cpu: 5_001_000, wall: 5_000_002_000 });
-        assert_eq!(d.past(5_001_000, 3_000), Past::No);
-        assert_eq!(d.past(5_001_001, 3_000), Past::Cpu);
+        assert_eq!(d, Deadlines { cpu: 50_001_000, wall: 5_000_002_000 });
+        assert_eq!(d.past(50_001_000, 3_000), Past::No);
+        assert_eq!(d.past(50_001_001, 3_000), Past::Cpu);
         assert_eq!(d.past(10, 5_000_002_000), Past::No);
         assert_eq!(d.past(10, 5_000_002_001), Past::Wall);
         // (a stall of a tenth of a second, as a paging PC makes, with no CPU spent: within them)
         assert_eq!(d.past(1_000, 2_000 + 100_000_000), Past::No);
         assert_eq!(Deadlines::NONE.past(i64::MAX, i64::MAX), Past::No);
-        assert_eq!(d.watch_at(1_000, 7), 5_000_007);
-        assert_eq!(d.watch_at(9_000_000, 7), 7);
+        assert_eq!(d.watch_at(1_000, 7), 50_000_007);
+        assert_eq!(d.watch_at(90_000_000, 7), 7);
         assert_eq!(Deadlines::NONE.watch_at(0, 7), 0);
+    }
+
+    #[test]
+    fn slow_bucket_ignores_spikes_and_catches_sustained_overrun() {
+        let mut b = SlowBucket::default();
+        let mut now = 1_000_000_000;
+        // One-off 15 ms spike does not trigger.
+        assert!(!b.record(15_000_000, now));
+        // Fast frames drain it back to 0.
+        now += 1_000_000_000;
+        assert!(!b.record(1_000_000, now));
+        assert_eq!(b.overrun_ns, 0);
+        // Sustained 12 ms/frame (7 ms over 5 ms steady) at 60 fps (16.67 ms/frame -> 5 ms drain/frame)
+        // nets +2 ms/frame; after ~250 frames (~4.2 s) it crosses 500 ms and triggers once.
+        let mut triggered = 0;
+        for _ in 0..300 {
+            now += 16_666_667;
+            if b.record(12_000_000, now) {
+                triggered += 1;
+            }
+        }
+        assert_eq!(triggered, 1, "triggers once per session when sustained");
     }
 
     #[test]

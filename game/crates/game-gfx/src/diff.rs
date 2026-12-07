@@ -12,8 +12,7 @@ use host_sys::gfx_engine::MkwVkEngListDesc;
 
 use crate::Locations;
 use crate::binds::{self, Outcome};
-use crate::compute::{helpers, helpers2};
-use crate::compute::{f117, f169, helpers};
+use crate::compute::{f110, f117, f169, f203, f86, helpers, helpers2};
 use crate::engine::{Backend, ListId};
 use crate::trace::Trace;
 use crate::{binds19, events, mem, objects, program};
@@ -285,6 +284,25 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
                 0x8067_e124 => run_jump_site(&mut g, &trace, list, f117::s0),
                 0x8067_e160 => run_jump_site(&mut g, &trace, list, f117::s1),
                 0x8067_e208 => run_jump_site(&mut g, &trace, list, f117::s2),
+                // 7c: 0x80664d00 (f203) + callee 0x80295f30 (f117) + vtable barrier 0x834bc040
+                0x8066_4f10 => run_jump_site(&mut g, &trace, list, f203::s0_on),
+                0x8066_4f8c => run_jump_site(&mut g, &trace, list, f203::s1_on),
+                0x8066_5064 => run_jump_site(&mut g, &trace, list, f203::s2_on),
+                0x8029_5ff4 => run_jump_site(&mut g, &trace, list, f203::h0_on),
+                0x8029_6014 => run_jump_site(&mut g, &trace, list, f203::h1_on),
+                0x8029_61b0 => run_jump_site(&mut g, &trace, list, f203::h2_on),
+                0x8029_61d0 | 0x834b_c040 => f203::vtable_barrier(&mut g, &trace, list),
+                // 7e: 0x80666d20 (f110)
+                0x8066_740c => run_jump_site(&mut g, &trace, list, f110::s0_on),
+                0x8066_74ac => run_jump_site(&mut g, &trace, list, f110::s1_on),
+                0x8066_75d8 => run_jump_site(&mut g, &trace, list, f110::s2_on),
+                0x8066_7684 => run_jump_site(&mut g, &trace, list, f110::s3_on),
+                0x8066_7a18 => run_jump_site(&mut g, &trace, list, f110::s4_on),
+                0x8066_7a90 => run_jump_site(&mut g, &trace, list, f110::s5_on),
+                // 7f: 0x802740c0 (f86)
+                0x8027_42ec => run_jump_site(&mut g, &trace, list, f86::s0_on),
+                0x8027_438c => run_jump_site(&mut g, &trace, list, f86::s1_on),
+                0x8027_464c => run_jump_site(&mut g, &trace, list, f86::s2_on),
                 other => panic!("unexpected function {other:#x} in case {idx}"),
             }
         };

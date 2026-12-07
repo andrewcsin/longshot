@@ -723,8 +723,9 @@ int main() {
         sdl::up(400,300,4);
         sdl::down(40,50);   // (on the mod window: the UI's click, no control)
         CHECK(sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && !sdl::mouse_captured);
-        CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_LEFT<<8);   // (told as the UI's: the input's)
         sdl::up(40,50);sdl::hos_display_ui_hits(UI_HITS_ARGS(drawn,1,1280,720,0));   // (answered)
+        CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
         sdl::menu_mouse(1);   // (the Insert menu over the screen: the mouse its; no screen controls)
         CHECK(!sdl::hos_mouse_screen_buttons(&sdown));
         sdl::menu_mouse(0);   // (closed with the screen still up: the mouse stays let go)
@@ -791,16 +792,29 @@ int main() {
         sdl::down(400,300);sdl::up(400,300);
         sdl::down(40,50);
         CHECK(sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT);
-        CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_LEFT<<8);
         sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();
-        CHECK(sdl::mouse_captured && !sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        CHECK(sdl::mouse_captured && !sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_LEFT<<8);   // (the UI's on)
         sdl::up(40,50);sdl::hos_display_ui_hits(UI_HITS_ARGS(drawn,1,1280,720,0));   // (answered)
+        CHECK(!sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
         // (a screen's opening told while the window's thread waited, a motion its first event: the free pointer's, not
         //  the camera's)
         sdl::mouse_dx=0;sdl::hos_mouse_game_menu();sdl::motion(410,310,25,0);
         CHECK(!sdl::mouse_captured && sdl::mouse_dx==0);
-        sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();
-        CHECK(sdl::mouse_captured);
+        // (the screens' closing told while the window's thread waited, a motion its first event: made with the pointer
+        //  free, so not the camera's though the capture is back by then; the next one is)
+        sdl::hos_mouse_game_menu_gone();sdl::motion(420,320,25,0);
+        CHECK(sdl::mouse_captured && sdl::mouse_dx==0);
+        sdl::motion(420,320,25,0);
+        CHECK(sdl::mouse_dx==25);
+        // (in play with the mouse free, no screen: the UI's press told the input too, till its up)
+        sdl::mouse_capture(0);sdl::ptr_held=0;
+        sdl::down(40,50);
+        CHECK(sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT);
+        CHECK(!sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_LEFT<<8);
+        sdl::up(40,50);sdl::hos_display_ui_hits(UI_HITS_ARGS(drawn,1,1280,720,0));   // (answered)
+        CHECK(!sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        sdl::mouse_capture(1);
         hos_pointer_reset(&sdl::pointer);
     }
     sdl::mouse_capture(0);sdl::hos_display_ui_hits(UI_HITS_ARGS(nullptr,0,1280,720,0));sdl::menu_open=1;sdl::ptr_held=0;

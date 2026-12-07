@@ -77,11 +77,14 @@ int hos_mouse_in_game_menu(void) { return 0; }
    return. In `down`, the buttons pressed there and held that are the game's controls, from the window's own events: not
    one the UI took (a click on a mod window), nor the click that took the camera's capture. One held from play as the
    screen opened is named too, and each stays named after the screen till its own up, so the input tells that press from
-   a later one of the same button (nn_hid.c mouse_carried). Bit 31 says the screen; the window's thread tells it */
+   a later one of the same button (nn_hid.c mouse_carried). Above them, shifted by 8, the buttons whose press the UI
+   took, from its down to its up, a screen in front or not: the system's button state the input reads (keys_update) is
+   published apart and later, so it keeps those out till the window says they are let go. Bit 31 says the screen; the
+   window's thread tells it */
 static volatile uint32_t screen_buttons;
 int hos_mouse_screen_buttons(uint32_t *down) {
     const uint32_t v = __atomic_load_n(&screen_buttons, __ATOMIC_ACQUIRE);
-    *down = v & 0x1Fu;
+    *down = v & 0x1F1Fu;
     return (v >> 31) != 0;
 }
 
@@ -605,7 +608,7 @@ static int game_menu_open;
 static uint32_t screen_down;
 static void screen_buttons_tell(void) {
     if (menu_open) screen_down = 0;   /* (the Insert menu takes them; a screen closing does not: each till its up) */
-    const uint32_t v = (game_menu_open && !menu_open ? 0x80000000u : 0) | screen_down;
+    const uint32_t v = (game_menu_open && !menu_open ? 0x80000000u : 0) | screen_down | (ui_held & ptr_held) << 8;
     __atomic_store_n(&screen_buttons, v, __ATOMIC_RELEASE);
 }
 /* the menu opened: the mouse let go (its capture kept for later); closed: the capture back, if the window still has the focus.
@@ -1313,13 +1316,15 @@ void hos_display_loop(void) {
                         ui_held |= bit;
                         ui_press_ns = hos_now_ns();
                         pointer_publish_at(e.x, e.y, bit, 0);
-                    } else if (game_menu_open) {   /* (a game screen: the press its control, never the camera's capture) */
-                        screen_down |= bit;
-                        screen_buttons_tell();
-                    } else if (renderer && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) {
-                        mouse_capture(1);
-                        if (__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) capture_down |= bit;
+                    } else {
+                        ui_held &= ~bit;   /* (a press of the UI's whose up never came here, lost with the focus) */
+                        if (game_menu_open) screen_down |= bit;   /* (a game screen: its control, never the camera's capture) */
+                        else if (renderer && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) {
+                            mouse_capture(1);
+                            if (__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) capture_down |= bit;
+                        }
                     }
+                    screen_buttons_tell();   /* (the screen's presses and the UI's, as they are now: the input's) */
                     break;
                 }
                 case HOS_SDL_EV_MOUSE_UP: {
@@ -1329,8 +1334,8 @@ void hos_display_loop(void) {
                     ptr_held &= ~bit;
                     /* (the release of a press the UI took, latched: a tap's press and release between two frames) */
                     if (menu_open || (ui_held & bit)) pointer_publish_with(e.x, e.y, 0, bit, 0);
-                    ui_held &= ~bit, capture_down &= ~bit;
-                    if (screen_down & bit) screen_down &= ~bit, screen_buttons_tell();
+                    ui_held &= ~bit, capture_down &= ~bit, screen_down &= ~bit;
+                    screen_buttons_tell();
                     break;
                 }
                 case HOS_SDL_EV_MOUSE_WHEEL:   /* (the UI's over one of its windows, at the point it turned: the event's
@@ -1339,11 +1344,14 @@ void hos_display_loop(void) {
                     if (e.at) ptr_ev_x = e.x, ptr_ev_y = e.y;
                     if (ui_owns(ptr_ev_x, ptr_ev_y, NULL)) pointer_publish_at(ptr_ev_x, ptr_ev_y, 0, (int)(e.wheel * 120));
                     break;
-                case HOS_SDL_EV_MOUSE_MOTION:
-                    game_menu_take();   /* (a screen opened since: its motion the pointer's, not the camera's) */
+                case HOS_SDL_EV_MOUSE_MOTION: {
+                    /* (a screen opened or closed since, told first: a motion made while the pointer was free is never
+                       the camera's, the capture taken back meanwhile or not) */
+                    const int captured_before = (int)__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED);
+                    game_menu_take();
                     ptr_ev_x = e.x, ptr_ev_y = e.y;
                     if (!__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) ptr_in = 1, gm_mouse_moved(e.x, e.y);
-                    else {   /* (SDL3's motion comes in fractions of a pixel: the remainders kept for the next) */
+                    else if (captured_before) {   /* (SDL3's motion comes in fractions of a pixel: the remainders kept for the next) */
                         static float rx, ry;
                         rx += e.dx, ry += e.dy;
                         const LONG dx = (LONG)rx, dy = (LONG)ry;
@@ -1352,6 +1360,7 @@ void hos_display_loop(void) {
                         InterlockedExchangeAdd(&mouse_dy, dy);
                     }
                     break;
+                }
                 case HOS_SDL_EV_TEXT:
                     hos_text_put_utf8(e.text, 0);
                     hos_text_compose(NULL, -1);   /* (what was composed is typed: no composition left) */

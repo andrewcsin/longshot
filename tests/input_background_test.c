@@ -428,6 +428,26 @@ static void screen_buttons_case(void) {
     held_keys[VK_LBUTTON] = 0, screen_bits = 0; packet(0, 0, 0, 0);
     held_keys[VK_LBUTTON] = 1; packet(y, 0, 0, 0);
     held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    /* Y on a screen; between two reads let go, pressed on a mod window and the screens closed, the system's button state
+       (read apart, later) still showing the up: the host tells the press as the UI's (shifted by 8), so it is never armed
+       and is no Y once the system's state shows it down, one read after; let go, a press of the camera's mouse is Y */
+    mouse_let_go = screen_on = 1; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1, screen_bits = 1; packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0, screen_bits = 1u << 8, screen_on = mouse_let_go = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(0, 0, 0, 0);
+    packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0, screen_bits = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    /* the same with nothing counted on the screen (none carried past it): pressed on a mod window and the screens closed
+       between two reads, the system's state a read late: no Y */
+    mouse_let_go = screen_on = 1; packet(0, 0, 0, 0);
+    screen_bits = 1u << 8, screen_on = mouse_let_go = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(0, 0, 0, 0);
+    packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0, screen_bits = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
 }
 
 static void menu_side_case(void) {

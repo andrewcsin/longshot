@@ -204,6 +204,18 @@ int main(void) {
     release(), mouse_buttons_arm(1, 0), held[VK_LBUTTON] = 1, mouse_buttons_arm(1, 0);
     CHECK(bound_down(HOS_SW_Y, 1));   /* (let go: a press of the camera's mouse is Y as ever) */
     release(), mouse_buttons_arm(0, 0);
+    /* a press the UI took (told shifted by 8), the system's state read apart and still showing the up before it: never
+       armed meanwhile, so it is no Y when the system's state shows it down; let go (the window's up), Y as ever */
+    release(), mouse_buttons_arm(1, 0);
+    mouse_buttons_arm_screen(1, 0, 0, 1u << 8, 0);
+    CHECK(!bound_down(HOS_SW_Y, 1));
+    held[VK_LBUTTON] = 1, mouse_buttons_arm_screen(1, 0, 0, 1u << 8, 0);
+    CHECK(!bound_down(HOS_SW_Y, 1));
+    mouse_buttons_arm_screen(1, 0, 0, 0, 0);   /* (let go in the window; the system's state still down) */
+    CHECK(!bound_down(HOS_SW_Y, 1));
+    release(), mouse_buttons_arm(1, 0), held[VK_LBUTTON] = 1, mouse_buttons_arm(1, 0);
+    CHECK(bound_down(HOS_SW_Y, 1));
+    release(), mouse_buttons_arm(0, 0);
     /* Enter with Alt is fullscreen, not Plus */
     game_bind(HOS_BIND_KEY, HOS_SW_PLUS, 0, VK_RETURN);
     release(), held[VK_RETURN] = held[VK_MENU] = 1;

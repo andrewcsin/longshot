@@ -45,6 +45,16 @@ int main() {
     CHECK(!c.due(0, 65000, 65000, 6.0));                 // (and once)
     CHECK(c.due(1, 0, 40000, 6.0));                      // (the next part: at once)
     CHECK(c.due(1, 99999, 40000, 6.1) && c.done == 40000);   // (never past its total)
+    // (a program is done when its third step is, in whatever order: a compute program's first step is the long one)
+    {
+        PrepareSteps steps(4);
+        for (size_t i : {1, 2, 4, 5, 7, 8}) CHECK(!steps.step(i));
+        CHECK(steps.finished.load() == 0);   // (six steps of three programs, none whole: the steps / 3 count said two)
+        CHECK(steps.step(0) && steps.finished.load() == 1);
+        CHECK(steps.step(3) && steps.finished.load() == 2);
+        CHECK(!steps.step(99) && steps.finished.load() == 2);
+        CHECK(steps.step(6) && !steps.step(10) && !steps.step(11) && steps.step(9) && steps.finished.load() == 4);
+    }
     char line[96];
     prepare_counts_text(line, sizeof line, 0, 5000, 65000);
     CHECK(!std::strcmp(line, "@@counts programs 5000 65000"));
@@ -60,11 +70,17 @@ int main() {
 def check_source():
     draw = (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     run = block(draw, "bool prepare_run(void (*progress)(size_t done, size_t total), bool background, bool refresh_states) {")
-    for need, why in (("prepare_programs_done().done.store(std::min(done.load() / 3, programs))",
-                       "prepare_run does not publish the programs it has finished"),
-                      ("prepare_programs_done().done.store(programs)", "prepare_run does not publish the last count")):
+    for need, why in (("PrepareSteps steps(programs);", "prepare_run does not track each program's steps"),
+                      ("prepare_programs_done().done.store(steps.finished.load())", "prepare_run does not publish the programs it has finished")):
         if need not in run:
             raise SystemExit("FAIL: " + why)
+    if run.count("steps.step(i);") != 2:
+        raise SystemExit("FAIL: a step of prepare_run (the compute programs', the graphics programs') is not counted by PrepareSteps")
+    if "done.load() / 3" in run:
+        raise SystemExit("FAIL: prepare_run counts programs as its steps divided by three: out of order, that finishes none")
+    pre = block(draw, "void precompile_run(void (*progress)(size_t done, size_t total)) {")
+    if "if (progress && !prepare_stopped()) progress(pre->done.load(), total);" not in pre:
+        raise SystemExit("FAIL: precompile_run does not say its last count after its workers are joined")
     main = (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
     only = between(block(main, "bool started_up() {"), "if (prepare_only()) {", "if (FILE* f = fopen(skipped_path()")
     for need, why in (("say_counts(done, total, false);", "the progress callback does not say the counts"),

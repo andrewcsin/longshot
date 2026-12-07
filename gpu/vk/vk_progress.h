@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -303,8 +304,25 @@ inline int prepare_counts_text(char* buf, size_t n, int part, size_t done, size_
 }
 
 /// prepare_run's actual count of the shader programs prepared, apart from the weighted bar (PrepareWork::done counts work, a
-/// compute program's driver compiles at the cost of fifteen graphics programs). Each program's three translations are three of
-/// prepare_run's steps, so a program is done when its third step is: steps / 3
+/// compute program's driver compiles at the cost of fifteen graphics programs). A program is three of prepare_run's steps (step
+/// i is program i / 3's, the float, one and two integer bone inputs), which workers finish in any order (a compute program's
+/// first is its driver compiles, seconds, while its other two are done at once): PrepareSteps counts a program when its last step
+/// is done, not the steps divided by three
+struct PrepareSteps {
+    std::unique_ptr<std::atomic<uint8_t>[]> seen;
+    size_t programs;
+    std::atomic<size_t> finished{0};
+    explicit PrepareSteps(size_t programs_) : seen(new std::atomic<uint8_t>[programs_ ? programs_ : 1]()), programs(programs_) {}
+    /// Step `i` (of 3 * programs) is done: whether it was its program's last
+    bool step(size_t i) {
+        if (i / 3 >= programs) return false;
+        if (seen[i / 3].fetch_add(1, std::memory_order_relaxed) + 1 != 3) return false;
+        finished.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+};
+
+/// What prepare_run has published for the builder's count: the programs finished of its programs
 struct PrepareProgramsDone {
     std::atomic<size_t> done{0}, total{0};
 };

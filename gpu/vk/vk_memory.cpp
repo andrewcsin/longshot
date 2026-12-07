@@ -3137,6 +3137,12 @@ bool memory_rb_writers(uint64_t guest, uint64_t size, RbWriter& first, RbWriter&
 }
 // (longshot) the newest recording value so far: a held submission resumed later (resume_queue) records with its own, older value
 uint64_t mem_rec_high = 0;
+// (longshot) the newest value up to which every submission is replayed whole: a queue stopped at an event wait holds it back
+// while other queues record on (vk_replay.cpp's signaled; import_dead.h)
+uint64_t mem_replayed = 0;
+void memory_replayed_through(uint64_t value) {
+    if (value > mem_replayed) mem_replayed = value;
+}
 void memory_recording_value(uint64_t value, uint64_t completed) {
     mem_rec_value = value;
     if (value > mem_rec_high) mem_rec_high = value;
@@ -6812,7 +6818,7 @@ void imports_dead_give_back() {   // (pools_mu held)
             p.dead_value = std::max<uint64_t>(rec, 1), p.dead_pushed = handed;
             continue;
         }
-        if (import_dead::due(p.dead_value, p.dead_pushed, rec, p.last_value, mem_completed, pressed)) victims.push_back(it);
+        if (import_dead::due(p.dead_value, p.dead_pushed, rec, mem_replayed, p.last_value, mem_completed, pressed)) victims.push_back(it);
     }
     if (victims.empty()) return;
     const bool wait = mode == retired_give_back::Mode::GRACE;

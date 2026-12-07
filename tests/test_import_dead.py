@@ -353,10 +353,16 @@ def check_source(memory, replay):
         return "retired_imports_give_back's probe no longer says the system heap is pressed"
     dead = block(memory, "void imports_dead_give_back() {")
     for needle in ('env_on_or("RX_VK_DEAD_IMPORTS", 1)', "GuestPool::overlapping(guest_pools, p.lo, p.hi)",
-                   "import_dead::due(p.dead_value, p.dead_pushed, rec, p.last_value, mem_completed, pressed)",
+                   "import_dead::due(p.dead_value, p.dead_pushed, rec, mem_replayed, p.last_value, mem_completed, pressed)",
                    "const uint64_t rec = std::max(mem_rec_value, mem_rec_high);", "const bool pressed = imports_pressed();"):
         if needle not in dead:
             return "imports_dead_give_back no longer has: " + needle
+    # (the replay's watermark, past no stopped queue, where vk_replay.cpp moves signaled: a recording's end and a present)
+    if "if (signal) signaled = at, memory_replayed_through(at);" not in block(replay, "void finish_recording(uint64_t value) {"):
+        return "finish_recording does not tell vk_memory.cpp how far the replay is whole (memory_replayed_through)"
+    if replay.count("signaled = ") != 3 or \
+            "signaled = std::max(signaled, value);\n        memory_replayed_through(signaled);" not in replay:
+        return "a present moves signaled without memory_replayed_through, or signaled is moved somewhere else"
     # (fence() is in vk_replay.cpp's unnamed namespace: the accessor after it closes)
     at = replay.find("uint64_t vk_values_handed() { return fence(); }")
     if at < 0 or replay.rfind("} // namespace", 0, at) < replay.find("uint64_t get_pushed() { return fence(); }"):

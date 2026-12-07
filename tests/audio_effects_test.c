@@ -15,9 +15,9 @@
 typedef struct { uint64_t x[32], vreg[32][2]; } Ctx;
 typedef int CRITICAL_SECTION;
 static void InitializeCriticalSection(int *lock) { *lock = 0; }
-static int locked;   /* (the mixer's lock held: what the mixer would wait on) */
-static void EnterCriticalSection(int *lock) { CHECK(!*lock); *lock = 1; locked++; }
-static void LeaveCriticalSection(int *lock) { CHECK(*lock); *lock = 0; locked--; }
+static int *mixer_lock, locked;   /* (locked: the mixer's lock held, what the mixer would wait on; main sets it) */
+static void EnterCriticalSection(int *lock) { CHECK(!*lock); *lock = 1; locked += lock == mixer_lock; }
+static void LeaveCriticalSection(int *lock) { CHECK(*lock); *lock = 0; locked -= lock == mixer_lock; }
 static int logged;   /* (lines the code logged: a refusal or a failure it reports) */
 static void hos_log(const char *format, ...) { (void)format; logged++; }
 #define HLE(name) void imp_##name(Ctx *c)
@@ -31,11 +31,17 @@ static void hos_log(const char *format, ...) { (void)format; logged++; }
 static void *hos_guest_range(uint64_t a, uint64_t n) { return a >= 0x10000 && a + n >= a ? GP(a) : NULL; }
 static void hos_guest_copy(uint64_t a, const void *src, uint64_t n) { memcpy(GP(a), src, (size_t)n); }
 /* an allocation that fails while fail_alloc is set (the effects' lines: out of memory) */
-static int fail_alloc, made_locked;   /* (made_locked: effect lines made with the mixer's lock held) */
+static int fail_alloc, made_locked;   /* (made_locked: effect lines tried with the mixer's lock held, failed or not) */
+static int steps, allocated_at, clock_at, clock_locked;   /* (the order of the last allocation and clock read) */
 static void *test_calloc(size_t n, size_t size) {
-    if (fail_alloc) return NULL;
     made_locked += locked > 0;
-    return calloc(n, size);
+    allocated_at = ++steps;
+    return fail_alloc ? NULL : calloc(n, size);
+}
+static int64_t test_clock(void) {   /* (the clock: when it was read, and whether under the mixer's lock) */
+    clock_at = ++steps;
+    clock_locked = locked > 0;
+    return 1000000000ll + clock_at;
 }
 #define calloc test_calloc
 #include "audio_effects.inc"
@@ -104,7 +110,7 @@ static void reset(int buffers) {
 }
 static void update(void) {   /* RequestUpdateAudioRenderer's part: the new lines made, the queued changes applied */
     CHECK(!locked);
-    renderer_update(0);
+    renderer_update(test_clock);
     CHECK(!locked);
 }
 static void fallback(void) {   /* the mixer's own commit, when no update came for 50 ms and a change is queued */
@@ -505,7 +511,15 @@ static void biquad_one_input(void) {
     CHECK(fabsf(mixes[M].buf[0][0] - 0.25f) < 1e-4f && fabsf(mixes[M].buf[1][0] - 0.25f) < 1e-4f);
 }
 
+/* The update's time, which the mixer's 50 ms fallback counts from: read under the mixer's lock, after the lines it
+   made (a slow allocation does not make a finished update look overdue). */
+static void update_time(void) {
+    add_mono_delay(500000000ull, 100000000ull, 0.0f);
+    CHECK(clock_at > allocated_at && clock_locked && last_update_ns == 1000000000ll + clock_at);
+}
+
 int main(int argc, char **argv) {
+    mixer_lock = &lock;
     const char *mode = argc > 1 ? argv[1] : "all";
     if (!strcmp(mode, "dry")) {   /* HOS_AUDIO_NO_EFFECTS=1 */
         reverb(1);
@@ -535,6 +549,7 @@ int main(int argc, char **argv) {
     biquad_bad_coefficients();
     biquad_removed_and_released();
     biquad_one_input();
+    update_time();
     CHECK(made_locked == 0);   /* (every line made before the update took the mixer's lock) */
     puts("ok: reverb, delay and biquad filter on a sub mix");
     return 0;

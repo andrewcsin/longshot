@@ -83,7 +83,7 @@ def main():
         function(source, "static void ret_float("),
     ]
     if "static void renderer_update(" not in source:   # (an older source, main's: the update as its commit was)
-        chunks.append("static void renderer_update(int64_t now) { (void)now; au_lock(); commit(); au_unlock(); }")
+        chunks.append("static void renderer_update(int64_t (*now)(void)) { (void)now; au_lock(); commit(); au_unlock(); }")
     if HLE_SECTION in source:
         chunks.append(source[source.index(HLE_SECTION):])
     implemented = set(re.findall(r"^HLE\((\w+)\)", "\n".join(chunks), re.M))

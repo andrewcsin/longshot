@@ -1,4 +1,6 @@
-//! Each worker writes its own counts. The registry keeps them readable through shutdown, including a worker's last call.
+//! Each worker writes its own counts. The registry keeps a live worker's readable through shutdown, including its last
+//! call; a worker that exits folds its counts into the totals of exited workers and leaves the registry, so the registry
+//! holds only the threads alive now.
 use super::{ERRORS, Error, PIECES, ROTATION_COUNTER};
 use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 use native_hook::{
@@ -14,11 +16,14 @@ const COMPARED: usize = 1;
 const MISMATCH: usize = 2;
 const EXPECTED: usize = 3;
 const REASON: usize = 4;
-// Each cell has exactly one writer, the thread which registered this table.
-// Relaxed publication keeps the last partial batch visible even while that thread is idle.
+// Each cell has exactly one writer at a time: the thread which registered this table, or (the exited totals) whoever
+// holds the registry's lock. Relaxed publication keeps the last partial batch visible even while that thread is idle.
 #[derive(Default)]
 struct Counts([[AtomicI64; REASON + ERRORS.len()]; 3]);
 impl Counts {
+    const fn new() -> Self {
+        Self([const { [const { AtomicI64::new(0) }; REASON + ERRORS.len()] }; 3])
+    }
     fn get(&self, piece: usize, count: usize) -> i64 {
         self.0[piece][count].load(Relaxed)
     }
@@ -27,28 +32,65 @@ impl Counts {
         cell.store(cell.load(Relaxed).wrapping_add(delta), Relaxed);
     }
 }
-static WORKERS: Mutex<Vec<Arc<Counts>>> = Mutex::new(Vec::new());
+/// The live workers' counts, and the exited workers' summed. Both are changed only under this lock when a worker
+/// starts or exits, so a reader holding it counts every call once.
+struct Registry {
+    live: Vec<Arc<Counts>>,
+    exited: Counts,
+}
+impl Registry {
+    fn sum(&self, piece: usize, count: usize) -> i64 {
+        self.live.iter().map(|t| t.get(piece, count)).fold(self.exited.get(piece, count), i64::wrapping_add)
+    }
+}
+static WORKERS: Mutex<Registry> = Mutex::new(Registry { live: Vec::new(), exited: Counts::new() });
 static CLOCK: Totals<0, 0> = Totals::new();
+fn registry() -> std::sync::MutexGuard<'static, Registry> {
+    WORKERS.lock().expect("bounds counts")
+}
+/// A worker's counts, registered on its first call; dropped when its thread exits, which moves them to `exited`.
+struct Worker {
+    counts: Arc<Counts>,
+    calls: Cell<u8>,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let mut workers = registry();
+        workers.live.retain(|t| !Arc::ptr_eq(t, &self.counts));
+        for (piece, row) in self.counts.0.iter().enumerate() {
+            for (count, cell) in row.iter().enumerate() {
+                workers.exited.add(piece, count, cell.load(Relaxed));
+            }
+        }
+    }
+}
 thread_local! {
-    static COUNTS: (Arc<Counts>,Cell<u8>) = {
+    static COUNTS: Worker = {
         let counts = Arc::new(Counts::default());
-        WORKERS.lock().expect("bounds counts").push(Arc::clone(&counts));
-        (counts,Cell::new(0))
+        registry().live.push(Arc::clone(&counts));
+        Worker { counts, calls: Cell::new(0) }
     };
 }
+/// `f` on this thread's counts; on the exited totals, under the lock, once its thread's counts are gone (a call made
+/// while the thread exits).
+fn with_counts<R>(f: impl Fn(&Counts) -> R) -> R {
+    COUNTS.try_with(|w| f(&w.counts)).unwrap_or_else(|_| f(&registry().exited))
+}
 pub fn call(id: usize, e: Option<Error>) {
-    let periodic = COUNTS.with(|(t, calls)| {
-        t.add(id, e.map_or(ANSWER, |r| REASON + r as usize), 1);
-        let n = calls.get().wrapping_add(1);
-        calls.set(n);
-        n == 0
-    });
+    with_counts(|t| t.add(id, e.map_or(ANSWER, |r| REASON + r as usize), 1));
+    let periodic = COUNTS
+        .try_with(|w| {
+            let n = w.calls.get().wrapping_add(1);
+            w.calls.set(n);
+            n == 0
+        })
+        .unwrap_or(false);
     if periodic && CLOCK.log_due() {
         log(false);
     }
 }
 pub fn compare(id: usize, differs: bool) {
-    COUNTS.with(|(t, _)| {
+    with_counts(|t| {
         t.add(id, COMPARED, 1);
         if differs {
             t.add(id, MISMATCH, 1);
@@ -57,14 +99,14 @@ pub fn compare(id: usize, differs: bool) {
 }
 #[cfg(feature = "rotation")]
 pub fn expect_exit(id: usize) {
-    COUNTS.with(|(t, _)| t.add(id, EXPECTED, 1));
+    with_counts(|t| t.add(id, EXPECTED, 1));
 }
 pub fn log(final_counts: bool) {
-    let workers = WORKERS.lock().expect("bounds counts");
+    let workers = registry();
     let mut line = Lines::new("bounds".to_owned());
     let rotation = cfg!(feature = "rotation").then_some(ROTATION_COUNTER);
     for (id, site) in PIECES.iter().map(|p| (p.slot, p.site)).chain(rotation) {
-        let sum = |s| workers.iter().map(|t| t.get(id, s)).sum::<i64>();
+        let sum = |s| workers.sum(id, s);
         let mut table = Table::default();
         for error in ERRORS {
             let calls = sum(REASON + error as usize);
@@ -112,12 +154,30 @@ pub fn log(final_counts: bool) {
 
 #[cfg(test)]
 pub fn test_counts(id: usize) -> (i64, i64) {
-    let ws = WORKERS.lock().unwrap();
-    (ws.iter().map(|w| w.get(id, ANSWER)).sum(), ws.iter().map(|w| w.get(id, REASON + Error::Gate as usize)).sum())
+    let ws = registry();
+    (ws.sum(id, ANSWER), ws.sum(id, REASON + Error::Gate as usize))
+}
+
+/// The registry's live workers now.
+#[cfg(test)]
+pub fn test_live_workers() -> usize {
+    registry().live.len()
+}
+
+/// This thread's counts, as an address [`test_registered`] knows.
+#[cfg(test)]
+pub fn test_own_counts() -> usize {
+    COUNTS.with(|w| Arc::as_ptr(&w.counts) as usize)
+}
+
+/// Whether the registry holds the counts at `counts` ([`test_own_counts`]).
+#[cfg(test)]
+pub fn test_registered(counts: usize) -> bool {
+    registry().live.iter().any(|t| Arc::as_ptr(t) as usize == counts)
 }
 
 #[cfg(all(test, feature = "rotation"))]
 pub fn rotation_checks() -> [i64; 3] {
-    let workers = WORKERS.lock().unwrap();
-    [EXPECTED, COMPARED, MISMATCH].map(|k| workers.iter().map(|w| w.get(ROTATION_COUNTER.0, k)).sum())
+    let workers = registry();
+    [EXPECTED, COMPARED, MISMATCH].map(|k| workers.sum(ROTATION_COUNTER.0, k))
 }

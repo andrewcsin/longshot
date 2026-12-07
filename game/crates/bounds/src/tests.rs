@@ -446,3 +446,42 @@ fn patched_code_and_unknown_coverage_leave_each_affected_piece_translated() {
     assert!((0..PIECES.len()).all(|slot| !stock(slot)));
     assert!(fake::marks().is_empty());
 }
+
+#[test]
+fn an_exited_worker_leaves_the_registry_and_keeps_its_counts_in_the_totals() {
+    let _lock = TEST.lock().unwrap();
+    setup("1", 1 << 36);
+    const THREADS: usize = 4;
+    let before = stats::test_counts(0);
+    let started = std::sync::Arc::new(std::sync::Barrier::new(THREADS + 1));
+    let release = std::sync::Arc::new(std::sync::Barrier::new(THREADS + 1));
+    let workers: Vec<_> = (0..THREADS)
+        .map(|n| {
+            let (started, release) = (started.clone(), release.clone());
+            std::thread::spawn(move || {
+                for _ in 0..=n {
+                    stats::call(0, None);
+                }
+                stats::call(0, Some(Error::Gate));
+                let mine = stats::test_own_counts();
+                started.wait();
+                release.wait();
+                mine
+            })
+        })
+        .collect();
+    started.wait();
+    let during = stats::test_live_workers();
+    release.wait();
+    let mine: Vec<usize> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+    let after = stats::test_live_workers();
+    // Other tests' threads may exit meanwhile, never join: the registry lost at least these four.
+    assert!(during >= after + THREADS, "{during} live with the workers, {after} after they exited");
+    assert!(mine.iter().all(|&m| !stats::test_registered(m)));
+    let (answered, gate) = stats::test_counts(0);
+    assert_eq!((answered - before.0, gate - before.1), ((1..=THREADS as i64).sum(), THREADS as i64));
+    stats::log(false);
+    let lines = fake::log_lines();
+    let line = lines.iter().rev().find(|(_, s)| s.contains("modelBox: calls")).expect("a bounds line").1.clone();
+    assert!(line.contains(&format!(" answered {answered} ")), "{line}");
+}

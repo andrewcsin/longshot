@@ -75,10 +75,12 @@ struct Ask {
     uint64_t want = 0;
     int level = 0;
     bool entered = false;
+    bool ram_hold = false;
 };
 }  // namespace mem_account
 uint64_t account_ask(const mem_account::Ask& a, uint64_t, uint64_t) {
     require(a.entered && a.want, "the hold's entry asks the arbiter for its shortfall");
+    require(a.ram_hold, "the hold's entry asks as the RAM hold: the pools let go only what is in system RAM (L1)");
     asks++;
     return 0;
 }

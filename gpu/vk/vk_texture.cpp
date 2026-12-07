@@ -7748,16 +7748,23 @@ uint64_t account_ask(const mem_account::Ask& a, uint64_t used, uint64_t allowed)
     // (the idle arenas, where they are VRAM behind the BAR: all of them go at the next present (arenas_flush, texture_frame's
     // look at the arenas). Once as the pressure begins: an arena made again is 9 to 108 ms of vkAllocateMemory, and the loads
     // that follow need two)
+    // (the RAM hold's own ask, on an integrated GPU: nothing more than its own flags let go, ram_frame having set kFlushRam
+    // (and kFlushCommit with Windows' commit short) before it asks: those in system RAM, every one with commit short, two
+    // kept warm. Never VRAM's flag: an APU's arenas in its boot carve-out are VRAM alone, and letting them go gave the system
+    // no RAM (BeanBot, #3456 L1). VRAM's own ask comes after the arenas' look has taken the hold's flags (texture_frame), so it
+    // offers every idle one; a hold begun at the next look keeps its two warm there, its rule before VRAM's. A refused submit
+    // lets every one go)
     add({"staging", [](Report& r) { both(r, account.staging); }, 2,
          [](const Ask& a) -> uint64_t {
              if (a.ledger != VRAM || !a.entered) return 0;
-             uint64_t idle = 0, idle_ram = 0;
+             uint64_t idle = 0, held = 0;   // (held: in the memory the RAM hold is short of)
              for (const Arena& x : arenas)
-                 if (x.value <= completed_value && x.value != rec_value && x.vram) idle += x.size, idle_ram += x.ram ? x.size : 0;
+                 if (x.value <= completed_value && x.value != rec_value && x.vram) {
+                     idle += x.size;
+                     if (x.ram || (arenas_flush & kFlushCommit)) held += x.size;
+                 }
+             if (a.ram_hold) return held - std::min(held, kArena * 2);
              if (idle) arenas_flush |= kFlushVram;
-             // (the RAM hold's own ask, on an integrated GPU or with Windows' commit short: two of those kept warm, the arenas' look)
-             if (arenas_flush & kFlushCommit) idle -= std::min(idle, kArena * 2);
-             else if (arenas_flush & kFlushRam) idle -= std::min(idle_ram, kArena * 2);
              return idle;
          }});
     return true;
@@ -8024,8 +8031,8 @@ void ram_frame(int64_t now_ms) {
     uint64_t used = 0, allowed = 0;
     vram_usage(&used, &allowed);
     const auto asked_at = std::chrono::steady_clock::now();   // (the asks' time on this thread: an entry's slow present)
-    uint64_t given = account_ask({mem_account::RAM, over, 1, true}, used, allowed);
-    if (ram_hold_caps()) given += account_ask({mem_account::VRAM, over, 1, true}, used, allowed);
+    uint64_t given = account_ask({mem_account::RAM, over, 1, true, true}, used, allowed);
+    if (ram_hold_caps()) given += account_ask({mem_account::VRAM, over, 1, true, true}, used, allowed);
     const double ask_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - asked_at).count();
     static int told;
     if (told++ < 32)
@@ -8103,6 +8110,10 @@ void texture_frame(uint64_t completed) {
         const int arena_mode = tex_btree_fast_cur_mode();
         const auto arena_now = (arena_mode != 0 && !arenas.empty()) ? std::chrono::steady_clock::now()
                                                                     : std::chrono::steady_clock::time_point{};
+        // (the RAM hold's two warm: idle ones in the memory it is short of, the ones staging() can take for the next upload.
+        // Counted among every arena kept, as they were, ones a submission still reads and ones in the other memory took their
+        // place: with two in flight, the hold let go the one idle arena there was (BeanBot, #3456 L1))
+        uint64_t warm = 0;
         for (auto it = arenas.begin(); it != arenas.end();) {
             const bool idle = it->value <= completed && it->value != rec_value;
             // (and one nothing has staged into for 30 s, or at Auto 5 s while the RAM hold is short of the memory it is in (system
@@ -8129,11 +8140,12 @@ void texture_frame(uint64_t completed) {
             const bool held_short = ((arenas_flush & kFlushRam) && it->ram) || (arenas_flush & kFlushCommit);
             const bool flush = (arenas_flush & kFlushAll) || ((arenas_flush & kFlushVram) && it->vram && !held_short);
             if (idle && (it->size > kArena || kept + it->size > allowed || (stale && kept + it->size > kArena * 2) || flush ||
-                         (held_short && kept + it->size > kArena * 2))) {
+                         (held_short && warm + it->size > kArena * 2))) {
                 destroy_buffer(it->buffer, it->allocation);
                 it = arenas.erase(it);
                 continue;
             }
+            if (idle && held_short) warm += it->size;
             kept += it->size;
             ++it;
         }

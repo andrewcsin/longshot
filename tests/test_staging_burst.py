@@ -8,8 +8,12 @@ keep) is one arena, the idle one of the two went at every second present, and th
 as before. Arenas are 16 MB (#637); one nothing staged into for 30 s (5 s under Linux memory pressure) goes, but two
 stay warm.
 
-Cuts staging() and texture_frame's give-back loop out of gpu/vk/vk_texture.cpp into tests/staging_burst_test.cpp and
-runs frames against them on a clock of the fixture's.
+What each pressure's start lets go, by the arenas' memory: the RAM hold's two warm are idle arenas in the memory it is
+short of, not ones a submission still reads or ones in the other memory; and its own ask of the arbiter never lets go an
+APU's arenas in its boot carve-out, which give the system no RAM (BeanBot, #3456 L1).
+
+Cuts staging(), texture_frame's give-back loop and the arbiter's staging pool's ask out of gpu/vk/vk_texture.cpp into
+tests/staging_burst_test.cpp and runs frames against them on a clock of the fixture's.
 
 python -I -B tests/test_staging_burst.py --headers <Vulkan-Headers/include> [--cxx g++]
 """
@@ -42,7 +46,8 @@ def main():
     loop = block(frame, "for (auto it = arenas.begin(); it != arenas.end();) {")
     for needle in ("const bool idle = it->value <= completed && it->value != rec_value;", "destroy_buffer(it->buffer, it->allocation);",
                    "kept += it->size;", "const bool recent = burst_s && !pool_pressure && ",
-                   "(stale && kept + it->size > kArena * 2)"):
+                   "(stale && kept + it->size > kArena * 2)", "(held_short && warm + it->size > kArena * 2)",
+                   "if (idle && held_short) warm += it->size;"):
         if needle not in loop:
             raise SystemExit("texture_frame's give-back loop no longer has: " + needle)
     if "st_arena_makes.load()" not in frame:
@@ -63,15 +68,19 @@ def main():
         raise SystemExit("texture_frame no longer takes arenas_flush right after its look at the arenas")
     actual += ("\nuint64_t give_back(uint64_t completed, uint64_t keep) {\n    uint64_t kept = 0;\n    " + clock + loop + "\n    "
                + taken + "\n    return kept;\n}\n")
+    # (the arbiter's staging pool: what it offers and the flag it sets when asked, as VRAM's pressure or the RAM hold begins)
+    pools = block(tex, "const bool account_registered = [] {")
+    ask = block(pools[pools.index('add({"staging",'):], "[](const Ask& a) -> uint64_t {", unique=False)
+    actual += "\nconst auto staging_ask = " + ask + ";\n"
     actual = actual.replace("std::chrono::steady_clock", "Clock")
     fixture = (ROOT / "tests/staging_burst_test.cpp").read_text(encoding="utf-8").replace("/* ACTUAL */", actual)
     with tempfile.TemporaryDirectory(prefix="staging-burst-") as temp:
         cpp, exe = Path(temp) / "fixture.cpp", Path(temp) / "fixture.exe"
         cpp.write_text(SETTINGS_CXX + fixture, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
-                        "-I" + str(a.headers), str(cpp), "-o", str(exe)], check=True)
+                        "-I" + str(a.headers), "-I" + str(ROOT / "gpu/vk"), str(cpp), "-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("RX_VK_STAGING_")}
-        for case in ("consecutive", "settles", "cap", "big", "keep256", "pressure", "short", "entry"):
+        for case in ("consecutive", "settles", "cap", "big", "keep256", "pressure", "short", "entry", "busy", "hold_ask"):
             for fast in ("0", "1"):
                 subprocess.run([str(exe), case], check=True, timeout=15, env={**env, "FAST": fast})
         for case in ("consecutive", "cap", "big"):   # (the switch back)

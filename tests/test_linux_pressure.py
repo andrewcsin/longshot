@@ -79,7 +79,9 @@ def check_source():
           "const bool commit_short = ram_pressed && kWindows && s.has_commit && commit_res && s.commit_free < commit_res;",
           "if (commit_short && !ram_commit_short) arenas_flush |= kFlushCommit;",
           "if (ram_hold.failed()) {",
-          "account_ask({mem_account::RAM, over, 1, true}, used, allowed)"])
+          # (the hold's own asks: a pool lets go only what is in system RAM, tests/staging_burst_test.cpp hold_ask)
+          "account_ask({mem_account::RAM, over, 1, true, true}, used, allowed)",
+          "account_ask({mem_account::VRAM, over, 1, true, true}, used, allowed)"])
     # (the order: the hold's state before the step, the step before the valves hear of a shortfall (on Windows a dip of one
     # look gives nothing back), and the entry's work only as the hold begins)
     order = ["const bool was = ram_hold.active;", "ram_held = ram_hold.step(", "ram_pressed = ram_hold.active;",
@@ -104,7 +106,8 @@ def check_source():
           # (idle 5 s at Auto while pressed, for the arenas in the memory it is short of: staging_burst_test.cpp's pressure case)
           "const bool held_here = ram_pressed && (it->ram || ram_commit_short);",
           "const int64_t wait_s = held_here && !idle_set && idle_s > 5 ? 5 : idle_s;",
-          "(held_short && kept + it->size > kArena * 2))) {",   # (as the hold begins: its memory's, two kept warm)
+          # (as the hold begins: its memory's, two idle ones kept warm: staging_burst_test.cpp's busy case)
+          "(held_short && warm + it->size > kArena * 2))) {",
           "const bool log_malloc = frame_no % 1800 == 0;",
           "const bool check_malloc = log_malloc || (ram_pressed && frame_no % 600 == 0);"])
     if frame.index("ram_frame(") > frame.index("const bool held_here = ram_pressed"):

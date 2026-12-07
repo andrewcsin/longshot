@@ -10,7 +10,11 @@
 #include <string>
 #include <vector>
 
+#include "mem_account.h"   // (the arbiter's Ask, which the staging pool's ask reads)
+
 namespace fixture {
+using mkwvk::mem_account::Ask;
+using mkwvk::mem_account::VRAM;
 void require(bool ok, const char* why) {
     if (!ok) {
         fprintf(stderr, "FAIL: %s\n", why);
@@ -32,7 +36,10 @@ unsigned makes = 0, destroys = 0;
 uint8_t mapped_stand_in;   // (never written: the cases only count arenas)
 uint64_t rec_value = 1, completed_value = 0;
 struct { VkPhysicalDeviceProperties props{}; } dev;
-bool create_buffer(uint64_t, VkBufferUsageFlags, bool, VkBuffer& b, VmaAllocation& a, void** map) {
+// (no 16 MB arena can be made, RAM nearly gone: staging() makes one of the size asked for instead. The busy case sets it)
+bool big_fails = false;
+bool create_buffer(uint64_t size, VkBufferUsageFlags, bool, VkBuffer& b, VmaAllocation& a, void** map) {
+    if (big_fails && size >= (16ull << 20)) return false;
     a = new VmaAllocation_T;
     b = reinterpret_cast<VkBuffer>(a);
     *map = &mapped_stand_in;
@@ -228,6 +235,95 @@ int run(int argc, char** argv) {
         frame(kLoad);
         frame({});
         require(held() == 256 * MB, "room again: at most 256 MB of the arenas just used are kept");
+    } else if (test == "busy") {
+        // the RAM hold's two warm are idle arenas in the memory it is short of, the ones staging() can take for the next
+        // upload: two a submission still reads, or two in VRAM, do not take their place (BeanBot, #3456 L1)
+        keep = 64 * MB;
+        arenas_vram = false;   // (system RAM: no resizable BAR)
+        arenas_flush = kFlushAll;
+        frame({});
+        frame({15 * MB, 15 * MB, 15 * MB, 15 * MB});
+        for (int i = 0; i < 70; i++) frame({});
+        require(arenas.size() == 4, "the load over: four arenas kept");
+        arenas_flush = kFlushRam;   // (the hold begins as a frame stages: staging() takes the first two idle arenas)
+        frame({15 * MB, 15 * MB});
+        require(arenas.size() == 4, "the RAM hold begins with two arenas in flight: the two idle ones are its warm two, kept");
+        frame({});
+        require(arenas.size() == 4 && destroys == 0, "the two in flight done: nothing let go after the hold's start");
+        // (two in VRAM behind the BAR, then two in system RAM, all idle: a discrete card the hold begins on)
+        arenas_flush = kFlushAll;
+        frame({});
+        arenas_vram = true;
+        frame({15 * MB, 15 * MB});
+        arenas_vram = false;
+        frame({15 * MB, 15 * MB});
+        for (int i = 0; i < 70; i++) frame({});
+        require(arenas.size() == 4 && arenas[0].vram && !arenas[0].ram && arenas[3].ram, "two in VRAM, then two in system RAM");
+        arenas_flush = kFlushRam;
+        frame({});
+        require(arenas.size() == 4, "the RAM hold begins: the two in system RAM are its warm two, the VRAM's do not count");
+        arenas_flush = kFlushCommit;   // (Windows' commit short: every arena's memory is short, two warm of all four)
+        frame({});
+        require(arenas.size() == 2, "and Windows' commit short: two kept warm of the four");
+        // (arenas under 16 MB, staging()'s own when no 16 MB one could be made: the warm two are 32 MB of them, by size)
+        arenas_flush = kFlushAll;
+        frame({});
+        big_fails = true;
+        frame({1 * MB, 1 * MB, 1 * MB});
+        big_fails = false;
+        for (int i = 0; i < 70; i++) frame({});
+        require(arenas.size() == 3 && held() == 3 * MB, "three arenas of 1 MB, no 16 MB one made");
+        arenas_flush = kFlushRam;
+        frame({});
+        require(arenas.size() == 3, "the RAM hold begins: three small arenas are within its 32 MB kept warm");
+    } else if (test == "hold_ask") {
+        // the RAM hold's own ask of the arbiter's staging pool, on an integrated GPU (ram_frame, after its flags): it offers
+        // what those flags let go and never sets VRAM's, which let go an APU's arenas in its boot carve-out for no RAM
+        // (BeanBot, #3456 L1). VRAM's own ask still lets them go
+        keep = 64 * MB;
+        arenas_vram = true, dev.props.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        const auto settled = [] {   // (from none: four arenas a load used, idle since)
+            arenas_flush = kFlushAll;
+            frame({});
+            require(arenas.empty(), "a submit refused: every idle arena goes");
+            frame({15 * MB, 15 * MB, 15 * MB, 15 * MB});
+            for (int i = 0; i < 70; i++) frame({});
+            require(arenas.size() == 4, "the load over: four arenas kept");
+        };
+        const Ask hold{VRAM, 512 * MB, 1, true, true}, vram{VRAM, 512 * MB, 1, true};
+        host_heap = true;   // (an APU's: its device-local heap set aside at boot, beside a host heap)
+        settled();
+        arenas_flush = kFlushRam;
+        require(staging_ask(hold) == 0, "the hold's ask on an APU: the carve-out's arenas give no RAM, none offered");
+        require(arenas_flush == kFlushRam, "the hold's ask on an APU: VRAM's flag left unset");
+        frame({});
+        require(arenas.size() == 4, "the RAM hold and its ask on an APU: the carve-out's arenas stay");
+        arenas_flush = kFlushRam | kFlushCommit;
+        require(staging_ask(hold) == 32 * MB, "the hold's ask on an APU with Windows' commit short: all but two warm");
+        frame({});
+        require(arenas.size() == 2, "the RAM hold on an APU with Windows' commit short: two kept warm");
+        // (VRAM's own ask comes in texture_frame's pass, after the arenas' look took the hold's flags: a hold begun at the next
+        // look meets the flag VRAM's ask set)
+        settled();
+        require(staging_ask(vram) == 64 * MB && arenas_flush == kFlushVram, "VRAM's own pressure on an APU: every idle one");
+        arenas_flush |= kFlushRam;
+        frame({});
+        require(arenas.empty(), "VRAM's own pressure on an APU, then the RAM hold: the carve-out's arenas go");
+        host_heap = false;   // (an integrated GPU whose device-local heap is the system's RAM)
+        settled();
+        arenas_flush = kFlushRam;
+        require(staging_ask(hold) == 32 * MB, "the hold's ask on an integrated GPU: its arenas are RAM, all but two warm");
+        require(arenas_flush == kFlushRam, "the hold's ask: VRAM's flag left unset");
+        frame({});
+        require(arenas.size() == 2, "the RAM hold and its ask on an integrated GPU: two kept warm");
+        settled();
+        require(staging_ask(vram) == 64 * MB && arenas_flush == kFlushVram, "VRAM's own pressure on an integrated GPU: every idle one");
+        arenas_flush |= kFlushRam;
+        frame({});
+        require(arenas.size() == 2, "VRAM's own pressure, then the RAM hold on an integrated GPU: two kept warm");
+        arenas_flush = 0;
+        require(staging_ask(Ask{mkwvk::mem_account::RAM, 512 * MB, 1, true, true}) == 0 && arenas_flush == 0,
+                "the RAM ledger's ask: the pool answers VRAM's only, as before");
     } else {
         require(false, "a known case");
     }

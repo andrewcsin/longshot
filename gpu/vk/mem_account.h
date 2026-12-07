@@ -41,12 +41,16 @@ struct Report {
 /// What the arbiter asks of a pool: up to `want` bytes of `ledger`, at `level` 1 (near the allowance) or 2 (at the driver's own
 /// line). `entered`: the level has just risen past the highest since memory was last calm; a pool whose memory costs a stall to
 /// make again (a staging arena, a capture's spare buffer) gives it then and not at every look after, or it would be made and
-/// freed in turn for as long as the card stays full
+/// freed in turn for as long as the card stays full. `ram_hold`: the RAM hold's own ask as it begins (vk_texture.cpp ram_frame),
+/// for system RAM even where its ledger is VRAM (an integrated GPU's). Read by the staging pool alone, the one that knows each
+/// piece's memory: it lets go only its arenas in system RAM, not those in VRAM alone (an APU's boot carve-out gives the system
+/// no RAM back). The other pools give what they would for the ledger
 struct Ask {
     Ledger ledger = VRAM;
     uint64_t want = 0;
     int level = 0;
     bool entered = false;
+    bool ram_hold = false;
 };
 
 struct Pool {

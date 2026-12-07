@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MKW_UI_VERSION 14u
+#define MKW_UI_VERSION 15u
 
 /* a quad's kind */
 #define MKW_UI_QUAD_SHAPE 0u    /* a rounded rect: its fill, and its border inside its edge (a width a side) */
@@ -228,8 +228,11 @@ typedef struct MkwUiPopoutAsk {
     float size[2];            /* virtual px: the system window's pixels are these times its scale */
     float drag[4];            /* its title bar but for its boxes, virtual px: a press there moves the system window */
     const uint8_t *title;     /* the system window's title, UTF-8, ntitle bytes (lives until the next present) */
-    uint32_t ntitle, pad;
+    uint32_t ntitle;
+    uint32_t flags;           /* (version 15) MKW_UI_POPOUT_*: how the host shows it (a change applies to the one open) */
 } MkwUiPopoutAsk;
+#define MKW_UI_POPOUT_ON_TOP 1u   /* its mod's popOutOnTop: the system window stays above every other, the game's in full
+                                     screen too (Windows: topmost; SDL: always on top) */
 
 /* What the UI asks of the renderer, as of the last tick done (72 bytes). Its texts are UTF-8, not NUL-terminated, and live
    until the next game_ui_present */

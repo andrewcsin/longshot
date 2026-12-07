@@ -676,6 +676,7 @@ typedef struct Pop {
     float size[2], drag[4];
     char title[128];
     int titled, units_w, units_h;
+    int on_top, topped;   /* (MKW_UI_POPOUT_ON_TOP asked; set on the window: always on top) */
     float scale, density;   /* (this thread's reading, for the renderer's thread) */
     int focused, pointer_in;
     float x, y;
@@ -740,6 +741,7 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         if (nt) memcpy(t, want[a].title, nt);
         t[nt] = 0;
         if (strcmp(t, p->title)) strcpy(p->title, t), p->titled = 0, sync = 1;
+        p->on_top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;   /* (this thread's next turn sets it on the window) */
     }
     for (int i = 0; i < POP_MAX; i++) {
         Pop *p = &pops[i];
@@ -948,13 +950,14 @@ static void popouts_turn(void) {
         const float scale = hos_sdl_window_scale(w), density = hos_sdl_window_density(w);
         uint8_t *pix = NULL;
         uint32_t pw = 0, ph = 0;
-        int resize = 0, retitle = 0, first = 0, uw = 0, uh = 0;
+        int resize = 0, retitle = 0, first = 0, uw = 0, uh = 0, retop = 0, top = 0;
         AcquireSRWLockExclusive(&pop_lock);
         p->scale = scale, p->density = density;
         const float k = scale / density;
         uw = (int)(p->size[0] * k + 0.5f), uh = (int)(p->size[1] * k + 0.5f);
         if (uw > 0 && uh > 0 && (uw != p->units_w || uh != p->units_h)) p->units_w = uw, p->units_h = uh, resize = 1;
         if (!p->titled) strcpy(title, p->title), p->titled = 1, retitle = 1;
+        if (p->topped != p->on_top) top = p->topped = p->on_top, retop = 1;
         if (p->fresh && p->pix) {   /* (copied out: the blit runs without the lock; no copy: still fresh, tried next turn) */
             pix = (uint8_t *)malloc((size_t)p->pw * p->ph * 4);
             if (pix) {
@@ -966,6 +969,8 @@ static void popouts_turn(void) {
         ReleaseSRWLockExclusive(&pop_lock);
         if (resize) hos_sdl_set_window_size(w, uw, uh);
         if (retitle) hos_sdl_set_window_title(w, title);
+        /* (popOutOnTop: above every window, the game's in full screen too, or back among them; before it is first shown) */
+        if (retop && !hos_sdl_window_on_top(w, top) && top) hos_log("display: a pop-out window cannot stay on top here: %s", hos_sdl_error());
         if (pix) {
             if (first) hos_sdl_show_window(w);
             hos_sdl_window_blit(w, pix, (int)pw, (int)ph, (int)pw * 4, POP_BACKGROUND);

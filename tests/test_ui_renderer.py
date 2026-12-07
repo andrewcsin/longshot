@@ -44,14 +44,14 @@ class Checks:
 def check_header_compiles(cxx, tmp, c):
     """ui_draw.h as C (game.h's way) and as C++, its static_asserts held; and the numbers the Rust twins test"""
     src = tmp / "ui_draw_check.c"
-    src.write_text('#include "ui_draw.h"\nint main(void) { return MKW_UI_VERSION == 14u ? 0 : 1; }\n', encoding="utf-8")
+    src.write_text('#include "ui_draw.h"\nint main(void) { return MKW_UI_VERSION == 15u ? 0 : 1; }\n', encoding="utf-8")
     for lang, std in (("c", "c11"), ("c++", "c++17")):
         r = subprocess.run([cxx, "-x", lang, "-std=" + std, "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-I", str(VK), str(src)],
                            capture_output=True, text=True, timeout=120)
         c.true("ui_draw.h compiles as %s, its sizes held" % lang, r.returncode == 0, r.stdout + r.stderr)
     draw = (ROOT / "game/crates/ui/src/draw.rs").read_text(encoding="utf-8")
     for line in ("size_of::<Quad>(), 112", "size_of::<Vertex>(), 24", "size_of::<Clip>(), 48", "size_of::<Batch>(), 20",
-                 "size_of::<Page>(), 48", "size_of::<Image>(), 24", "pub const VERSION: u32 = 14;"):
+                 "size_of::<Page>(), 48", "size_of::<Image>(), 24", "pub const VERSION: u32 = 15;"):
         c.true("draw.rs: its twins hold %s, as ui_draw.h" % line, line in draw)
     header = (VK / "ui_draw.h").read_text(encoding="utf-8")
     c.true("ui_draw.h: the frame is 144 bytes, as draw.rs's FrameC (24 + 9 pointers + 10 counts + the roots' pointer)",
@@ -236,6 +236,37 @@ def check_popouts(c):
            "(e->key == 'v' && (e->mod & 0xC0)) || (e->scancode == 73 && (e->mod & 3))" in ev
            and "pop_text_utf8(&pops[i], t, 1);" in ev
            and "if (first_line && (c == '\\n' || c == '\\r')) break;" in block(sdl, "static void pop_text_utf8("))
+    check_popout_on_top(c, sdl, win)
+
+
+def check_popout_on_top(c, sdl, win):
+    """A Window's popOutOnTop (MKW_UI_VERSION 15): the ask's flag, MKW_UI_POPOUT_ON_TOP, as the Rust twin's; each host
+    keeping that system window above every other from its making, and setting it on the one open when it changes"""
+    header = (VK / "ui_draw.h").read_text(encoding="utf-8")
+    rust = (ROOT / "game/crates/ui/src/input.rs").read_text(encoding="utf-8")
+    c.true("ui_draw.h: MKW_UI_POPOUT_ON_TOP is 1u, the ask's flags where its padding was, as input.rs's popout::ON_TOP",
+           "#define MKW_UI_POPOUT_ON_TOP 1u" in header and "uint32_t ntitle;\n    uint32_t flags;" in header
+           and "pub const ON_TOP: u32 = 1;" in rust
+           and "flags: if self.on_top { popout::ON_TOP } else { 0 }," in rust)
+    asks = block(win, "int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max) {")
+    c.true("host/display.c: the ask's MKW_UI_POPOUT_ON_TOP read, a change syncing the windows",
+           "const int top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;" in asks
+           and "if (p->on_top != top) p->on_top = top, sync = 1;" in asks)
+    sync = block(win, "static void popouts_sync(void) {")
+    c.true("host/display.c: made topmost when asked, and set topmost or not on the one open when it changes, never activated",
+           "(top ? WS_EX_TOPMOST : 0)" in sync and "if (p->topped != top) p->topped = top, retop = 1;" in sync
+           and "SetWindowPos(made, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);" in sync
+           and "p->w = nw, p->topped = top;" in sync)
+    sasks = block(sdl, "int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max) {")
+    turn = block(sdl, "static void popouts_turn(void) {")
+    on, show = turn.find("hos_sdl_window_on_top(w, top)"), turn.find("if (first) hos_sdl_show_window(w);")
+    c.true("host/posix/display_sdl.c: the ask's MKW_UI_POPOUT_ON_TOP set on its window when it changes, before it is first shown",
+           "p->on_top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;" in sasks
+           and "if (p->topped != p->on_top) top = p->topped = p->on_top, retop = 1;" in turn and 0 <= on < show)
+    sdlc = (ROOT / "host/hos_sdl.c").read_text(encoding="utf-8")
+    c.true("host/hos_sdl.c: SDL_SetWindowAlwaysOnTop optional (an SDL without it: a window like any)",
+           '*(FARPROC *)&f.SetWindowAlwaysOnTop = GetProcAddress(m, "SDL_SetWindowAlwaysOnTop");' in sdlc
+           and "if (!window || !f.SetWindowAlwaysOnTop) return 0;" in block(sdlc, "int hos_sdl_window_on_top(void *window, int on) {"))
 
 
 def main():

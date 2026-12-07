@@ -87,6 +87,9 @@ float hos_sdl_window_scale(void *window);
 float hos_sdl_window_density(void *window);
 /* a press at (x, y), window units, moves the window when drag says so (SDL_SetWindowHitTest): 1 set */
 int hos_sdl_window_drag(void *window, int (*drag)(void *window, int x, int y, void *data), void *data);
+/* (a pop-out window's popOutOnTop) above every other window, the game's in full screen too, or back among them
+   (SDL_SetWindowAlwaysOnTop: X11 and Windows; Wayland has no such ask): 1 asked */
+int hos_sdl_window_on_top(void *window, int on);
 /* bgra (w x h, stride bytes, premultiplied) over background (0xRRGGBB) on the window's surface, scaled to it: 1 shown */
 int hos_sdl_window_blit(void *window, const uint8_t *bgra, int w, int h, int stride, uint32_t background);
 int hos_sdl_wait_event(HosSdlEvent *e, int timeout_ms);   /* 1 when there was one */

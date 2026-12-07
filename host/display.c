@@ -1132,6 +1132,7 @@ typedef struct Pop {
     float size[2], drag[4];
     wchar_t title[128];
     int titled;   /* (the title set on the window is this one) */
+    int on_top, topped;   /* (MKW_UI_POPOUT_ON_TOP asked; set on the window: topmost) */
     /* what it did since the last hos_display_popouts */
     int focused, pointer_in;
     float x, y;
@@ -1189,6 +1190,8 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
                               ? MultiByteToWideChar(CP_UTF8, 0, (const char *)want[a].title, (int)want[a].ntitle, t, 127) : 0;
         t[units > 0 ? units : 0] = 0;
         if (wcscmp(t, p->title)) wcscpy(p->title, t), p->titled = 0, sync = 1;
+        const int top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;
+        if (p->on_top != top) p->on_top = top, sync = 1;
     }
     for (int i = 0; i < POP_MAX; i++) {
         Pop *p = &pops[i];
@@ -1475,15 +1478,18 @@ static void popouts_sync(void) {
         Pop *p = &pops[i];
         HWND gone = NULL, made = NULL;
         wchar_t title[128];
-        int retitle = 0, make = p->made && !p->w && !p->failed;
+        int retitle = 0, make = p->made && !p->w && !p->failed, retop = 0;
+        const int top = p->on_top;
         uint64_t key = p->key;
         float size[2] = {p->size[0], p->size[1]};
         if (!p->made && p->w) {
             gone = p->w;
             free(p->pix);
             memset(p, 0, sizeof *p);
-        } else if (p->made && p->w && !p->titled) {
-            wcscpy(title, p->title), p->titled = 1, retitle = 1, made = p->w;
+        } else if (p->made && p->w) {
+            if (!p->titled) wcscpy(title, p->title), p->titled = 1, retitle = 1;
+            if (p->topped != top) p->topped = top, retop = 1;
+            made = p->w;
         }
         ReleaseSRWLockExclusive(&pop_lock);
         if (gone) {
@@ -1495,12 +1501,15 @@ static void popouts_sync(void) {
             DestroyWindow(gone);
         }
         if (retitle) SetWindowTextW(made, title);
+        /* (popOutOnTop changed while it is out: above every window, the game's in full screen too, or back among them) */
+        if (retop) SetWindowPos(made, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         if (!make) continue;
         const float s = (float)window_dpi(hwnd) / 96.0f;
         const int w = (int)(size[0] * s + 0.5f), h = (int)(size[1] * s + 0.5f);
         const POINT at = pop_place(key, w, h);
-        HWND nw = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, L"LongshotPopout", L"", WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
-                                  at.x, at.y, w > 0 ? w : 1, h > 0 ? h : 1, NULL, NULL, GetModuleHandleA(NULL), NULL);
+        HWND nw = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW | (top ? WS_EX_TOPMOST : 0), L"LongshotPopout", L"",
+                                  WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU, at.x, at.y, w > 0 ? w : 1, h > 0 ? h : 1, NULL, NULL,
+                                  GetModuleHandleA(NULL), NULL);
         if (!nw) {   /* (never shown: the window stays in the game's picture, UI never told it is out) */
             hos_log("display: a pop-out window was not made (error %lu)", (unsigned long)GetLastError());
             AcquireSRWLockExclusive(&pop_lock);
@@ -1510,7 +1519,7 @@ static void popouts_sync(void) {
         }
         AcquireSRWLockExclusive(&pop_lock);
         if (p->made && p->key == key && !p->w) {
-            p->w = nw;
+            p->w = nw, p->topped = top;
             wcscpy(title, p->title), p->titled = 1;
             ReleaseSRWLockExclusive(&pop_lock);
             SetWindowTextW(nw, title);

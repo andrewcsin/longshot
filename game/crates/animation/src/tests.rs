@@ -62,6 +62,9 @@ const OUTSIDE: u64 = 1 << 39;
 const INPUTS: u64 = HEAP + 0x6100;
 const OUTPUTS: u64 = TOP + 0x2000;
 
+/// The pieces measured slower than `main`'s lift (#2235) and left unwired: their hooks are tested, not installed.
+const UNWIRED: [&str; 4] = ["animation.blend", "animation.blendQuat", "animation.curves", "animation.world"];
+
 /// The site's callback run on `c`, as the hook would.
 fn run(site: &str, c: &mut Ctx) -> i32 {
     // Unwired kernels still run through the hook and check-mode tests. These callbacks
@@ -69,6 +72,8 @@ fn run(site: &str, c: &mut Ctx) -> i32 {
     let unwired: Option<game_sites::SiteFn> = match site {
         "animation.blend" => Some(rotations::on_blend),
         "animation.blendQuat" => Some(rotations::on_blend_quat),
+        "animation.curves" => Some(curves::on_curves),
+        "animation.world" => Some(world::on_world),
         _ => None,
     };
     if let Some(f) = unwired {
@@ -299,7 +304,11 @@ fn the_switch_decides_the_callbacks() {
     crate::MODE.store(Mode::On as u8, Relaxed);
     let on: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
     assert!(!on.contains(&"animation.paletteEnd"), "the way out only in check mode");
-    assert_eq!(on.len(), 5);
+    assert_eq!(on, ["animation.rotRows", "animation.palette", "animation.bones"]);
+    // the unwired pieces (slower than the lift): no callback, no site
+    for site in UNWIRED {
+        assert!(SiteId::by_name(site).is_none(), "{site}: unwired, no site");
+    }
     crate::MODE.store(Mode::Check as u8, Relaxed);
     let mut check: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
     // every animation site of the table has its callback, and every callback names a site of the table
@@ -1057,7 +1066,7 @@ fn another_game_build_installs_no_hook() {
     fake::set_build("test", "0123456789abcdef0123456789abcdef01234567");
     assert!(crate::callbacks().is_empty(), "the addresses are e0f3ccfa's");
     fake::set_build("test", crate::layout::BUILD);
-    assert_eq!(crate::callbacks().len(), 5);
+    assert_eq!(crate::callbacks().len(), 3);
 }
 
 #[test]
@@ -1138,9 +1147,10 @@ fn world_call_regs() -> Ctx {
     c
 }
 
-/// A wired piece's call: its site, the call's set-up, its code, the bytes it may write, and whether its kernel needs
+/// A hooked piece's call (the three wired pieces, and the curves and the world matrices: unwired, their hooks kept for
+/// these tests, run as [`run`] runs them): its site, the call's set-up, its code, the bytes it may write, and whether its kernel needs
 /// FMA to answer.
-struct Wired {
+struct Hooked {
     site: &'static str,
     call: fn() -> Ctx,
     code: &'static native_hook::Stock,
@@ -1149,8 +1159,8 @@ struct Wired {
     fma: bool,
 }
 
-static WIRED: [Wired; 5] = [
-    Wired {
+static HOOKED: [Hooked; 5] = [
+    Hooked {
         site: "animation.rotRows",
         call: || rows(true),
         code: &ROT_ROWS_CODE,
@@ -1158,7 +1168,7 @@ static WIRED: [Wired; 5] = [
         out: (ROWS, 48),
         fma: true,
     },
-    Wired {
+    Hooked {
         site: "animation.curves",
         call: || curves_call(1.5),
         code: &CURVES_CODE,
@@ -1166,7 +1176,7 @@ static WIRED: [Wired; 5] = [
         out: (CACHE, 32),
         fma: true,
     },
-    Wired {
+    Hooked {
         site: "animation.palette",
         call: palette_call,
         code: &PALETTE_CODE,
@@ -1174,7 +1184,7 @@ static WIRED: [Wired; 5] = [
         out: (PALETTE, 96),
         fma: true,
     },
-    Wired {
+    Hooked {
         site: "animation.world",
         call: world_call,
         code: &WORLD_CODE,
@@ -1182,7 +1192,7 @@ static WIRED: [Wired; 5] = [
         out: (WORLD + 64, 64),
         fma: false,
     },
-    Wired {
+    Hooked {
         site: "animation.bones",
         call: bones_call,
         code: &BONES_CODE,
@@ -1193,7 +1203,7 @@ static WIRED: [Wired; 5] = [
 ];
 
 #[test]
-fn patched_or_unknown_code_runs_each_wired_piece_translated() {
+fn patched_or_unknown_code_runs_each_hooked_piece_translated() {
     let _g = test_start(Mode::On);
     let l = &crate::layout::CURVE_LIB;
     let lib = [l.search_f32, l.search_s16, l.search_u8, l.cubic_f32, l.cubic_u16, l.cubic_u8, l.linear_f32];
@@ -1201,7 +1211,7 @@ fn patched_or_unknown_code_runs_each_wired_piece_translated() {
     let spans: Vec<u64> = CURVES_CODE.spans()[1..].iter().map(|s| s.0).collect();
     assert_eq!(spans, lib.collect::<Vec<_>>(), "the curves' code: the routine, then the twelve the kernel evaluates");
     let fma = ffi::kernels_fma();
-    for w in &WIRED {
+    for w in &HOOKED {
         let &(at, len) = w.code.spans().last().expect("a span");
         let end = at + len;
         // (the build's patch ranges, whether the piece answers, what the case is): a patch of each span's last byte
@@ -1240,7 +1250,7 @@ fn patched_or_unknown_code_runs_each_wired_piece_translated() {
     // in check mode too: declined before the kernel, nothing compared
     crate::MODE.store(Mode::Check as u8, Relaxed);
     host_sys::info::set_exefs_writes(None);
-    for w in &WIRED {
+    for w in &HOOKED {
         w.code.forget();
         let mut c = (w.call)();
         assert_eq!(run(w.site, &mut c), 0, "{}", w.site);
@@ -1315,7 +1325,7 @@ fn on_a_game_threads_float_control_each_kernel_runs_at_its_proofs_and_the_caller
     world::KERNEL.set(seen_world);
     bones::KERNEL.set(seen_bones);
     let fma = ffi::kernels_fma();
-    for w in &WIRED {
+    for w in &HOOKED {
         let mut got = Vec::new();
         for word in [DEFAULT, GAME] {
             let mut c = (w.call)();

@@ -113,7 +113,8 @@ impl Whole for World {
     }
 }
 
-/// `animation.world` (entry, can return), first in `f_81501180`.
+/// `animation.world` (an entry that could return; unwired: no site), first in `f_81501180`.
+#[cfg_attr(not(test), allow(dead_code, reason = "measured slower than the lift; kept for offline checks"))]
 pub(crate) fn on_world(cx: &mut SiteCx<'_, '_>) -> i32 {
     whole::hook::<World>(cx)
 }

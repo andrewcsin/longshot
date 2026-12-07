@@ -73,10 +73,8 @@ cloth.bonesEnd	core
 occ.raster	core
 occ.rasterEnd	core
 animation.rotRows	core
-animation.curves	core
 animation.palette	core
 animation.paletteEnd	core
-animation.world	core
 animation.bones	core
 movie.frameCount	core
 render.sceneFormat	core

@@ -4,21 +4,41 @@ The skeletal animation hooks run by default under `HOS_NATIVE_ANIMATION`. Each w
 the game's result bit for bit. A declined call runs lifted. The
 [animation reference](../../../docs/dev/reference/native-animation/README.md) describes the seven kernels and their proofs.
 
+## Wired and unwired
+
+Since `main` @ `fe0f4577d` took #2235 (`LONGSHOT_FP_NATIVE`), its lifted float code is two to five times faster. The
+offline bench (`main`'s own object of the routine against the kernel, 2,000 kit cases, 51 interleaved rounds, median
+ns a call, before the hook's own cost and the float-control guard) finds four kernels slower than that lift:
+
+| Piece | Verdict |
+|---|---|
+| blend | slower (38.10 against 16.52 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
+| blendQuat | slower (28.64 against 19.67 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
+| rotRows | faster (29.91 against 44.78 ns a call, the same bench), wired |
+| curves | slower (275.30 against 267.24 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
+| palette | wired |
+| bones | wired |
+| world | slower (596.74 against 488.31 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
+
+An unwired piece has no site and no callback: the game runs its translated code, as on `main`. Its kernel, its hook
+and their tests stay (the tests run the hook directly).
+
 ## Production hook timings
 
 Median ns per call on ordinary answered inputs, with 31 interleaved rounds of main, branch off and branch on.
 The harness used the production lift, site trampolines and release callbacks. Total CPU averaged below 10%
-both before and during each accepted measurement.
+both before and during each accepted measurement. These timings predate #2235: the verdicts that stand are the
+table above's.
 
-| Piece | Main | Off | On | Verdict |
+| Piece | Main | Off | On | Verdict then |
 |---|---:|---:|---:|---|
 | blend | 44.0 | 45.6 | 78.9 | slower (78.9 against 44.0), left unwired |
 | blendQuat | 39.4 | 38.7 | 69.8 | slower (69.8 against 39.4), left unwired |
 | rotRows | 56.9 | 57.0 | 45.3 | wired |
-| curves | 184.2 | 185.8 | 133.6 | wired |
+| curves | 184.2 | 185.8 | 133.6 | wired (unwired since #2235, above) |
 | palette | 300.3 | 298.2 | 285.3 | wired |
 | bones | 8,523.0 | 8,554.2 | 1,652.6 | wired |
-| world | 565.4 | 570.0 | 469.3 | wired |
+| world | 565.4 | 570.0 | 469.3 | wired (unwired since #2235, above) |
 
 TSC brackets on the original callbacks put counter publication at 89 ns for blend, 78 for blendQuat,
 81 for rotRows, 86 for curves and 93 for palette. A plain call now publishes only its changed counters under
@@ -127,8 +147,9 @@ flags kept) for the call, the caller's whole word put back after. Since `LONGSHO
 MXCSR follows FPCR.FZ, `0x9FC0` (FTZ and DAZ) while the game runs with FZ, and these kernels only save and restore it,
 so without the guard they would compute under a word their offline proofs never entered them at. The guard is one a
 hook call, around the whole kernel (the bone and palette kernels' loops over records are inside it), in on and check
-mode alike; check mode's lifted run stays outside it, at the thread's word. A test runs each wired hook at `0x9FC0` and
-at `0x1F80` and finds the same answer and bytes, the kernel entered at the default, and the caller's word back.
+mode alike; check mode's lifted run stays outside it, at the thread's word. The unwired curves' and world matrices'
+hooks keep it. A test runs each wired hook, and those two, at `0x9FC0` and at `0x1F80` and finds the same answer and
+bytes, the kernel entered at the default, and the caller's word back.
 
 ## NaN results
 
@@ -138,11 +159,12 @@ Arm's. So the world kernel declines, with `nan`, a call in which one of its prod
 gives a NaN, and the lifted code stores the lift's bits. It computes every bone into its staged answer first and the
 hook stores nothing of a declined call. A NaN only copied (a parent's matrix copied whole, the parent's last column in
 the compensated case) is not an operation's and is answered as before. The kernel's fast path never makes one: it
-answers only when every value it met lies within [2^-20, 2^20] or is zero, and the exact replay decides the rest.
+answers only when every value it met lies within [2^-20, 2^20] or is zero, and the exact replay decides the rest. (The
+world matrices are unwired since; the decline stays in the kernel.)
 
 ## Code mods (ExeFS patches)
 
-A wired piece answers only where its code is the game's own (`native-hook`'s README, "Patched code runs translated"): no
+A piece's hook answers only where its code is the game's own (`native-hook`'s README, "Patched code runs translated"): no
 ExeFS patch of the build writes a byte of its routine, or of the routines its kernel computes in place of calling them
 (the curves' key searches and evaluators, the bone matrices' import stub for the SDK's `sqrtf`), or of the callers the
 kits name (the world matrices' caller `f_81500960`, the bone matrices' thunk `f_802c8380`), as the build's

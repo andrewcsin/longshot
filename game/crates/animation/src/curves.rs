@@ -157,7 +157,8 @@ impl Whole for Curves {
     }
 }
 
-/// `animation.curves` (entry, can return), first in `f_814f0620`.
+/// `animation.curves` (an entry that could return; unwired: no site), first in `f_814f0620`.
+#[cfg_attr(not(test), allow(dead_code, reason = "measured slower than the lift; kept for offline checks"))]
 pub(crate) fn on_curves(cx: &mut SiteCx<'_, '_>) -> i32 {
     whole::hook::<Curves>(cx)
 }

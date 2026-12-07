@@ -9,9 +9,9 @@
 //! | blend | `f_814f6c60` | one bone's animation result added, weighted, into its blended record (rotation as three angles) | unwired ([`rotations`]) |
 //! | blend quat | `f_814f7080` | the same, the rotation a quaternion or three angles | unwired ([`rotations`]) |
 //! | rotation rows | `f_814f5430` | one bone's rotation as the three rows of its local matrix | entry, can return ([`rotations`]) |
-//! | curves | `f_814f0620` | one bone's animation curves at a frame: each value, each curve's cache record | entry, can return ([`curves`]) |
+//! | curves | `f_814f0620` | one bone's animation curves at a frame: each value, each curve's cache record | unwired ([`curves`]) |
 //! | palette | the two loops of `f_81500200` | a model's skinning matrix palette | a jump over the loops ([`palette`]) |
-//! | world | `f_81501180` | the bones' world matrices from their parents | entry, can return ([`world`]) |
+//! | world | `f_81501180` | the bones' world matrices from their parents | unwired ([`world`]) |
 //! | bones | `f_814f9460` | the bones' blended records to their local matrices | entry, can return ([`bones`]) |
 //!
 //! What a hook hands back: what is read after it, and nothing else. A whole function: the memory it writes and its
@@ -165,12 +165,11 @@ fn end_placed() -> bool {
         && game_sites::placed_in_build("animation.paletteEnd") == Some(true)
 }
 
-/// The pieces that beat the lift in the production-hook timing.
+/// The pieces that beat the lift. Unwired, slower than `main` @ `fe0f4577d`'s lift (#2235) in the offline bench, their
+/// kernels and hooks kept and tested: the two blends, the curves, the world matrices.
 const ENGINE: &[(&str, SiteFn)] = &[
     ("animation.rotRows", rotations::on_rot_rows),
-    ("animation.curves", curves::on_curves),
     ("animation.palette", palette::on_palette),
-    ("animation.world", world::on_world),
     ("animation.bones", bones::on_bones),
 ];
 

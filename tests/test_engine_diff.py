@@ -51,6 +51,7 @@ RUNS = {
     "binds": "2 cases, 0 skipped (unsupported), 0 stopped, 0 failed",
     "handle": "1 cases, 0 skipped (unsupported), 0 stopped, 0 failed",
     "dispatch": "1 cases, 0 skipped (unsupported), 0 stopped, 0 failed",
+    "compute": "1 cases, 0 skipped (unsupported), 0 stopped, 0 failed",
     "unsupported": "3 cases, 1 skipped (unsupported), 1 stopped, 0 failed",
 }
 # (host/nvn_native.c's texture handle, and the same with both ids read as unsigned: the plausible slip the check plants)
@@ -61,19 +62,49 @@ HANDLE_BROKEN = "RET(t ? (uint64_t)(uint32_t)t | (uint64_t)(uint32_t)s << 20 : 0
 PROCS = (
     ("BindUniformBuffer", "nvnCommandBufferBindUniformBuffer"),
     ("BindUniformBuffers", "nvnCommandBufferBindUniformBuffers"),
+    ("BindUniformBuffersDeferred", "nvnCommandBufferBindUniformBuffersDeferred"),
     ("BindStorageBuffer", "nvnCommandBufferBindStorageBuffer"),
     ("BindStorageBuffers", "nvnCommandBufferBindStorageBuffers"),
+    ("BindStorageBuffersDeferred", "nvnCommandBufferBindStorageBuffersDeferred"),
     ("BindTexture", "nvnCommandBufferBindTexture"),
     ("BindTextures", "nvnCommandBufferBindTextures"),
+    ("BindTexturesDeferred", "nvnCommandBufferBindTexturesDeferred"),
     ("BindImage", "nvnCommandBufferBindImage"),
     ("BindImages", "nvnCommandBufferBindImages"),
+    ("BindImagesDeferred", "nvnCommandBufferBindImagesDeferred"),
     ("BindSeparateSampler", "nvnCommandBufferBindSeparateSampler"),
     ("BindSeparateSamplers", "nvnCommandBufferBindSeparateSamplers"),
+    ("BindSeparateSamplersDeferred", "nvnCommandBufferBindSeparateSamplersDeferred"),
     ("DeviceGetTextureHandle", "nvnDeviceGetTextureHandle"),
     ("DeviceGetImageHandle", "nvnDeviceGetImageHandle"),
     ("DeviceGetSeparateSamplerHandle", "nvnDeviceGetSeparateSamplerHandle"),
     ("DispatchCompute", "nvnCommandBufferDispatchCompute"),
+    ("DispatchComputeIndirect", "nvnCommandBufferDispatchComputeIndirect"),
     ("BindProgram", "nvnCommandBufferBindProgram"),
+    ("Barrier", "nvnCommandBufferBarrier"),
+    ("SignalEvent", "nvnCommandBufferSignalEvent"),
+    ("WaitEvent", "nvnCommandBufferWaitEvent"),
+    ("ReportCounter", "nvnCommandBufferReportCounter"),
+    ("CopyTextureToTexture", "nvnCommandBufferCopyTextureToTexture"),
+    ("BeginRecording", "nvnCommandBufferBeginRecording"),
+    ("EndRecording", "nvnCommandBufferEndRecording"),
+    ("Finalize", "nvnCommandBufferFinalize"),
+    ("Initialize", "nvnCommandBufferInitialize"),
+    ("AddControlMemory", "nvnCommandBufferAddControlMemory"),
+    ("AddCommandMemory", "nvnCommandBufferAddCommandMemory"),
+    ("SetRecordingMode", "nvnCommandBufferSetRecordingMode"),
+    ("SetMemoryCallback", "nvnCommandBufferSetMemoryCallback"),
+    ("SetMemoryCallbackData", "nvnCommandBufferSetMemoryCallbackData"),
+    ("SetCommandMemoryCallbackEnabled", "nvnCommandBufferSetCommandMemoryCallbackEnabled"),
+    ("GetControlMemoryUsed", "nvnCommandBufferGetControlMemoryUsed"),
+    ("GetCommandMemoryUsed", "nvnCommandBufferGetCommandMemoryUsed"),
+    ("QueueSubmitCommands", "nvnQueueSubmitCommands"),
+    ("QueueFlush", "nvnQueueFlush"),
+    ("QueueFenceSync", "nvnQueueFenceSync"),
+    ("SyncWait", "nvnSyncWait"),
+    ("SetComputeOverlapMode", "nvnCommandBufferSetComputeOverlapMode"),
+    ("MemoryPoolGetFlags", "nvnMemoryPoolGetFlags"),
+    ("MemoryPoolFlushMappedRange", "nvnMemoryPoolFlushMappedRange"),
 )
 
 WINDOW = r'''/* (tests/test_engine_diff.py writes this file: host/nvn_native.c's own recorder code over a guest window) */
@@ -166,7 +197,53 @@ static void pool_put(void *b, unsigned cls) { (void)cls; free(b); }
 @TYPES@
 static cmd_rec host_rec;
 static cmd_rec *cmd_host(nvn_cmd *o) { (void)o; return &host_rec; }
+static void cmd_adopt(nvn_cmd *o) { o->slot = 1; }
+static void cmd_release(nvn_cmd *o) { o->slot = 0; }
+static void release_copies(uint64_t lo, uint64_t hi) { (void)lo; (void)hi; }
+static int nvn_sites_on(void) { return 0; }
+static void census_site_rec(nvn_cmd *o, uint64_t site) { (void)o; (void)site; }
+int nvn_gpu_read(uint64_t g, void *d, uint64_t n) { (void)g; (void)d; (void)n; return 0; }
+int nvn_gpu_write(uint64_t g, const void *s, uint64_t n) { (void)g; (void)s; (void)n; return 0; }
+static int cond_on_cpu_timeline(void) { return 0; }
+#define COND_FLAGS 1
+static uint64_t cond_flags[COND_FLAGS];
+static void *gw(uint64_t a, uint64_t n);
+static void die(const char *fmt, ...);
+static void tex_copy(const nvn_tex **dst, uint64_t t) {
+    if (!t) { *dst = NULL; return; }
+    const nvn_tex *o = (const nvn_tex *)gw(t, sizeof(nvn_tex));
+    if (!o->serial) die("recording refers to an uninitialized texture object %#llx", (unsigned long long)t);
+    *dst = o;
+}
 @NVN@
+NV(nvnCommandBufferEndRecording) {
+    nvn_cmd *o = CB(P(0));
+    uint8_t *p = cmd_alloc(o, 8);
+    put_hdr(p, NOP_END, 8);
+    o->hw_used -= 8;
+    o->recording = 0;
+    o->ctl_used += 64;
+    RET(1);
+}
+NV(nvnQueueSubmitCommands) {
+    nvn_queue *q = (nvn_queue *)P(0);
+    const int n = I(1);
+    if (n < 0 || n > 64) die("submit of %d handles", n);
+    (void)PN(2, 8 * (size_t)n);
+    q->submits++;
+}
+NV(nvnQueueFlush) {}
+NV(nvnQueueFenceSync) {
+    (void)P(0);
+    nvn_sync *s = (nvn_sync *)P(1);
+    s->fenced = 1;
+    s->fence = 1;
+}
+NV(nvnSyncWait) {
+    const nvn_sync *s = (const nvn_sync *)P(0);
+    if (!s->fenced) { RET(NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED); return; }
+    RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED);
+}
 
 /* ---- what nvn_effects.cpp calls ---- */
 typedef void (*Entry)(Ctx *, void *);
@@ -245,13 +322,35 @@ def window_source(nvn=None):
         between(nvn, "#define REC(o, OP, T)", "\n"),
         between(nvn, "#define RECN(", "\n"),
         block(nvn, "static const void *bind_span("),
-        between(nvn, "static void bind_buf(", "/* deferred: the ranges are read"),   # (bind_buf(s), their entries)
+        between(nvn, "static void bind_buf(", "static void bind_handles("),   # (bind_buf(s), deferred, their entries)
         between(nvn, "static void bind_handles(", "static void stencil("),   # (bind_handles, the watch, the entries)
+        block(nvn, "static int no_pool("),
+        block(nvn, "NV(nvnMemoryPoolGetFlags) {"),
+        between(nvn, "NV(nvnMemoryPoolFlushMappedRange)", "\n"),
+        block(nvn, "NV(nvnCommandBufferInitialize) {"),
+        block(nvn, "NV(nvnCommandBufferFinalize) {"),
+        between(nvn, "NV(nvnCommandBufferSetMemoryCallback)", "\n"),
+        between(nvn, "NV(nvnCommandBufferSetMemoryCallbackData)", "\n"),
+        between(nvn, "NV(nvnCommandBufferSetCommandMemoryCallbackEnabled)", "\n"),
+        block(nvn, "NV(nvnCommandBufferAddCommandMemory) {"),
+        block(nvn, "NV(nvnCommandBufferAddControlMemory) {"),
+        between(nvn, "NV(nvnCommandBufferGetControlMemoryUsed)", "\n"),
+        between(nvn, "NV(nvnCommandBufferGetCommandMemoryUsed)", "\n"),
+        block(nvn, "NV(nvnCommandBufferBeginRecording) {"),
+        block(nvn, "NV(nvnCommandBufferSignalEvent) {"),
+        block(nvn, "NV(nvnCommandBufferWaitEvent) {"),
+        block(nvn, "NV(nvnCommandBufferReportCounter) {"),
+        block(nvn, "static void set_view("),
+        block(nvn, "NV(nvnCommandBufferCopyTextureToTexture) {"),
         block(nvn, "NV(nvnDeviceGetTextureHandle) {"),
         between(nvn, "NV(nvnDeviceGetImageHandle)", "\n"),
         between(nvn, "NV(nvnDeviceGetSeparateSamplerHandle)", "\n"),
         block(nvn, "NV(nvnCommandBufferBindProgram) {"),
         block(nvn, "NV(nvnCommandBufferDispatchCompute) {"),
+        between(nvn, "NV(nvnCommandBufferDispatchComputeIndirect)", "\n"),
+        between(nvn, "NV(nvnCommandBufferBarrier)", "\n"),
+        between(nvn, "NV(nvnCommandBufferSetRecordingMode)", "\n"),
+        between(nvn, "NV(nvnCommandBufferSetComputeOverlapMode)", "\n"),
     ]
     procs = "\n".join('    {"%s", n_%s},' % p for p in PROCS)
     return (WINDOW.replace("@RANGE@", block(hos, "static inline void *hos_guest_range(uint64_t a, uint64_t n) {"))

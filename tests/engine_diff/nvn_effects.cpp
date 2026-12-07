@@ -8,6 +8,7 @@
 // than the case's =<hex> says the game saw, 2 for a case file it cannot read)
 #include <cctype>
 #include <cinttypes>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -49,9 +50,9 @@ struct Call {
     uint64_t ret = 0;
 };
 
-/// One case as read: its function, memory (M), calls (N), stores (S) and x0
+/// One case as read: its function, optional FPCR, memory (M), calls (N), stores (S) and x0
 struct Case {
-    uint64_t fn = 0, x0 = 0;
+    uint64_t fn = 0, fpcr = 0, x0 = 0;
     bool has_x0 = false;
     std::vector<tuple::Byte> mem, stores;
     std::vector<std::pair<uint64_t, std::vector<uint8_t>>> blocks;   // (the M lines, for the window)
@@ -134,6 +135,8 @@ std::vector<Case> read_cases(const char* path) {
         } else if (k == "V" && w.size() == 3) {
             r.dec(w[1], 0, 31);
             if (w[2].size() != 32 || !is_hex(w[2], 32)) bad(path, r.line, "a q register is 32 hex digits");
+        } else if (k == "F" && w.size() == 2) {
+            c->fpcr = r.u64(w[1]);             // (the port side's: read for their form)
         } else if (k == "M" && w.size() == 3) {
             const uint64_t at = r.u64(w[1]);
             const std::string& b = w[2];
@@ -181,12 +184,11 @@ struct Counts {
     int cases = 0, skipped = 0, stopped = 0, failed = 0, dispatches = 0;
 };
 
-/// The case's records, from its first call's, applied to s: the D lines of its dispatches appended to draws
-void reduce(NvnState& s, std::string& draws, Counts& n) {
+/// Newly recorded ops since `at` applied to s: D and Q lines appended to draws in call order
+void reduce_new(NvnState& s, std::string& draws, uint64_t& prog, size_t& at, const Call& call, Counts& n) {
     size_t len = 0;
     const uint8_t* p = nvn_effects_records(&len);
-    uint64_t prog = 0;   // (the program object the last BindProgram named: its guest address)
-    for (size_t at = 0; at < len;) {
+    while (at < len) {
         nvn_op_hdr h;
         if (len - at < sizeof h) std::fprintf(stderr, "nvn_effects: a record cut short\n"), std::exit(1);
         std::memcpy(&h, p + at, sizeof h);
@@ -196,12 +198,38 @@ void reduce(NvnState& s, std::string& draws, Counts& n) {
         const uint32_t avail = h.size - (uint32_t)sizeof h;
         if (h.op == NOP_BIND_PROGRAM) prog = nvn_effects_guest(mkwvk::payload<nvn_p_bind_program>(a, avail).prog);
         if (mkwvk::op_apply(s, h.op, a, avail)) {
+        } else if (h.op == NOP_BEGIN) {
+        } else if (h.op == NOP_END) {
+            tuple::q_end_line(draws);
         } else if (h.op == NOP_DISPATCH) {
             const auto d = mkwvk::payload<nvn_p_dispatch>(a, avail);
             tuple::Args args;
             args.op = 0, args.x = (uint32_t)d.x, args.y = (uint32_t)d.y, args.z = (uint32_t)d.z;
             tuple::op_line(s, args, prog, draws);
             n.dispatches++;
+        } else if (h.op == NOP_DISPATCH_INDIRECT) {
+            const auto d = mkwvk::payload<nvn_p_dispatch_indirect>(a, avail);
+            tuple::Args args;
+            args.op = 0, args.indirect = d.addr;
+            tuple::op_line(s, args, prog, draws);
+            n.dispatches++;
+        } else if (h.op == NOP_BARRIER) {
+            const auto flags = mkwvk::payload<uint32_t>(a, avail);
+            tuple::q_barrier_line(flags, draws);
+        } else if (h.op == NOP_SIGNAL_EVENT) {
+            const auto sig = mkwvk::payload<nvn_p_signal>(a, avail);
+            tuple::q_signal_line(call.x[1], sig.value, sig.mode, draws);
+        } else if (h.op == NOP_WAIT_EVENT) {
+            const auto w = mkwvk::payload<nvn_p_wait_event>(a, avail);
+            tuple::q_wait_line(call.x[1], w.value, w.mode, draws);
+        } else if (h.op == NOP_REPORT_COUNTER) {
+            const auto rc = mkwvk::payload<nvn_p_counter>(a, avail);
+            tuple::q_counter_line((uint32_t)rc.type, rc.addr, draws);
+        } else if (h.op == NOP_COPY_T2T) {
+            const auto cp = mkwvk::payload<nvn_p_copy_tt>(a, avail);
+            tuple::q_copy_line(call.x[1], call.x[4],
+                               reinterpret_cast<const uint8_t*>(&cp) + offsetof(nvn_p_copy_tt, sv),
+                               (uint32_t)(sizeof cp - offsetof(nvn_p_copy_tt, sv)), draws);
         } else {
             std::fprintf(stderr, "nvn_effects: a record (op %u) the harness does not reduce\n", h.op);
             std::exit(1);
@@ -224,6 +252,11 @@ void run_case(const char* path, const Case& c, std::string& out, Counts& n) {
         if (!nvn_effects_write(at, bytes.data(), bytes.size()))
             std::fprintf(stderr, "nvn_effects: %s: case %" PRIx64 ": memory at %" PRIx64 " outside the guest window\n",
                          path, c.fn, at), std::exit(2);
+    NvnState s{};
+    std::memset(mkwvk::ubo_gens, 0, sizeof mkwvk::ubo_gens);
+    std::string draws;
+    uint64_t prog = 0;   // (the program object the last BindProgram named: its guest address)
+    size_t rec_at = 0;
     for (const Call& call : c.calls) {
         char line[512] = "";
         uint64_t ret = 0;
@@ -245,11 +278,16 @@ void run_case(const char* path, const Case& c, std::string& out, Counts& n) {
             n.failed++;
             return;
         }
+        if (call.proc == "BeginRecording") {
+            s = NvnState{};
+            std::memset(mkwvk::ubo_gens, 0, sizeof mkwvk::ubo_gens);
+            draws.clear();
+            prog = 0;
+            rec_at = 0;
+        }
+        if (call.proc == "QueueSubmitCommands") tuple::q_submit_line(call.x[0], draws);
+        reduce_new(s, draws, prog, rec_at, call, n);
     }
-    NvnState s{};
-    std::memset(mkwvk::ubo_gens, 0, sizeof mkwvk::ubo_gens);
-    std::string draws;
-    reduce(s, draws, n);
     tuple::state_lines(s, out);
     out += draws;
     tuple::store_lines(c.mem, c.stores, c.x0, out);

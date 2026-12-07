@@ -1048,5 +1048,14 @@
  "The keys at W A S D's places to move (, A O E).": "用 W A S D 位置上的鍵移動（, A O E）。",
  "The keys at W A S D's places to move (W A R S).": "用 W A S D 位置上的鍵移動（W A R S）。",
  "Your keyboard: the default keys go back to their places on it (Z Q S D on AZERTY), the keys you bound yourself stay.": "你的鍵盤：預設按鍵回到它們在該鍵盤上的位置（AZERTY 上為 Z Q S D），你自行綁定的按鍵保持不變。",
- "Frame generation keeps Reflex on: Off is On here.": "畫格生成會保持 Reflex 開啟：此處「關閉」即為「開啟」。"
+ "Frame generation keeps Reflex on: Off is On here.": "畫格生成會保持 Reflex 開啟：此處「關閉」即為「開啟」。",
+ "Save and Quit": "儲存並結束",
+ "Save and Restart": "儲存並重新啟動",
+ "Quit without saving": "不儲存直接結束",
+ "Restart without saving": "不儲存直接重新啟動",
+ "Saving…": "儲存中…",
+ "Game saved.": "遊戲已儲存。",
+ "The game couldn't be saved now.": "目前無法儲存遊戲。",
+ "OK": "確定",
+ "Saves your progress now, as an autosave.": "立即將進度儲存為自動存檔。"
 }

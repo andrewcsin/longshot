@@ -1052,5 +1052,14 @@
  "The keys at W A S D's places to move (, A O E).": "Клавиши на местах W A S D для движения (, A O E).",
  "The keys at W A S D's places to move (W A R S).": "Клавиши на местах W A S D для движения (W A R S).",
  "Your keyboard: the default keys go back to their places on it (Z Q S D on AZERTY), the keys you bound yourself stay.": "Ваша клавиатура: клавиши по умолчанию встают на свои места на ней (Z Q S D в AZERTY), назначенные вами клавиши остаются.",
- "Frame generation keeps Reflex on: Off is On here.": "Генерация кадров держит Reflex включённым: здесь «Выкл.» означает «Вкл.»."
+ "Frame generation keeps Reflex on: Off is On here.": "Генерация кадров держит Reflex включённым: здесь «Выкл.» означает «Вкл.».",
+ "Save and Quit": "Сохранить и выйти",
+ "Save and Restart": "Сохранить и перезапустить",
+ "Quit without saving": "Выйти без сохранения",
+ "Restart without saving": "Перезапустить без сохранения",
+ "Saving…": "Сохранение…",
+ "Game saved.": "Игра сохранена.",
+ "The game couldn't be saved now.": "Сейчас не удаётся сохранить игру.",
+ "OK": "ОК",
+ "Saves your progress now, as an autosave.": "Сохраняет ваш прогресс сейчас в автосохранение."
 }

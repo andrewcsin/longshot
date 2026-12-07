@@ -1048,5 +1048,14 @@
  "The keys at W A S D's places to move (, A O E).": "W A S Dの位置にあるキーで移動（, A O E）。",
  "The keys at W A S D's places to move (W A R S).": "W A S Dの位置にあるキーで移動（W A R S）。",
  "Your keyboard: the default keys go back to their places on it (Z Q S D on AZERTY), the keys you bound yourself stay.": "お使いのキーボード：初期設定のキーがその上の同じ位置に戻ります（AZERTYではZ Q S D）。自分で割り当てたキーはそのままです。",
- "Frame generation keeps Reflex on: Off is On here.": "フレーム生成中はReflexがオンのままです。ここでは「オフ」も「オン」になります。"
+ "Frame generation keeps Reflex on: Off is On here.": "フレーム生成中はReflexがオンのままです。ここでは「オフ」も「オン」になります。",
+ "Save and Quit": "セーブして終了",
+ "Save and Restart": "セーブして再起動",
+ "Quit without saving": "セーブせずに終了",
+ "Restart without saving": "セーブせずに再起動",
+ "Saving…": "セーブ中…",
+ "Game saved.": "ゲームをセーブしました。",
+ "The game couldn't be saved now.": "今はセーブできません。",
+ "OK": "OK",
+ "Saves your progress now, as an autosave.": "今の進行状況をオートセーブとして保存します。"
 }

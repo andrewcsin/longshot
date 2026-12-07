@@ -1040,5 +1040,14 @@
  "The keys at W A S D's places to move (, A O E).": "Les touches aux places de W A S D pour se déplacer (, A O E).",
  "The keys at W A S D's places to move (W A R S).": "Les touches aux places de W A S D pour se déplacer (W A R S).",
  "Your keyboard: the default keys go back to their places on it (Z Q S D on AZERTY), the keys you bound yourself stay.": "Votre clavier : les touches par défaut reprennent leur place dessus (Z Q S D en AZERTY), celles que vous avez assignées vous-même restent.",
- "Frame generation keeps Reflex on: Off is On here.": "La génération d'images garde Reflex activé : ici, Désactivé vaut Activé."
+ "Frame generation keeps Reflex on: Off is On here.": "La génération d'images garde Reflex activé : ici, Désactivé vaut Activé.",
+ "Save and Quit": "Enregistrer et quitter",
+ "Save and Restart": "Enregistrer et redémarrer",
+ "Quit without saving": "Quitter sans enregistrer",
+ "Restart without saving": "Redémarrer sans enregistrer",
+ "Saving…": "Enregistrement…",
+ "Game saved.": "Partie enregistrée.",
+ "The game couldn't be saved now.": "Impossible d'enregistrer la partie maintenant.",
+ "OK": "OK",
+ "Saves your progress now, as an autosave.": "Enregistre votre progression maintenant, en sauvegarde automatique."
 }

@@ -1038,5 +1038,14 @@
  "The keys at W A S D's places to move (, A O E).": "Klawisze w miejscu W A S D do ruchu (, A O E).",
  "The keys at W A S D's places to move (W A R S).": "Klawisze w miejscu W A S D do ruchu (W A R S).",
  "Your keyboard: the default keys go back to their places on it (Z Q S D on AZERTY), the keys you bound yourself stay.": "Twoja klawiatura: domyślne klawisze wracają na swoje miejsca (Z Q S D na AZERTY), klawisze przypisane samodzielnie zostają.",
- "Frame generation keeps Reflex on: Off is On here.": "Generowanie klatek utrzymuje Reflex włączony: tutaj Wyłączone oznacza Włączone."
+ "Frame generation keeps Reflex on: Off is On here.": "Generowanie klatek utrzymuje Reflex włączony: tutaj Wyłączone oznacza Włączone.",
+ "Save and Quit": "Zapisz i wyjdź",
+ "Save and Restart": "Zapisz i uruchom ponownie",
+ "Quit without saving": "Wyjdź bez zapisywania",
+ "Restart without saving": "Uruchom ponownie bez zapisywania",
+ "Saving…": "Zapisywanie…",
+ "Game saved.": "Zapisano grę.",
+ "The game couldn't be saved now.": "Nie można teraz zapisać gry.",
+ "OK": "OK",
+ "Saves your progress now, as an autosave.": "Zapisuje teraz postępy jako zapis automatyczny."
 }

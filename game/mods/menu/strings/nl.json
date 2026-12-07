@@ -1031,5 +1031,14 @@
  "The keys at W A S D's places to move (, A O E).": "De toetsen op de plaats van W A S D om te bewegen (, A O E).",
  "The keys at W A S D's places to move (W A R S).": "De toetsen op de plaats van W A S D om te bewegen (W A R S).",
  "Your keyboard: the default keys go back to their places on it (Z Q S D on AZERTY), the keys you bound yourself stay.": "Je toetsenbord: de standaardtoetsen gaan terug naar hun plaats erop (Z Q S D op AZERTY), toetsen die je zelf hebt toegewezen blijven.",
- "Frame generation keeps Reflex on: Off is On here.": "Framegeneratie houdt Reflex aan: Uit is hier Aan."
+ "Frame generation keeps Reflex on: Off is On here.": "Framegeneratie houdt Reflex aan: Uit is hier Aan.",
+ "Save and Quit": "Opslaan en afsluiten",
+ "Save and Restart": "Opslaan en herstarten",
+ "Quit without saving": "Afsluiten zonder opslaan",
+ "Restart without saving": "Herstarten zonder opslaan",
+ "Saving…": "Opslaan…",
+ "Game saved.": "Spel opgeslagen.",
+ "The game couldn't be saved now.": "Het spel kan nu niet worden opgeslagen.",
+ "OK": "OK",
+ "Saves your progress now, as an autosave.": "Slaat je voortgang nu op, als automatische opslag."
 }

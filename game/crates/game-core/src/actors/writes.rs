@@ -1618,6 +1618,42 @@ mod tests {
     }
 
     #[test]
+    fn only_a_life_taken_back_holds_back_a_hit_of_its_frame() {
+        for life_too in [false, true] {
+            let (list, model, hits) = keese_taking_hits();
+            let handle = |k| list.by_address(actor(k), 0).expect("listed").handle;
+            let w = || ActorWrite::new(WriteTarget::Listed(handle(0)));
+            let hit = Hit { amount: 1, source: handle(1) };
+            let mut q = queue();
+            let mut published = Published::default();
+            // frame N: a hide (and life 6, or not) and a hit of 1, published and waiting
+            let setter = ActorWrite { shown: Some(false), life: life_too.then_some(6), ..w() };
+            let frame_n = [setter, ActorWrite { damage: Some(hit), ..w() }];
+            q.writes(&list, features(), &frame_n, &mut |t| {
+                published.0.push(t);
+                true
+            });
+            // frame N+1: a show takes the setter back; the actor's update reaches frame N's table then
+            assert!(q.queue(&list, features(), &ActorWrite { shown: Some(true), ..w() }));
+            site(published.0[0].as_deref().unwrap(), actor(0));
+            apply_hits(&hits);
+            if life_too {
+                assert_eq!(life_now(actor(0)), Some(2), "the hit waits with the life it was queued after");
+            } else {
+                assert_eq!(life_now(actor(0)), Some(1), "a hide alone holds back no hit: made at this update");
+            }
+            q.writes(&list, features(), &[], &mut |t| {
+                published.0.push(t);
+                true
+            });
+            site(published.last(), actor(0));
+            apply_hits(&hits);
+            assert_eq!(life_now(actor(0)), Some(if life_too { 5 } else { 1 }), "life too: {life_too}");
+            assert_eq!(layout::MODEL_SHOWN.read(model), Some(1), "shown again");
+        }
+    }
+
+    #[test]
     fn a_life_joining_an_old_waiting_write_waits_as_long_as_its_hit() {
         let (list, model, hits) = keese_taking_hits();
         let handle = |k| list.by_address(actor(k), 0).expect("listed").handle;

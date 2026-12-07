@@ -662,6 +662,9 @@ struct Inner {
     cfg: StorageConfig,
     stores: Vec<Store>,
     cur_slot: Option<i32>,
+    /// The game asked for a save that is not written yet: a slot it makes now is that save's (the playthrough's own,
+    /// as the game's autosave makes), not a new game's.
+    saving: bool,
     title_was: bool,
     title_seen: bool,
     loaded_pending: bool,
@@ -934,6 +937,7 @@ impl Inner {
     fn act(&mut self, writer: &Arc<WriterShared>, n: Note, journal: Option<&mut Journal>) {
         match n {
             Note::Request => {
+                self.saving = true;
                 if let Some(j) = journal {
                     j.save_asked();
                 }
@@ -949,6 +953,7 @@ impl Inner {
                     self.work_from_slot(writer, k, slot);
                 }
                 self.cur_slot = Some(slot);
+                self.saving = false;
                 self.loaded(Some(slot));
             }
             Note::Written(slot) => {
@@ -964,6 +969,7 @@ impl Inner {
                     Some(_) => (),
                 }
                 self.cur_slot = Some(slot);
+                self.saving = false;
             }
             Note::Staged(slot) => {
                 for k in 0..self.stores.len() {
@@ -977,8 +983,10 @@ impl Inner {
             }
             Note::Created(slot) => {
                 // (a slot made anew while another one's playthrough is loaded: a new game there, whose data starts
-                // empty. The game remaking the slot it plays, or a new game's first save, keeps the data)
-                if self.cur_slot.is_none_or(|c| c == slot) {
+                // empty. The game remaking the slot it plays, a new game's first save, or a save asked for that makes
+                // its slot (the game's autosave: the playthrough saved there, told as a copy when it is written)
+                // keeps the data)
+                if self.saving || self.cur_slot.is_none_or(|c| c == slot) {
                     return;
                 }
                 if let Some(j) = journal {
@@ -1124,6 +1132,7 @@ impl Storage {
             cfg,
             stores: Vec::new(),
             cur_slot: None,
+            saving: false,
             title_was: false,
             title_seen: false,
             loaded_pending: false,
@@ -1189,6 +1198,7 @@ impl Storage {
                     inner.work_empty(k);
                 }
                 inner.cur_slot = None;
+                inner.saving = false;
                 inner.loaded(None);
             }
             inner.title_was = title;

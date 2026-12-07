@@ -9,7 +9,8 @@
 // Raw Vulkan, as the allocator is made later (replay_start), and everything freed after. Then the OS's link, by the
 // device's PCI address (VK_EXT_pci_bus_info): Linux's sysfs (current_ and max_link_speed and _width of each PCI device
 // from the GPU's up to its root port), or on Windows the PCI bus driver's DEVPKEY_PciDevice_ properties of the GPU's device
-// node, the only one on the path that has them (cfgmgr32, loaded here: the renderer's DLL does not link it).
+// node, the only one on the path that had them on the PCs checked, so the other end is not queried (cfgmgr32, loaded here:
+// the renderer's DLL does not link it).
 #include "pcie_link.h"
 
 #include <algorithm>
@@ -294,7 +295,7 @@ void pcie_link_probe(bool pci_bus_info) {
     } else {
         n.why = "the driver has no VK_EXT_pci_bus_info";
     }
-    char measured[160], os[400];
+    char measured[160], os[512];
     if (m.up > 0 || m.down > 0)
         snprintf(measured, sizeof measured, "measured %.1f GB/s host to device, %.1f device to host (%u MB, best of %u rounds, %.0f ms)",
                  m.up, m.down, (unsigned)(kProbeBytes >> 20), kRounds, ms);

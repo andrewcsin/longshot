@@ -74,7 +74,7 @@ int main() {
         CHECK(n.hops == 1 && n.now.gts == 8 && n.most.gts == 16);
         CHECK(n.own_now.gbps() == 0 && n.own_most.gbps() == 0);
     }
-    char line[400];
+    char line[512];   // (vk_pcie_link.cpp's os[512])
     {   // (Windows: the GPU's own link alone, an RTX 5080 that can do 32 GT/s in a slot whose root port stops at 16; the
         // port's end is not read, so the line must not give the GPU's 32 GT/s as the link's narrowest at most)
         Negotiated n;
@@ -136,6 +136,14 @@ int main() {
         n.add(8, 8, 16, 16, "0000:00:01.1");
         os_text(line, sizeof line, n);
         CHECK(strstr(line, "one end of the path's 2 read") && strstr(line, "the other ends gave no speed"));
+    }
+    {   // (the longest line: every part known at its widest, many ends missing both: it fits, nothing cut off)
+        Negotiated n;
+        n.add(32, 16, 64, 16, "10000:c1:00.0");
+        n.add(16, 16, 64, 16, "10000:c0:01.1");
+        for (int i = 0; i < 20; i++) n.add(0, 0, 0, 0, "10000:00:00.0");
+        os_text(line, sizeof line, n);
+        CHECK(strlen(line) + 1 < sizeof line && strstr(line, "the GPU's own now") && strstr(line, "at most 64 GT/s x16"));
     }
     {   // (Windows: the other end is not queried at all, so the line must not say the OS gave nothing for it)
         Negotiated n;

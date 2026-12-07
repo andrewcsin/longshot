@@ -711,7 +711,7 @@ switchValues = ["", "0", "peak", "standard", "adaptive"]
 type = "choice"
 options = ["Auto", "Off", "Peak", "Standard", "Adaptive"]
 label = "GPU clock"
-help = "The GPU power state held while the game runs: Peak or Standard, or Off (the driver's clocks). Adaptive: Standard, and Peak while the game waits for the GPU, so the CPU gets more of the Steam Deck's power where the GPU is not the limit (its APU, Linux; Peak throughout with the render thread; the driver's clocks on other GPUs). Auto: Adaptive on the Steam Deck's APU (Linux, AMD), nothing done elsewhere. Auto and Adaptive start only while the GPU's power level is the driver's automatic one: a GPU clock set in SteamOS stays. Applies after a restart."
+help = "The GPU power state held while the game runs: Peak or Standard, or Off (the driver's clocks). Adaptive: Standard, and Peak while the game waits for the GPU, so the CPU gets more of the Steam Deck's power where the GPU is not the limit (its APU, or an integrated AMD GPU with SteamDeck=1, Linux; Peak throughout with the render thread; the driver's clocks on other GPUs). Auto: Adaptive on the Steam Deck's APU (Linux, AMD), nothing done elsewhere. Auto and Adaptive start only while the GPU's power level is the driver's automatic one: a GPU clock set in SteamOS stays. Applies after a restart."
 store = "options"
 restart = true
 presetExempt = true

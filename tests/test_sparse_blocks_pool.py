@@ -9,7 +9,7 @@ their own 8 MB wide the default blocks hold 0.01 GB free and the pool 0.16 GB.
 
 This compiles the real alloc_sparse_block(), sparse_blocks_pool(), sparse_block_mb() and reusable_block_free() of
 gpu/vk/vk_vma.cpp against a stand-in allocator and checks which pool each block is asked from (a write-back shadow's never
-the pool's; a page the pool's blocks refuse asked again of VMA's default blocks), RX_VK_SPARSE_BLOCK_MB's values (a malformed
+the pool's; a page the driver refuses the pool a new block for asked again of VMA's default blocks), RX_VK_SPARSE_BLOCK_MB's values (a malformed
 one keeps 8), and that the pool's free space is not room the 97% squeeze waits for (vram_compact::room_in_blocks). No GPU or
 game.
 
@@ -59,7 +59,7 @@ struct VmaAllocationCreateInfo { uint32_t flags{}, requiredFlags{}; float priori
 struct VmaPoolCreateInfo { uint32_t memoryTypeIndex{}; uint64_t blockSize{}; size_t minBlockCount{}; float priority{}; };
 struct Pool { VmaPoolCreateInfo info; };
 using VmaPool = Pool*;
-struct Allocation { VmaPool pool; uint64_t size; };
+struct Allocation { VmaPool pool; uint64_t size; uint32_t flags; };
 using VmaAllocation = Allocation*;
 struct VmaAllocationInfo { VkDeviceMemory deviceMemory{}; uint64_t offset{}; };
 struct VmaStatistics { uint32_t blockCount{}, allocationCount{}; uint64_t blockBytes{}, allocationBytes{}; };
@@ -68,7 +68,7 @@ uint64_t pool_block_bytes, pool_allocation_bytes;   // (what the stand-in's spar
 void vmaGetPoolStatistics(int, VmaPool, VmaStatistics* s) { s->blockBytes = pool_block_bytes, s->allocationBytes = pool_allocation_bytes; }
 struct { bool memory_budget = true; } dev;
 int vma, pool_calls, find_calls, alloc_calls, size_logged;
-bool fail_pool, full_pool;   // (full_pool: the pool made, but its blocks refuse a page, as a new 8 MB block not made)
+bool fail_pool, full_pool, full_all;   // (full_pool: the pool made, but the driver refuses it a new 8 MB block: its pages refused)
 Pool pools[4]{};
 Allocation allocations[64]{};
 int made;
@@ -93,8 +93,8 @@ int vmaCreatePool(int, const VmaPoolCreateInfo* info, VmaPool* pool) {
 }
 int vmaAllocateMemory(int, const VkMemoryRequirements* r, const VmaAllocationCreateInfo* ai, VmaAllocation* out, VmaAllocationInfo* info) {
     alloc_calls++;
-    if (full_pool && ai->pool) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
-    allocations[made] = {ai->pool, r->size};
+    if ((full_pool && ai->pool) || full_all) return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    allocations[made] = {ai->pool, r->size, ai->flags};
     *out = &allocations[made++];
     info->deviceMemory = out, info->offset = 0;
     return VK_SUCCESS;
@@ -156,7 +156,7 @@ int main(int argc, char** argv) {
         std::printf("PASS sparse blocks: %s\n", c);
         return 0;
     }
-    // (the pool made, its blocks refusing a page: the page asked again of VMA's default blocks, which may still hold room)
+    // (the pool made, the driver refusing it a new block: the page asked again of VMA's default blocks, which may still hold room)
     if (!std::strcmp(c, "full-pool")) {
         full_pool = true;
         VmaAllocation a{};
@@ -165,7 +165,11 @@ int main(int argc, char** argv) {
         CHECK(alloc_sparse_block(req_of_test(), a, m, off, SparseBlock::mirror));
         CHECK(pool_calls == 1 && alloc_calls == 2 && made == 1 && a == &allocations[0] && allocations[0].pool == nullptr);
         CHECK(allocations[0].size == 65536 && m == (VkDeviceMemory)&a);
-        CHECK(sparse_pool_refused == 1);
+        CHECK(sparse_pool_refused == 1 && allocations[0].flags == VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT);   // (the budget asked again)
+        // (refused there too: no memory, and not counted as a page made in VMA's blocks)
+        full_all = true;
+        CHECK(!alloc_sparse_block(req_of_test(), a, m, off, SparseBlock::mirror));
+        CHECK(a == nullptr && alloc_calls == 4 && made == 1 && sparse_pool_refused == 1);
         std::printf("PASS sparse blocks: %s\n", c);
         return 0;
     }

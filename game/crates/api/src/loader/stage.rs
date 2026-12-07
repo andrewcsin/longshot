@@ -174,19 +174,7 @@ impl GameFiles for GameRom<'_> {
         };
         let doc = content::byml::Document::read(&bytes)
             .map_err(|e| format!("the game's schedule {file} cannot be read ({e})"))?;
-        let default = doc.root.as_ref().and_then(|r| r.get("DefaultSchedule"));
-        Ok(GameSchedule {
-            conditional: doc
-                .root
-                .as_ref()
-                .and_then(|r| r.get("ConditionalSchedule"))
-                .and_then(content::byml::Node::as_array)
-                .map(|list| list.iter().map(|c| c.get("ActionSchedule").is_some()).collect())
-                .unwrap_or_default(),
-            default: default.is_some(),
-            actions: default.is_some_and(|d| d.get("ActionSchedule").is_some()),
-            file,
-        })
+        Ok(GameSchedule::read(file, doc.root.as_ref()))
     }
 
     fn runs(&self, actor: &str) -> Result<bool, String> {

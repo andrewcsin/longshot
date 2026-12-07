@@ -161,6 +161,7 @@ MkwVkEngList* list_begin(const MkwVkEngListDesc* d) {
 }
 
 void list_end(MkwVkEngList* h) {
+    if (!h) return;
     EngList& l = *eng_list(h);
     EngBind bind(l);
     vkEndCommandBuffer(l.cmd);
@@ -170,6 +171,7 @@ void list_end(MkwVkEngList* h) {
 }
 
 void list_discard(MkwVkEngList* h) {
+    if (!h) return;
     EngList* l = eng_list(h);
     {
         EngBind bind(*l);
@@ -182,22 +184,24 @@ void list_discard(MkwVkEngList* h) {
 // (the ABI's unsigned stage, slot and count are the records' signed ones bit for bit: a slot of 0xffffffff is -1, which binds
 // nothing, as the replay's records have it)
 void bind_buffers(MkwVkEngList* h, uint32_t kind, uint32_t stage, uint32_t first, uint32_t n, const MkwVkEngRange* r) {
+    if (!h) return;
     EngList& l = *eng_list(h);
     EngBind bind(l);
     apply_bind_buffers(l.state, kind, (int32_t)stage, (int32_t)first, (int32_t)n, r, l.ubo_gen);
 }
 
 void bind_handles(MkwVkEngList* h, uint32_t kind, uint32_t stage, uint32_t first, uint32_t n, const uint64_t* hv) {
+    if (!h) return;
     EngList& l = *eng_list(h);
     EngBind bind(l);
     apply_bind_handles(l.state, kind, (int32_t)stage, (int32_t)first, (int32_t)n, hv);
 }
 
-/// RX_VK_ENGINE_PARTS into groups_on (unset: every group), each name it gives that is no group logged; the groups on, as text
+/// RX_VK_ENGINE_PARTS into groups_on (unset or empty: every group), each name it gives that is no group logged; the groups on, as text
 std::string read_parts() {
     const char* v = getenv("RX_VK_ENGINE_PARTS");
     groups_on = 0;
-    if (!v) {
+    if (!v || !*v) {
         groups_on = kGroups.size() == 64 ? ~0ull : (1ull << kGroups.size()) - 1;
     } else {
         for (const char* a = v; *a;) {

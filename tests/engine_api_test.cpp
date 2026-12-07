@@ -239,10 +239,10 @@ void binds_reach_list_state() {
     check(e.version == MKWVK_ENGINE_VERSION && e.size == sizeof(MkwVkEngine), "the table's version and size");
     {
         std::lock_guard lk(log_mu);
-        bool said = false;
-        for (const std::string& s : log_lines) said |= s == "vk: engine: table v1, groups: (none)";
-        check(said, "the table's line: vk: engine: table v1, groups: (none)");
+        check(log_lines.size() == 1 && log_lines[0] == "vk: engine: table v1, groups: (none)",
+              "the table's line: vk: engine: table v1, groups: (none)");
     }
+    check(!engine_group_on(0) && !engine_group_on(64), "no groups when kGroups is empty");
     MkwVkEngList* h = begin(0x80123456);
     EngList& l = *eng_list(h);
     check(l.census_site == 0x80123456 && !l.secondary && l.cmd && l.owner, "the list as begun");
@@ -299,10 +299,33 @@ void binds_reach_list_state() {
     e.bind_handles(h, 3, 0, 0, 1, hh);
     check(l.state.bind_gen == g, "a kind that is none binds nothing");
     same_binds(l, ref, "a kind that is none binds nothing");
+    // (null list handles are safe no-ops)
+    e.bind_buffers(nullptr, MKWVK_ENG_UNIFORM, 5, 2, 2, r);
+    e.bind_handles(nullptr, MKWVK_ENG_TEXTURE, 0, 1, 1, th);
+    e.list_end(nullptr);
+    e.list_discard(nullptr);
+    same_binds(l, ref, "null list handles leave live list state untouched");
+    check(state_of(l.cmd) == RECORDING, "null list_end/list_discard leave live list recording");
     check(asked_for_other == 0, "the list's uniform generations are its own: the replay's map is never asked");
 
     e.list_end(h);
     check(state_of(l.cmd) == EXECUTABLE, "list_end ends the command buffer");
+    no_violations();
+}
+
+void empty_parts_same_as_unset() {
+    const char* v = std::getenv("RX_VK_ENGINE_PARTS");
+    check(v != nullptr && !*v, "RX_VK_ENGINE_PARTS is set to empty");
+    const MkwVkEngine& e = table();
+    check(e.version == MKWVK_ENGINE_VERSION && e.size == sizeof(MkwVkEngine), "the table's version and size");
+    {
+        std::lock_guard lk(log_mu);
+        check(log_lines.size() == 1 && log_lines[0] == "vk: engine: table v1, groups: (none)",
+              "empty RX_VK_ENGINE_PARTS logs the same table line as unset with no ignored warning");
+    }
+    check(!engine_group_on(0) && !engine_group_on(64), "empty RX_VK_ENGINE_PARTS matches unset groups_on");
+    MkwVkEngList* h = begin(0x80123457);
+    e.list_end(h);
     no_violations();
 }
 
@@ -507,7 +530,8 @@ struct Case {
 const Case kCases[] = {{"binds_reach_list_state", binds_reach_list_state},
                        {"two_lists_interleaved_one_thread", two_lists_interleaved_one_thread},
                        {"lists_on_threads_apart", lists_on_threads_apart},
-                       {"pool_reset_after_retire", pool_reset_after_retire}};
+                       {"pool_reset_after_retire", pool_reset_after_retire},
+                       {"empty_parts_same_as_unset", empty_parts_same_as_unset}};
 } // namespace
 
 namespace vkx {

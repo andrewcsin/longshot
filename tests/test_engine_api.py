@@ -11,7 +11,8 @@ fake Vulkan (vk_loader.h's pointers, as tests/recorder_sync_test.cpp's) and a fa
 - lists_on_threads_apart: 6 threads x 200 lists, each binding its own ranges: no list sees another's, each thread used only its
   own pools and engine context, freed at the thread's end;
 - pool_reset_after_retire: a pool whose lists ended at frame value 5 is reset only once the timeline passes 5, never under an
-  open list; a discarded list returns its command buffer; a secondary list a secondary command buffer.
+  open list; a discarded list returns its command buffer; a secondary list a secondary command buffer;
+- empty_parts_same_as_unset: RX_VK_ENGINE_PARTS="" in a fresh process behaves identically to unset (same table line, no ignored warning).
 
 python -I -B tests/test_engine_api.py [--cxx clang++] [--headers <Vulkan-Headers/include>]
 """
@@ -27,7 +28,8 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--headers", "{vulkan_headers}"]
 
 ROOT = Path(__file__).resolve().parents[1]
 VK = ROOT / "gpu" / "vk"
-CASES = ("binds_reach_list_state", "two_lists_interleaved_one_thread", "lists_on_threads_apart", "pool_reset_after_retire")
+CASES = ("binds_reach_list_state", "two_lists_interleaved_one_thread", "lists_on_threads_apart", "pool_reset_after_retire",
+         "empty_parts_same_as_unset")
 
 
 def vulkan_headers():
@@ -73,7 +75,8 @@ def main():
             sys.exit("FAIL: engine_api_test.cpp does not compile")
         failed = 0
         for case in CASES:
-            r = subprocess.run([str(exe), case], capture_output=True, text=True, env=env, timeout=120, creationflags=creation)
+            case_env = {**env, "RX_VK_ENGINE_PARTS": ""} if case == "empty_parts_same_as_unset" else env
+            r = subprocess.run([str(exe), case], capture_output=True, text=True, env=case_env, timeout=120, creationflags=creation)
             out = (r.stdout + r.stderr).strip()
             print(out or "FAIL: %s: no output (exit %d)" % (case, r.returncode))
             failed += r.returncode != 0 or out != "PASS: " + case

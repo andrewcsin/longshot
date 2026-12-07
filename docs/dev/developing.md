@@ -740,8 +740,8 @@ records, and reads back the picture (each draw covers most of the target: the la
 
    Each run is its own process from an empty folder, A and B alternated (`--runs`, 5 a side). `--cxx` and `--headers`
    (Vulkan-Headers' `include`) default to what `tests/run_all.py` finds: a new worktree has neither `tools/headers`
-   (`mise run tools`) nor `_deps` (`mise run test-deps`), so there set `LONGSHOT_HEADERS` to a headers folder, or pass
-   `--headers`.
+   (`mise run tools`) nor `_deps` (`mise run test-deps`), so there set `LONGSHOT_HEADERS` to a tools bundle's `headers`
+   folder (the one holding `vulkanheaders/<version>/include`), or pass `--headers <Vulkan-Headers>/include`.
 3. Read it: each side's scene and empty-frame replay times, `us each` (the replay's time per draw or dispatch: scene
    less empty, divided by their count) of the fastest frames and of the medians, and `B - A` of each. The fastest
    frames' is the steadier: `main` against itself, 5 runs a side, came within 2.2 % with draws in two sets of runs

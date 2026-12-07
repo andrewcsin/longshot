@@ -12,7 +12,7 @@ indexed draws no index buffer, or that draws every draw from one place of the ge
 pages unmarked, must fail their self-test. --env names the bench cannot set (switches.def's SETTING and
 GONE rows) are refused.
 
-By hand, on a PC with a Vulkan GPU (Windows; Linux untested), against built renderers:
+By hand, on a PC with a Vulkan GPU (Windows; Linux without the census), against built renderers:
     python -I tests/test_replay_bench.py --dll A/longshot_vk.dll [--dll-b B/longshot_vk.dll]
         [--env-a K=V ...] [--env-b K=V ...] [--runs N] [--census] [--cxx C] [--headers H] [-- <bench options>]
 Each run is its own process from an empty folder; A and B alternate. It prints each run's JSON line, then the medians:

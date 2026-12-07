@@ -294,7 +294,8 @@ static void make_dirs(const char *path) {   /* every parent of path */
 /* ---- handles: a FileHandle / DirectoryHandle is one pointer-sized value; ours are table indices + 1 ----------- */
 typedef struct { char name[HOS_FS_PATH]; int is_dir; uint64_t size; } ExtraEntry;   /* (a listed folder's mod-only entries) */
 typedef struct {
-    uint32_t progress;   /* (longshot) a progress.sav opened for writing: its number (slot_note below), else 0 */
+    uint32_t progress;   /* (longshot) a progress.sav opened for writing: its number, else 0 (the slot's files, below) */
+    int caption, spoiled;   /* (longshot) a caption.sav opened for writing; a write or resize of it failed */
     HANDLE h; int writable; HANDLE find; WIN32_FIND_DATAA fd; int find_done, is_dir; char path[HOS_FS_PATH];
     ExtraEntry *extras; int nextras, extra_pos;
     Save *save; char relative[HOS_FS_PATH]; int written;
@@ -325,44 +326,42 @@ static void free_handle(uint64_t id) {
 }
 
 /* (longshot) Which of the game's saves are on the disk, for the power menu's Save (host-sys files::save_progress).
-   Each progress.sav opened for writing gets a number (`begun` the latest). Once its handle closed well, the next good
-   Commit of its save makes that number `done`, if the slot then holds its progress.sav and caption.sav, both with
-   bytes: what the game needs to load it */
+   Each progress.sav opened for writing gets a number (`begun` the latest). A save of a slot is its progress.sav and its
+   caption.sav (what the game needs to load it), each written with no failure and closed well: the next good Commit of
+   their save makes the progress.sav's number `done`. A failed write drops its file's part, whatever is restored */
 static SRWLOCK slot_lock = SRWLOCK_INIT;
-static uint32_t progress_begun, progress_done, progress_closed;
+static uint32_t progress_begun, progress_done;
 static int64_t progress_done_ns;
-static char progress_slot[HOS_FS_PATH];   /* (the closed one's slot: its host folder among the committed files) */
+static struct { uint32_t number; char slot[HOS_FS_PATH]; } part_progress, part_caption;   /* (written, not yet committed) */
 void hos_fs_save_progress(uint32_t *begun, uint32_t *done, int64_t *done_ns) {
     AcquireSRWLockShared(&slot_lock);
     *begun = progress_begun, *done = progress_done, *done_ns = progress_done_ns;
     ReleaseSRWLockShared(&slot_lock);
 }
-static int is_progress(const char *path) {
-    const size_t n = strlen(path), k = strlen("progress.sav");
-    return n > k && !strcmp(path + n - k, "progress.sav") && (path[n - k - 1] == '/' || path[n - k - 1] == '\\');
+static int named(const char *path, const char *name) {
+    const size_t n = strlen(path), k = strlen(name);
+    return n > k && !strcmp(path + n - k, name) && (path[n - k - 1] == '/' || path[n - k - 1] == '\\');
 }
-static uint32_t slot_begin(void) {
+static void slot_opened(Handle *fh, const char *path) {
+    fh->caption = named(path, "caption.sav");
+    if (!named(path, "progress.sav")) return;
     AcquireSRWLockExclusive(&slot_lock);
-    const uint32_t n = ++progress_begun;
-    ReleaseSRWLockExclusive(&slot_lock);
-    return n;
-}
-/* (`file`: the progress.sav's host path among the committed files) */
-static void slot_closed(uint32_t number, const char *file) {
-    AcquireSRWLockExclusive(&slot_lock);
-    progress_closed = number;
-    snprintf(progress_slot, sizeof progress_slot, "%.*s", (int)(strlen(file) - strlen("progress.sav")), file);
+    fh->progress = ++progress_begun;
     ReleaseSRWLockExclusive(&slot_lock);
 }
-static int slot_file(const char *name) {
-    char path[HOS_FS_PATH];
-    if ((size_t)snprintf(path, sizeof path, "%s%s", progress_slot, name) >= sizeof path) return 0;
-    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    LARGE_INTEGER size;
-    const int has = GetFileSizeEx(h, &size) && size.QuadPart > 0;
-    CloseHandle(h);
-    return has;
+/* (`file`: its host path among the committed files, NULL when it could not be told) */
+static void slot_closed(const Handle *fh, const char *file, int good) {
+    if (!fh->progress && !fh->caption) return;
+    const char *name = fh->progress ? "progress.sav" : "caption.sav";
+    AcquireSRWLockExclusive(&slot_lock);
+    if (good && !fh->spoiled && file) {
+        char *slot = fh->progress ? part_progress.slot : part_caption.slot;
+        snprintf(slot, HOS_FS_PATH, "%.*s", (int)(strlen(file) - strlen(name)), file);
+        if (fh->progress) part_progress.number = fh->progress;
+        else part_caption.number = 1;
+    } else if (fh->progress) part_progress.number = 0;
+    else part_caption.number = 0;
+    ReleaseSRWLockExclusive(&slot_lock);
 }
 /* (`path` is under `root`, either slash) */
 static int under(const char *path, const char *root) {
@@ -373,9 +372,10 @@ static int under(const char *path, const char *root) {
 /* (a good Commit of the save whose committed files are under `root`) */
 static void slot_committed(const char *root) {
     AcquireSRWLockExclusive(&slot_lock);
-    if (progress_closed && under(progress_slot, root) && slot_file("progress.sav") && slot_file("caption.sav")) {
-        progress_done = progress_closed, progress_done_ns = hos_now_ns();
-        progress_closed = 0;
+    if (part_progress.number && part_caption.number && !strcmp(part_progress.slot, part_caption.slot) &&
+        under(part_progress.slot, root)) {
+        progress_done = part_progress.number, progress_done_ns = hos_now_ns();
+        part_progress.number = part_caption.number = 0;
     }
     ReleaseSRWLockExclusive(&slot_lock);
 }
@@ -1360,7 +1360,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
     fh->rom = rom;
     fh->writable = want_write;
     if (want_write) __atomic_add_fetch(&writes_open, 1, __ATOMIC_RELAXED);
-    if (want_write && is_progress(path)) fh->progress = slot_begin();   /* (a writable mount's: staged, or in place) */
+    if (want_write) slot_opened(fh, path);   /* (a writable mount's: staged, or in place) */
     fh->save = save;
     if (save) {
         save->handles++;
@@ -1511,6 +1511,7 @@ static void fs_write_file(Ctx *c, Handle *fh) {
     /* (longshot) from guest memory only, and the whole size: a DWORD cut wrote less than asked and said so */
     if (ARG(3) <= 0xFFFFFFFFu && hos_guest_range(ARG(2), ARG(3))) {
         if (ARG(3) && !hos_commit(ARG(2), ARG(3))) {   /* (as the read: refused, an error, not a short write) */
+            fh->spoiled = 1;
             if (fh->save) { SaveNote *n = save_note(fh->save, fh->relative, 'F'); if (n) n->failed = 1; }
             if (fh->writable && fs_trace()) hos_log("fs: write %s at %llu, %llu bytes, result %#x", fh->path,
                 (unsigned long long)ARG(1), (unsigned long long)ARG(3), R_OUT_OF_MEMORY);
@@ -1523,6 +1524,7 @@ static void fs_write_file(Ctx *c, Handle *fh) {
     }
     if (fh->save && !ok) { SaveNote *n = save_note(fh->save, fh->relative, 'F'); if (n) n->failed = 1; }
     const int success = fh->save ? ok : put == ARG(3);
+    if (!success) fh->spoiled = 1;
     if (fh->writable && fs_trace()) hos_log("fs: write %s at %llu, %llu bytes, %lu written, result %#x", fh->path,
         (unsigned long long)ARG(1), (unsigned long long)ARG(3), (unsigned long)put, success ? 0 : 0x2EE202);
     RET(success ? 0 : 0x2EE202);
@@ -1534,6 +1536,7 @@ static void fs_set_file_size(Ctx *c, Handle *fh) {
     wrote_now();
     const int ok = SetFilePointerEx(fh->h, sz, NULL, FILE_BEGIN) && SetEndOfFile(fh->h);
     fh->written = 1;
+    if (!ok) fh->spoiled = 1;
     if (fh->save && !ok) { SaveNote *n = save_note(fh->save, fh->relative, 'F'); if (n) n->failed = 1; }
     if (fh->writable && fs_trace()) hos_log("fs: resize %s to %llu", fh->path, (unsigned long long)ARG(1));
     RET(ok ? 0 : 0x2EE202);
@@ -1549,6 +1552,11 @@ static void fs_close_file(Ctx *c, Handle *fh) {
         s->handles--;
         if (fh->writable) s->writers--;
         SaveNote *n = fh->writable ? save_note(s, fh->relative, 'F') : NULL;
+        if (fh->writable) {
+            char committed[HOS_FS_PATH];
+            const int joined = save_join(committed, s->committed, fh->relative);
+            slot_closed(fh, joined ? committed : NULL, closed && n && !n->failed);   /* (before a restore forgets it) */
+        }
         if (n) {
             n->writers--;
             if (!closed) n->failed = 1;
@@ -1557,15 +1565,11 @@ static void fs_close_file(Ctx *c, Handle *fh) {
                 hos_log("fs: save: failed write to %s; %s", fh->relative, restored ? "restored committed file" : "restore pending");
             }
             if (!n->failed) game_save_note(2, fh->relative);   /* (staged for the mods' storage: its Commit to come) */
-            if (!n->failed && fh->progress) {
-                char committed[HOS_FS_PATH];
-                if (save_join(committed, s->committed, fh->relative)) slot_closed(fh->progress, committed);
-            }
         }
     }
-    if (!fh->save && fh->progress && closed) {   /* (written in place) */
+    if (!fh->save && (fh->progress || fh->caption)) {   /* (written in place) */
         char file[HOS_FS_PATH];
-        if (host_path(fh->path, file, sizeof file, NULL)) slot_closed(fh->progress, file);
+        slot_closed(fh, host_path(fh->path, file, sizeof file, NULL) ? file : NULL, closed);
     }
     if (fh->writable && fs_trace()) hos_log("fs: close %s, written %d, result %d", fh->path, fh->written, closed);
     free_handle(ARG(0));

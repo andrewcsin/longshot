@@ -156,6 +156,23 @@ if (has("game.textShown"))
 false and subscribing is `NotAvailableError` in this build ([what a run must show](../dev/reference/game-events.md#textshown)).
 Ask `has()` first, as above.
 
+### Closing the message box
+
+`closeMessage()` closes the box on screen as the game's own `EventCloseMessageDialog` step does (played out, or
+`{ instant: true }`), and `messageShown()` says whether one is up. It works in play and during a conversation or a
+cutscene (`state().mode` `movie`), where the event goes on as if the player had closed the box; on the title, in a
+load or in the pause menu it answers false.
+
+```js
+import { closeMessage, messageShown, update } from "longshot/game";
+
+let up = 0;
+update.on(() => {
+  up = messageShown() ? up + 1 : 0;
+  if (up === 90) closeMessage(); // (a box left up for 3 seconds)
+});
+```
+
 ## In the fake game
 
 [`Longshot.exe mod test`](testing.md) runs them all. What a test scripts:
@@ -169,4 +186,4 @@ Ask `has()` first, as above.
 | A flag changes | `game.setFlag(name, value)`: `flagChanged` at the next frame, for a listener that named it; set the flag before the mod starts, or `on()` refuses the name, as the game does |
 | A song | `game.playSong(song, { source })` (`source` `"buttons"`, the default, or `"microphone"`): the running mods' flags bound to `"ocarina.sung"` set at once (the fake game has a content flag once a test sets it: `game.setFlag(name, false, { kind: "bool" })`), `songPlayed` at the next frame |
 | The game's pause | `game.setGamePaused(true)` (and `false`): `paused` with `game: true` (`false`) at the next frame; `state().mode` is set apart, with `game.setState` |
-| A text shown | `game.allowTextShown()` before the first frame, then `game.showText(text, { file, label })` (the text with its tags, as the draft has it): the filters run at the next frame, and `game.texts` has `{ frame, file, label, text, shown }` |
+| A text shown | `game.allowTextShown()` before the first frame, then `game.showText(text, { file, label })` (the text with its tags, as the draft has it): the filters run at the next frame, and `game.texts` has `{ frame, file, label, text, shown }`; its box is up (`messageShown()`) until a mod's `closeMessage()` |

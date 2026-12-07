@@ -13,8 +13,9 @@ use std::collections::BTreeSet;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    Age, EventId, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState, MapLoaded, MapLoading,
-    PlayerApi, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song, SongPlayed, SongSource, TextShown, Vec3,
+    Age, CloseMessageOptions, EventId, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState,
+    MapLoaded, MapLoading, PlayerApi, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song, SongPlayed,
+    SongSource, TextShown, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -430,6 +431,21 @@ impl GameApi for Services {
 
     fn pause(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {
         self.game_pause(cx)
+    }
+
+    fn close_message(&self, cx: &mut CallCx<'_>, options: &CloseMessageOptions) -> ApiResult<bool> {
+        cx.main()?;
+        // (in play and during events: a conversation's or a cutscene's box is the one a mod most often closes)
+        if !matches!(self.game_mode(), GameMode::Play | GameMode::Movie) {
+            return Ok(false);
+        }
+        let mut own = game_core::call::OwnThread;
+        Ok(game_core::call::message::close(&mut own, options.instant.unwrap_or(false)).unwrap_or(false))
+    }
+
+    fn message_shown(&self, cx: &mut CallCx<'_>) -> ApiResult<bool> {
+        cx.main()?;
+        Ok(game_core::call::message::shown(&mut game_core::call::OwnThread).unwrap_or(false))
     }
 }
 

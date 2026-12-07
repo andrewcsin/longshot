@@ -942,7 +942,8 @@ declare module "longshot/testing" {
     }): this;
     /** What the game cannot do yet, done as a later game would: game.textShown's filters (showText). */
     allowTextShown(): this;
-    /** The game shows a text in a message box: at the next frame game.textShown's filters get it, in load order. */
+    /** The game shows a text in a message box: at the next frame game.textShown's filters get it, in load order. The
+     * box stays up (game.messageShown) until a mod's game.closeMessage closes it. */
     showText(text: string, from?: { file?: string; label?: string }): this;
     /** Every text showText gave the game, and what the filters made of it ("" when one cancelled). */
     readonly texts: readonly { readonly frame: number; readonly file: string; readonly label: string; readonly text: string;

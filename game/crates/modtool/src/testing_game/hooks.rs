@@ -739,6 +739,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         )),
         "showText" => {
             g.world.show_text(str_of(a, "showText(text): the text")?);
+            // (its message box is up until a mod closes it: game.closeMessage)
+            game_core::call::message::fake_box(Some(true));
             Ok(J::Null)
         }
         "texts" => Ok(J::Array(g.world.texts.clone())),

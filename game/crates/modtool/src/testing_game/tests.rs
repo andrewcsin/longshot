@@ -542,6 +542,60 @@ update.on(() => log.info(`mask "${flags.text("PlayerStatus.EquipHeadArmor")}" ${
 }
 
 #[test]
+fn the_message_box_closes_in_play_and_events() {
+    let s = Scratch::new("message");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/t", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "state.write"], "multiplayer": "all" }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"import { closeMessage, messageShown, state, update } from "longshot/game";
+import log from "longshot/log";
+let n = 0;
+let shownAt = -1;
+update.on(() => {
+  const mode = state().mode;
+  if (mode === "title") {
+    if (n > 0) log.info(`title ${closeMessage()}`);
+    return;
+  }
+  n += 1;
+  if (n === 1) log.info(`none ${messageShown()} ${closeMessage()}`);
+  if (messageShown() && shownAt < 0) shownAt = n;
+  if (shownAt > 0 && n === shownAt + 1) {
+    log.info(`up ${mode} ${messageShown()} ${closeMessage({ instant: true })} ${messageShown()}`);
+    shownAt = -1;
+  }
+});"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "message": async (game, assert) => {
+    game.enterMap("test-field");
+    await game.frames(2);
+    game.showText("Hey!");
+    await game.frames(3);
+    game.setState({ mode: "movie" });
+    game.showText("Listen!");
+    await game.frames(3);
+    game.showText("Watch out!");
+    game.toTitle();
+    await game.frames(1);
+    const said = game.logs.map((l) => l.text).filter((t) => /^(title|none|up) /.test(t));
+    assert.deepEqual(said.slice(0, 4), ["none false false", "up play true true false", "up movie true true false", "title false"]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "message").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn flags_settings_and_the_ui_as_the_mod_wrote_it() {
     let s = a_mod(
         "ui",

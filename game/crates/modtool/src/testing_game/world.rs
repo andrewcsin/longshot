@@ -346,6 +346,8 @@ impl World {
         SPAWN_REFUSE.with_borrow_mut(Vec::clear);
         SPAWN_NEXT.set(0);
         game_core::spawn::fake_reset();
+        // (the UI's message box, none up)
+        game_core::call::message::fake_box(Some(false));
         // (game-core keeps Link's tokens and pieces of heart in globals: none counted yet in a new world)
         game_core::player::progress(None, None);
         game_core::texts::fake_reset();

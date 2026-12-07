@@ -151,6 +151,26 @@ not yet run in it, so `has("game.textShown")` is false and subscribing is NotAva
 game runs it (`allowTextShown()`)."""
 
 [[function]]
+name = "closeMessage"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Closes the message box on screen as the game's own `EventCloseMessageDialog` step closes it: played out, or at \
+once. In play and during events (a conversation, a cutscene: `state().mode` `movie`), where the event's flow goes \
+on as if the player had closed the box; false elsewhere (the title, a load, the pause menu) and when no box is up."""
+params = [{ name = "options", type = "CloseMessageOptions", optional = true, doc = "Played out, or at once." }]
+returns = { type = "bool", doc = "True when a box was up and its close was started." }
+
+[[function]]
+name = "messageShown"
+since = "0.1"
+permission = "state.read"
+contexts = ["mod"]
+doc = """Whether the game's message box is up now: opening, shown, or asked to open. False when it is closing or \
+closed, and before the title's UI is made."""
+returns = { type = "bool", doc = "True while a box is up." }
+
+[[function]]
 name = "pause"
 since = "0.1"
 permission = "camera.write"

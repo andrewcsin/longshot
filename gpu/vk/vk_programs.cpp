@@ -453,7 +453,7 @@ void programs_load_decide(bool native_mesh) {
                                                         env_on("RX_VK_PROGRAM_CACHE_ZSTD"), precompile_wanted(), preparing);
     // (a start the marker took here says so first: one that dies before the title leaves this, and the next is create. Braked
     // at the RAM's room, except the waits' marker's on Windows, whose memory spills into the page file: marker_counts)
-    if (!c.create && marker && !asked) {
+    if (!c.create && marker && !asked && !preparing) {   // (a preparation's loads are no start: programs_start_measure)
         load_default::start_cost_write(cost_path, 0);
         start_cost_found = cost_mb, start_open.store(true, std::memory_order_relaxed);
         start_by_marker = ram_mb != 0 && !(on_windows && kind == load_default::Marker::kWaits);
@@ -502,8 +502,11 @@ void programs_start_measure(bool begin) {
 void programs_start_closed() {
     if (!start_open.exchange(false, std::memory_order_relaxed)) return;
     const std::string path = load_default::start_cost_path(load_fallback_path());
-    const bool back = start_cost_found == load_default::kCostNone ? std::remove(path.c_str()) == 0
-                                                                   : load_default::start_cost_write(path, start_cost_found);
+    // (a start that died and was tried again (start_by_marker's RAM, marker_counts) puts the death back: 0, not kCostDied's
+    // UINT32_MAX MB, which no RAM has room for)
+    const bool back = start_cost_found == load_default::kCostNone
+                          ? std::remove(path.c_str()) == 0
+                          : load_default::start_cost_write(path, start_cost_found == load_default::kCostDied ? 0 : start_cost_found);
     logf("vk: closed during the loads before the title: not a start that died, %s", back
              ? "longshot_load_start_cost.txt as it was before it"
              : "longshot_load_start_cost.txt could not be put back (the next starts load programs when the game makes them)");

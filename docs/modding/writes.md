@@ -24,7 +24,10 @@ and range, and a short deny list covers flags a mod must not write blind") and 1
 
 The first four return a boolean: **`true`** when the write is taken, **`false`** when the game is not in play now and nothing was
 written (see [When](#when-a-write-lands)). A rule a write breaks whenever it is asked (the deny list, a kind no mod
-writes, a value out of range) throws instead.
+writes, a value out of range) throws instead. For `player.resetAirPeak()`, `true` means the reset was accepted into the
+queue for Link's next update: one he does not take within three frames is dropped. It is a write of its own, never
+joined to the mod's other writes to him, and counts toward the writes to actors a mod may make each frame (64): past
+them, or with the game's table of waiting writes full, it throws `LimitError`.
 
 ```js
 import { flags } from "longshot/game";

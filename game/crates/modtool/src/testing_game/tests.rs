@@ -119,11 +119,23 @@ changed.on("try", () => log.info(`reset: ${player.resetAirPeak()}`));
     await game.frames(2);
     assert.deepEqual(game.logs.map((l) => l.text), ["reset: false"]);
   },
+  "no reset in a cutscene, Link there and his peak read": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ position: { x: 1, y: 2, z: 3 } }).setPlayer({ airPeakY: 5.5 });
+    game.setState({ mode: "movie" });
+    await game.frames(1);
+    assert.equal(game.player().airPeakY, 5.5, "read in the cutscene");
+    game.setSetting("try", 2);
+    await game.frames(2);
+    assert.deepEqual(game.logs.map((l) => l.text), ["reset: false"]);
+    assert.equal(game.player().airPeakY, 5.5, "unchanged");
+  },
 };"#,
     );
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "the peak, then a reset").status, Status::Passed, "{r:#?}");
     assert_eq!(status_of(&r, "no reset on the title screen").status, Status::Passed, "{r:#?}");
+    let cutscene = status_of(&r, "no reset in a cutscene, Link there and his peak read");
+    assert_eq!(cutscene.status, Status::Passed, "{r:#?}");
 }
 
 /// `game.time` is the game's seconds, each frame's dt added: not the wall clock.

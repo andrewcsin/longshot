@@ -78,9 +78,13 @@ doc = """Sets the highest point of Link's jump (`state().airPeakY`) to where he 
 he stands on the ground: a jump after it peaks from here, and a fall is measured from here, for his fall damage too. \
 For a practice tool that measures each try from the same start. Made at his next update, on the game's own thread \
 for him, with his y then (before that update moves him): `state()` shows it from a frame or two after. In play only: \
-outside play, with no Link, or when his air peak cannot be read (`state().airPeakY` null), nothing is written and it \
-returns false. A reset he does not take within three frames is dropped."""
-returns = { type = "bool", doc = "True when the reset is taken (made at his next update); false when it cannot be now." }
+outside play, with no Link, or when his air peak cannot be read (`state().airPeakY` null), nothing is queued and it \
+returns false. True means the reset was accepted into the queue, not that it was made: one he does not take within \
+three frames (frozen, gone) is dropped. A write of its own, never joined to the mod's other writes to him (a move \
+that cannot be made does not hold it back); a second call in the frame is the first. It counts toward the writes to \
+actors a mod may make each frame (64; LimitError past them, or when the game's table of waiting writes is full)."""
+returns = { type = "bool", doc = "True when the reset is accepted into the queue (made at his next update, unless he does not take it within three frames); false when it cannot be now." }
+throws = ["LimitError"]
 
 [[function]]
 name = "setAge"

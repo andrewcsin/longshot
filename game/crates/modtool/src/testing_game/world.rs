@@ -1925,14 +1925,12 @@ impl World {
         if matches!(self.mode, Mode::Play | Mode::Movie) {
             // (each actor's update makes the writes published for it: the site actors.write, played here)
             if self.link_here {
-                // (his writes: the air peak made as the site makes it, his y into his life component; the fake game
-                //  makes no other write of his, which is dropped, as one his update never took)
+                // (his writes: an air peak reset (always a write of its own) made as the site makes it, his y into his
+                //  life component and his fall start; the fake game takes no other write of his, which ages out, as
+                //  one his update never took)
                 let link = self.link;
-                game_core::actors::fake_writes(link, &mut |e| {
-                    use game_core::actors::WriteKinds as K;
-                    let peak = e.what & K::AIR_PEAK.bits() != 0 && game_core::player::reset_air_peak_of(link);
-                    peak && e.what & !K::AIR_PEAK.bits() == 0
-                });
+                let reset = game_core::actors::WriteKinds::AIR_PEAK;
+                game_core::actors::fake_writes(link, Some(reset), &mut |_| game_core::player::reset_air_peak_of(link));
                 use game_core::layout::pose as lpose;
                 host_sys::fake::write_u32(self.link + lpose::FRAME_FLAGS.offset(), 0);
                 self.link_held = game_core::pose::fake_hold(self.link);
@@ -1944,7 +1942,7 @@ impl World {
             let actors: Vec<(String, Actor)> = self.actors.iter().filter(|(_, a)| a.here).cloned().collect();
             for (key, a) in actors {
                 let mut made = Vec::new();
-                game_core::actors::fake_writes(a.address, &mut |e| {
+                game_core::actors::fake_writes(a.address, None, &mut |e| {
                     made.push(*e);
                     true
                 });

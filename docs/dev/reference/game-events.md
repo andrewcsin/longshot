@@ -58,8 +58,12 @@ is the peak, and +0x564 how far below it he is now. His life component's update 
 f_82c43dd0) and the calculator's (f_804a3ed0) set the peak to his y (his actor's +0x320) while he stands, and to the
 greater of it and his y in the air state; the fall damage (f_804a2740, the site `rules.fall`'s function) compares the
 distance with the parameters' FallHeightThreshold, then deals FallDamageMin plus FallDamagePerMeter for each metre
-past it. Read only while he is present, when the component is of the life components' class (`rules_lifeVtable`) and
-the calculator's actor (+8, the component's +0x1340) is him; finite and within 1,000 km, else null.
+past it. Sampled on his own thread at his update's site (`player.update`, `game_core::player::seen`), when the
+component is of the life components' class (`rules_lifeVtable`) and the calculator's actor (+8, the component's
++0x1340) is him; finite and within 1,000 km, else null. The sample and the actor it is his for are published as one
+pair (a sequence count around them), and `player.state()` reads that pair, never the guest's float from another
+thread: a byte copy there could mix two of the game's stores, and the main thread never follows his life component's
+pointer (a map's teardown can release that memory). Null while he is not present, or when the pair is another actor's.
 
 The game keeps the same point in his player object (his components +0x358, its +24 him): the point his fall is
 measured from at +0x18d0 (three floats, its y at +0x18d4), its y again at +0x18ec, and how far below it he is at
@@ -70,7 +74,7 @@ read the player object's again.
 **`player.resetAirPeak()`** queues an actor write for Link (`WriteKinds::AIR_PEAK`, by his address), which the site
 `actors.write` makes at the entry of his next update, on his own thread: his y (actor +0x320) into the player object's
 +0x18d4 and +0x18ec and the life component's peak, before his update reads them; nothing when either object's actor
-is not him. On the ground the game sets them again anyway; in the air the peak grows from there and a fall is
+is not him or any of the three cannot be written (all checked before the first store). On the ground the game sets them again anyway; in the air the peak grows from there and a fall is
 measured from there. Two writes did not hold, both seen in game runs (2026-12-07): from the main thread at the frame's
 writes, his update in progress had read the peak already and stored the greater of it and his y after the store; and
 the life component's alone was made again from the player object's the next frame. With all three, a reset 0.5 m into

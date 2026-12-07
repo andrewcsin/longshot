@@ -148,8 +148,10 @@ So a kernel that would write a NaN it made declines the call (`nan`), and the li
 
 - the vertex box: any of its products or sums (the projections and the corners' double sums) that makes one; its
   exact path flags it as it computes into its own buffer and publishes the box only when none did (its fast path takes
-  finite values only, so it cannot make one).
-
+  finite values only, so it cannot make one);
+- the relative placement: a basis row holding a NaN, which with every participating input finite (the kernel declines
+  any other) is one its products made, by overflowing to opposite infinities. The rows are tested in registers before
+  the first store; the translation rows cannot make one.
 
 ## Code mods (ExeFS patches)
 
@@ -185,12 +187,13 @@ On the stand-in host, game-free: which callbacks the switch installs, what each 
 kernel on the same bytes (guest memory at 64 GB and just below 2^39), each hook's decline of an input outside the window
 with nothing written, an output in the game's image declined before any store, the float-mode gate, `HOS_AB`, flush to
 zero, a game thread's float control (each wired piece's answer and bytes at MXCSR `0x9FC0` as at `0x1F80`, the caller's
-word back, the world box's flush boundary class declined), a NaN the vertex box's arithmetic makes declined with nothing
-written (a NaN it carries through answered), the body box's QC and its frame, the frames' alignment and reach, the body
-box's unreadable block and its lookup over its writes, each wired piece over patched or unknown code (a patch of the
-last byte of its code, no ranges; a patch just past it, none), the support point's patched policy, the marks of exactly
-what was written, check mode's compare on every piece and the planted faults it must catch (a wrong byte, a write
-dropped, a lifted routine that differs or that finds its memory touched, a wrong x0, a missing QC), a call it could not
-copy left uncompared, one detailed line for two mismatches, a nested call's counts published with the outer one, the
-counts' lines, and the interfaces' layout against the C compiler's. Exactness against the game's own routines is held
-offline in an Arm emulator: it needs the game.
+word back, the world box's flush boundary class declined), a NaN the vertex box's or the relative placement's arithmetic
+makes declined with nothing written (a NaN the vertex box carries through, and an infinity the placement makes,
+answered), the body box's QC and its frame, the frames' alignment and reach, the body box's unreadable block and its
+lookup over its writes, each wired piece over patched or unknown code (a patch of the last byte of its code, no ranges;
+a patch just past it, none), the support point's patched policy, the marks of exactly what was written, check mode's
+compare on every piece and the planted faults it must catch (a wrong byte, a write dropped, a lifted routine that
+differs or that finds its memory touched, a wrong x0, a missing QC), a call it could not copy left uncompared, one
+detailed line for two mismatches, a nested call's counts published with the outer one, the counts' lines, and the
+interfaces' layout against the C compiler's. Exactness against the game's own routines is held offline in an Arm
+emulator: it needs the game.

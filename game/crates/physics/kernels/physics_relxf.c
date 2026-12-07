@@ -183,18 +183,18 @@ static int __attribute__((noinline)) basis_fz_class(const float *A, const float 
     return 0;
 }
 
-/* x86 invalid ops produce the negative indefinite. Generated NaNs are the
-   positive default quiet NaN; input NaNs never reach here. */
-static __m128 canon_nan(__m128 v)
+/* Whether a basis row holds a NaN. Every participating input is finite
+   here, so such a NaN is one the row's products and sums made (overflowed
+   products of opposite signs): since main's #2235 the lift gives it x86's
+   bits, not the Arm's, so the call declines. The translation rows cannot
+   make one: their double products and sums of finite inputs stay finite,
+   and a narrowing that overflows leaves an infinity and an infinite
+   residual. */
+static int rows_made_nan(__m128 r0, __m128 r1, __m128 r2)
 {
-    __m128i bits = _mm_castps_si128(v);
-    __m128i exp = _mm_and_si128(bits, _mm_set1_epi32(0x7f800000));
-    __m128i man = _mm_and_si128(bits, _mm_set1_epi32(0x007fffff));
-    __m128i nan = _mm_andnot_si128(_mm_cmpeq_epi32(man, _mm_setzero_si128()),
-                                  _mm_cmpeq_epi32(exp, _mm_set1_epi32(0x7f800000)));
-    __m128i out = _mm_or_si128(_mm_andnot_si128(nan, bits),
-                              _mm_and_si128(nan, _mm_set1_epi32(0x7fc00000)));
-    return _mm_castsi128_ps(out);
+    __m128 nan = _mm_or_ps(_mm_or_ps(_mm_cmpunord_ps(r0, r0), _mm_cmpunord_ps(r1, r1)),
+                           _mm_cmpunord_ps(r2, r2));
+    return _mm_movemask_ps(nan);
 }
 
 static int pd_class_mask(__m128d v)
@@ -341,14 +341,11 @@ int physics_relxf(const PhysicsRelXfCall *call, uint32_t *raised)
 
     if (nclass || pclass)
         return PHYSICS_RELXF_FLOAT;
+    if (rows_made_nan(r0, r1, r2))
+        return PHYSICS_RELXF_NAN;
 
     highv = _mm_movelh_ps(high_xy, _mm_shuffle_ps(hz_ss, hz_ss, _MM_SHUFFLE(0, 0, 0, 0)));
     lowv = _mm_movelh_ps(low_xy, lz_ss);
-    r0 = canon_nan(r0);
-    r1 = canon_nan(r1);
-    r2 = canon_nan(r2);
-    highv = canon_nan(highv);
-    lowv = canon_nan(lowv);
 
     _mm_storeu_ps((float *)out + 0, r0);
     _mm_storeu_ps((float *)out + 4, r1);

@@ -1221,3 +1221,38 @@ fn the_vertex_box_declines_a_nan_it_makes_and_answers_one_it_carries() {
     let mut c = vbox_call();
     answers_as_its_kernel("physics.vertexBox", Piece::VertexBox, &mut c, vbox_kernel);
 }
+
+#[test]
+fn the_relative_placement_declines_a_nan_its_rows_make() {
+    // a reference row (2^100, 2^100, 0) and a subject row (2^40, ±2^40, 0): the two products overflow
+    let reference = HEAP + 0xa00;
+    let call = |y: f32| {
+        let mut c = relxf_call();
+        let mut a = [0f32; 12];
+        a[..2].copy_from_slice(&[2f32.powi(100); 2]);
+        (a[5], a[10]) = (1.0, 1.0);
+        fake::write(reference, &f32s(&a));
+        fake::write(reference + 48, &fake::read(TRANSFORM + 48, 28));
+        fake::write(HEAP + 0x900, &f32s(&[2f32.powi(40), y, 0.0]));
+        c.x[1] = reference;
+        c
+    };
+    // opposite signs: infinity minus infinity in the first row
+    for fz in [0, 1] {
+        let _g = test_start(Mode::On);
+        let mut c = call(-2f32.powi(40));
+        c.fpcr = fz << 24;
+        nan_case("physics.relXf", Piece::RelXf, &mut c, 4);
+    }
+    // the same signs: an infinity, no NaN, answered
+    let _g = test_start(Mode::On);
+    let mut c = call(2f32.powi(40));
+    let got = answers_as_its_kernel("physics.relXf", Piece::RelXf, &mut c, relxf_kernel);
+    assert_eq!(&got[0][..4], &f32::INFINITY.to_le_bytes(), "the first row's x overflows");
+    drop(_g);
+
+    // an ordinary call: answered as before
+    let _g = test_start(Mode::On);
+    let mut c = relxf_call();
+    answers_as_its_kernel("physics.relXf", Piece::RelXf, &mut c, relxf_kernel);
+}

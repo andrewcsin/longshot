@@ -216,11 +216,12 @@ pub struct RelXfCall {
     pub range: Range,
 }
 
-pub const RELXF_WHY: [&str; 4] = [
+pub const RELXF_WHY: [&str; 5] = [
     "(none)",
     "a range it reads or writes not available",
     "the result's last word over an input",
     "a value outside the class it answers, or flush-to-zero's boundary",
+    "nan: a basis row makes a NaN, whose bits main's lift takes from x86",
 ];
 
 // ---- physics_triangle.h: the triangle set-up ----

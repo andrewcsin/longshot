@@ -96,9 +96,9 @@ and fails any answer to it. The lifted code then gives main's result.
 
 Since main's #2235 the lift gives a NaN that an add, subtract, multiply, divide, fused multiply-add or square root makes
 (both operands NaNs, or an invalid operation such as infinity times zero) x86's bits, not the Arm's; a NaN that only
-comes through from one operand is the same on both. The vertex box could answer such a call with the Arm's bits: it
-declines it (`nan`) before any store (2026-12-07). Its check finds the routine's operations in the game's own image,
-marks a call where Unicorn's run makes such a NaN, and fails any answer to it.
+comes through from one operand is the same on both. The vertex box and the relative placement could answer such a call
+with the Arm's bits: they decline it (`nan`) before any store (2026-12-07). Their checks find the routine's operations
+in the game's own image, mark a call where Unicorn's run makes such a NaN, and fail any answer to it.
 
 ## How the kernels were made
 

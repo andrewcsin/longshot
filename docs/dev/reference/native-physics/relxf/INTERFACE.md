@@ -20,6 +20,7 @@ Set `*raised = 0` on every return, including a decline. This reports the cumulat
 | `PHYSICS_RELXF_RANGE` | An input span or the complete output span is unavailable. |
 | `PHYSICS_RELXF_OVERLAP` | At least one byte of the final four output bytes lies in either 76-byte input span. |
 | `PHYSICS_RELXF_FLOAT` | Required under flush-to-zero when a basis product or a narrowing operand has an exact magnitude in `[2^-126 − 2^-150, 2^-126)` (SPEC.md, "Required decline at the smallest single normal"). Otherwise optional: outside the required numerical domain below, the candidate cannot guarantee the specified results. |
+| `PHYSICS_RELXF_NAN` | Required (2026-12-07, after main's #2235) when the call's products or sums make a NaN of their own (with every participating input finite: products overflowing to opposite infinities in a basis row). Main's lift gives such a NaN x86's bits. Where a participating input is not finite, `PHYSICS_RELXF_FLOAT` serves. |
 | `PHYSICS_RELXF_DONE` | Write exactly the result from SPEC.md. Only the 80 output bytes may change. |
 
 Resolve all ranges, overlaps and numerical checks before any guest store. A decline must perform zero guest writes, even if the previous bytes would be restored. The hook can then resume the translated routine with its original arguments, flags and memory. Other overlap, including equal inputs, partially shared inputs, in-place output and unaligned output inside an input, must work on the required numerical domain.

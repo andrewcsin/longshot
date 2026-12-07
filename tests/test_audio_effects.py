@@ -47,6 +47,7 @@ CALLS = [
     "_ZN2nn5audio26SetBiquadFilterInputOutputEPNS0_16BiquadFilterTypeEPKaS4_i",
     "_ZN2nn5audio24SetBiquadFilterParameterEPNS0_16BiquadFilterTypeERKNS0_22TBiquadFilterParameterIfEE",
     "_ZN2nn5audio20GetReverbInputOutputEPKNS0_10ReverbTypeEPaS4_Pii",
+    "_ZN2nn5audio15SetDelayDryGainEPNS0_9DelayTypeEf",
     "_ZN2nn5audio21SetDelayChannelSpreadEPNS0_9DelayTypeEf",
     "_ZN2nn5audio15SetDelayEnabledEPNS0_9DelayTypeEb",
     "_ZN2nn5audio16IsDelayRemovableEPKNS0_9DelayTypeE",

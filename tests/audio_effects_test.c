@@ -56,6 +56,7 @@ static void *test_calloc(size_t n, size_t size) { return fail_alloc ? NULL : cal
 #define DELAY_GET_TIME imp__ZN2nn5audio12GetDelayTimeEPKNS0_9DelayTypeE
 #define DELAY_IN_GAIN imp__ZN2nn5audio14SetDelayInGainEPNS0_9DelayTypeEf
 #define DELAY_FEEDBACK imp__ZN2nn5audio20SetDelayFeedbackGainEPNS0_9DelayTypeEf
+#define DELAY_DRY_GAIN imp__ZN2nn5audio15SetDelayDryGainEPNS0_9DelayTypeEf
 #define DELAY_SPREAD imp__ZN2nn5audio21SetDelayChannelSpreadEPNS0_9DelayTypeEf
 #define DELAY_ENABLED imp__ZN2nn5audio15SetDelayEnabledEPNS0_9DelayTypeEb
 #define DELAY_REMOVABLE imp__ZN2nn5audio16IsDelayRemovableEPKNS0_9DelayTypeE
@@ -97,6 +98,11 @@ static void reset(int buffers) {
     put_handle((uint64_t)(uintptr_t)&mix_object, K_MIX, M);
 }
 static void update(void) {   /* RequestUpdateAudioRenderer's part: the queued changes applied, under the lock */
+    au_lock();
+    renderer_update();
+    au_unlock();
+}
+static void fallback(void) {   /* the mixer's own commit, when no update came for 50 ms and a change is queued */
     au_lock();
     commit();
     au_unlock();
@@ -274,6 +280,33 @@ static void delay_no_memory(void) {
     CHECK(echo_frame(0.5f, 60) == 20);
     update();
     CHECK(echo_frame(0.5f, 60) == 40);
+    /* Added for six channels, run in stereo, then set to six with half the dry gain: out of memory, it goes on in
+       stereo as it was (its dry gain 1, the other four as they are, no echo on them), and the next update makes the
+       six with the new values (none of them before its lines). */
+    reset(6);
+    CHECK(call(ADD_DELAY, 0, EFFECT, (uintptr_t)work, sizeof work, MIX, 100000000ull, 6) == 0);
+    call(DELAY_IO, EFFECT, (uintptr_t)ins, (uintptr_t)outs, 2, 0, 0, 0);
+    call(DELAY_TIME, EFFECT, 10000000ull, 0, 0, 0, 0, 0);   /* 10 ms: 2 frames */
+    with_float(DELAY_IN_GAIN, 1.0f);
+    update();
+    call(DELAY_IO, EFFECT, (uintptr_t)ins, (uintptr_t)outs, 6, 0, 0, 0);
+    with_float(DELAY_DRY_GAIN, 0.5f);
+    fail_alloc = 1;
+    update();
+    fail_alloc = 0;
+    const float impulse[6] = {0.5f, 0, 0, 0.5f, 0, 0};
+    for (int made = 0; made < 2; made++) {
+        frame(impulse, 6);
+        const float dry = made ? 0.25f : 0.5f;
+        CHECK(fabsf(mixes[M].buf[0][0] - dry) < 1e-6f && fabsf(mixes[M].buf[3][0] - dry) < 1e-6f);
+        CHECK(nonzero_after(0, 1) < 0 && nonzero_after(3, 1) < 0);
+        frame(NULL, 0);
+        frame(NULL, 0);
+        CHECK(fabsf(mixes[M].buf[0][0] - 0.5f) < 1e-6f && nonzero_after(0, 1) < 0);
+        CHECK(made ? fabsf(mixes[M].buf[3][0] - 0.5f) < 1e-6f : nonzero_after(3, 0) < 0);
+        for (int f = 0; f < 4; f++) frame(NULL, 0);   /* (the echoes die: no feedback) */
+        update();
+    }
 }
 
 /* A delay fed back at unity on itself, 1 ms long, an impulse every millisecond: its sum passes the int32 range on the
@@ -419,31 +452,43 @@ static void biquad_bad_coefficients(void) {
     CHECK(HALVED);
 }
 
-/* Removed: it stays on the mix until the update, then the mix is as it is. A released mix takes its effects off it:
-   the next mix in that slot is not filtered. */
+/* Removed: it stays on the mix until RequestUpdateAudioRenderer, then the mix is as it is; the mixer's own commit (no
+   update for 50 ms, a change queued) applies the queue and leaves it on. A released mix takes its effects off as the
+   release is applied, at the update or as it comes (HOS_AUDIO_IMMEDIATE=1, or a queue that could not grow): the next
+   mix in that slot is not filtered, before any update too. */
 static void biquad_removed_and_released(void) {
     BiquadParam p = {1, {0}, {0.5f, 0, 0}, {0, 0}};
     add_biquad(2, ins, outs, &p);
     call(REMOVE_BIQUAD, 0, EFFECT, MIX, 0, 0, 0, 0);
     frame(step, 2);
     CHECK(HALVED);   /* (the update has not come) */
-    update();
-    frame(step, 2);
-    CHECK(AS_IT_WAS);
-    add_biquad(2, ins, outs, &p);
-    frame(step, 2);
-    CHECK(HALVED);
     au_lock();
-    mixes[M].released = 1;
-    const Cmd k = {.op = OP_MIX_RELEASE, .idx = M};
-    submit(&k);
+    const Cmd volume = {.op = OP_MIX_VOLUME, .idx = M, .f = 1.0f};
+    submit(&volume);
     au_unlock();
+    fallback();
+    frame(step, 2);
+    CHECK(HALVED);   /* (the mixer's own commit: still on) */
     update();
-    CHECK(!mixes[M].used);
-    mixes[M].used = 1;   /* (a new mix in the same slot, as new_mix takes the first free one) */
-    mixes[M].released = 0;
     frame(step, 2);
     CHECK(AS_IT_WAS);
+    for (int queued = 1; queued >= 0; queued--) {
+        add_biquad(2, ins, outs, &p);
+        frame(step, 2);
+        CHECK(HALVED);
+        au_lock();
+        mixes[M].released = 1;
+        const Cmd k = {.op = OP_MIX_RELEASE, .idx = M};
+        if (queued) submit(&k);
+        else apply(&k);   /* (as submit applies it with HOS_AUDIO_IMMEDIATE=1) */
+        au_unlock();
+        if (queued) update();
+        CHECK(!mixes[M].used);
+        mixes[M].used = 1;   /* (a new mix in the same slot, as new_mix takes the first free one) */
+        mixes[M].released = 0;
+        frame(step, 2);
+        CHECK(AS_IT_WAS);
+    }
 }
 
 int main(int argc, char **argv) {

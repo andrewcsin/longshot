@@ -887,7 +887,12 @@ static void bq_apply(int32_t *out, const int32_t *in, const int16_t b16[3], cons
    again at the next update); updating, the new values; then its copy is updated. A state not yet acted on is kept, an
    initialisation before an update. Each frame then only runs the effects, from a copy of their inputs, so a map that
    swaps buffers reads none of its own output. An effect switched off copies its input to its output as it is.
-   Remove* and a released mix take effect at the update too, as Aux's do.
+   A new map or channel count goes live with its new lines only: out of memory, the effect goes on as it was (its old
+   values, map and lines) and keeps its initialisation for the next update.
+   Remove* takes effect at the update too, as Aux's do; only at RequestUpdateAudioRenderer, never at the mixer's own
+   commit (no update for 50 ms): the game's changes reach the console's renderer only in its updates. A released mix
+   takes its effects off when the release is applied (at the update, or as it comes: HOS_AUDIO_IMMEDIATE=1, or a queue
+   that could not grow), so a new mix in its slot never runs them.
    HOS_AUDIO_NO_EFFECTS=1: the three left out (the mix as it is, nothing made for them), to compare; with
    HOS_AUDIO_NO_REVERB=1 the reverb passes its input through (and makes no lines). */
 #define MAX_MIX_EFFECTS 32
@@ -931,11 +936,20 @@ static void fx_free(MixEffect *e) {   /* its lines and filter history */
 static uint8_t fx_pending(uint8_t a, uint8_t b) {   /* two states not yet acted on, as one: initialised before updating */
     return a == FX_INITIALIZED || b == FX_INITIALIZED ? FX_INITIALIZED : a == FX_UPDATING || b == FX_UPDATING ? FX_UPDATING : FX_UPDATED;
 }
-static void fx_prepare(MixEffect *e) {   /* the renderer acts on its copy's state (the lock held) */
+static void fx_mix_released(int mix) {   /* apply's OP_MIX_RELEASE: the mix's effects on none (the lock held) */
+    for (int i = 0; i < MAX_MIX_EFFECTS; i++) {
+        MixEffect *e = &mix_effects[i];
+        if (e->used && e->mix == mix) {
+            e->mix = -1;
+            fx_free(e);
+        }
+    }
+}
+static int fx_prepare(MixEffect *e) {   /* the renderer acts on its copy's state (the lock held): 0 out of memory */
     uint8_t *const rs = fx_state(&e->ren, e->kind);
     if (!e->r_enabled || e->mix < 0 || fx_no_effects() || (e->kind == FXK_REVERB && fx_no_reverb())) {
         *rs = FX_UPDATED;   /* (switched off, on no mix or left out: nothing to make) */
-        return;
+        return 1;
     }
     if (*rs == FX_INITIALIZED && e->kind != FXK_BIQUAD) {
         int ok;
@@ -952,17 +966,18 @@ static void fx_prepare(MixEffect *e) {   /* the renderer acts on its copy's stat
                 e->dls = made;
             }
         }
-        if (!ok) {   /* (out of memory: the old lines go on, and the next update tries again) */
+        if (!ok) {   /* (out of memory: fx_commit keeps it as it was, and the next update tries again) */
             if (!e->alloc_failed) hos_log("audio: %s %d: no memory for its lines, tried again at the next update",
                                           e->kind == FXK_REVERB ? "reverb" : "delay", (int)(e - mix_effects));
             e->alloc_failed = 1;
-            return;
+            return 0;
         }
         e->alloc_failed = 0;
     } else if (*rs == FX_INITIALIZED) memset(e->bqs, 0, sizeof e->bqs);
     else if (*rs == FX_UPDATING && e->kind == FXK_REVERB) rv_update(&e->ren.rv, &e->rvs);
     else if (*rs == FX_UPDATING && e->kind == FXK_DELAY) dl_set(&e->ren.dl, &e->dls);
     *rs = FX_UPDATED;
+    return 1;
 }
 static void fx_commit(void) {   /* RequestUpdateAudioRenderer: each effect's parameter to the renderer (the lock held) */
     for (int i = 0; i < MAX_MIX_EFFECTS; i++) {
@@ -973,10 +988,8 @@ static void fx_commit(void) {   /* RequestUpdateAudioRenderer: each effect's par
             memset(e, 0, sizeof *e);
             continue;
         }
-        if (e->mix >= 0 && !mixes[e->mix].used) {   /* its mix released (applied just before): the effect on none */
-            e->mix = -1;
-            fx_free(e);
-        }
+        const FxParam was = e->ren;   /* (what runs now: kept should its new lines not be made) */
+        const int was_on = e->r_enabled;
         uint8_t *const rs = fx_state(&e->ren, e->kind);
         const uint8_t pending = e->is_new ? FX_INITIALIZED : *rs;   /* (what the renderer has not acted on yet) */
         const uint8_t sent = *fx_state(&e->sdk, e->kind);
@@ -993,7 +1006,11 @@ static void fx_commit(void) {   /* RequestUpdateAudioRenderer: each effect's par
         e->is_new = 0;
         e->r_enabled = e->enabled;
         *fx_state(&e->sdk, e->kind) = FX_UPDATED;
-        fx_prepare(e);
+        if (!fx_prepare(e)) {   /* out of memory: as it was, its initialisation still to do */
+            e->ren = was;
+            e->r_enabled = was_on;
+            *fx_state(&e->ren, e->kind) = FX_INITIALIZED;
+        }
     }
 }
 static int32_t fx_pcm(float sample) {   /* a mix sample as the console holds it: an int32 in PCM16 units */
@@ -1909,7 +1926,7 @@ static void output_frame(const int16_t *pcm) {
    started before its volumes were set (1.0, or the previous sound's), or still sent to its old mix, played a short
    loud blip. The calls queue their change instead (with the arguments copied: TOTK refills the structs it passes),
    and the update applies the queue under the mixer's lock. Should no update come for 50 ms, the mixer applies the
-   queue itself. Acquisitions stay immediate (they return the object); releases are queued like the rest, the object
+   queue itself (the queue only: the mixes' effects take theirs at the update alone, fx_commit). Acquisitions stay immediate (they return the object); releases are queued like the rest, the object
    invalid to the game at once. Objects are queued as our slot indices, looked up when the game calls: the game reuses
    its VoiceType for the next sound right after releasing it, so its handle names the new voice by the time the
    update comes (looked up then, a queued release ended the new sound: no footsteps or hits). A released slot stays
@@ -1995,6 +2012,7 @@ static void apply(const Cmd *k) {   /* (with the lock held) */
             if (sink_mix == k->idx) sink_mix = -1;
             for (int e = 0; e < MAX_EFFECTS; e++)
                 if (auxes[e].used && auxes[e].mix == k->idx) auxes[e].mix = -1;
+            fx_mix_released(k->idx);   /* (its reverb, delay and biquad filters too) */
             break;
         case OP_MIX_VOLUME: m->volume = k->f; break;
         case OP_MIX_DEST:   /* (a sub mix into a splitter: not used by TOTK so far) */
@@ -2061,8 +2079,11 @@ static void submit(const Cmd *k) {   /* (with the lock held) */
 static void commit(void) {   /* (with the lock held) */
     for (int i = 0; i < ncmds; i++) apply(&cmds[i]);
     ncmds = 0;
-    fx_commit();   /* (the reverb, delay and biquad filter parameters to the renderer) */
     for (int i = 0; i < MAX_VOICES; i++) voices[i].nrel_seen = voices[i].nrel;   /* (the finished buffers, to the game) */
+}
+static void renderer_update(void) {   /* RequestUpdateAudioRenderer (with the lock held) */
+    commit();
+    fx_commit();   /* (the reverb, delay and biquad filter parameters to the renderer: here only) */
 }
 
 /* The mixer's next deadline. `next` was the one just woken for; one frame is `period` later, on that same grid.
@@ -2218,7 +2239,7 @@ HLE(_ZN2nn5audio17StopAudioRendererENS0_19AudioRendererHandleE) { renderer_runni
 HLE(_ZN2nn5audio18CloseAudioRendererENS0_19AudioRendererHandleE) { renderer_running = 0; renderer_event = 0; dump_finish(); }
 HLE(_ZN2nn5audio26RequestUpdateAudioRendererENS0_19AudioRendererHandleEPKNS0_19AudioRendererConfigE) {
     au_lock();
-    commit();
+    renderer_update();
     last_update_ns = hos_now_ns();
     au_unlock();
     RET(0);
@@ -2996,7 +3017,7 @@ static void fx_remove(Ctx *c, int kind) {   /* Remove*(config, type, mix): the w
     uint64_t work = 0;
     if (x) {
         work = x->work;
-        x->released = 1;   /* (the mixer runs it until the next update, as Aux: fx_commit) */
+        x->released = 1;   /* (the mixer runs it until the next RequestUpdateAudioRenderer, as Aux: fx_commit) */
         G64(ARG(1)) = 0;
     }
     au_unlock();

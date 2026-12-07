@@ -147,7 +147,6 @@ const ENGINE: &[(&str, SiteFn)] = &[
     ("physics.vertexBox", vbox::on_vbox),
     ("physics.worldBox", worldbox::on_worldbox),
     ("physics.epaBox", epabox::on_epabox),
-    ("physics.relXf", relxf::on_relxf),
 ];
 
 /// The pieces whose hooks are kept for tests. Their site rows are absent so the lift adds no flag check. A piece moved
@@ -156,8 +155,13 @@ const ENGINE: &[(&str, SiteFn)] = &[
 pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[
     ("physics.bodyBox", bodybox::on_bodybox, "off: timed with faulting stream reads, its non-faulting probes untimed"),
     ("physics.contact", contact::on_contact, "declines every call in play (contact modifiers or point count), off"),
-    ("physics.support", support::on_support, "slower than main's lift"),
-    ("physics.triangle", triangle::on_triangle, "slower than main's lift"),
+    ("physics.relXf", relxf::on_relxf, "slower (35.02 against 25.27 ns a call, the kernel alone), left unwired"),
+    ("physics.support", support::on_support, "slower (20.07 against 19.74 ns a call, the kernel alone), left unwired"),
+    (
+        "physics.triangle",
+        triangle::on_triangle,
+        "slower (41.07 against 20.72 ns a call, the kernel alone), left unwired",
+    ),
 ];
 
 /// At the close (the game's shutdown): the run's counts, and a line a piece with the reasons calls ran lifted.
@@ -329,8 +333,7 @@ pub(crate) fn probe32<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u
 
 /// The wired pieces' code, for the tests (`forget` between cases).
 #[cfg(test)]
-pub(crate) static WIRED_STOCK: [&native_hook::Stock; 4] =
-    [&vbox::STOCK, &worldbox::STOCK, &epabox::STOCK, &relxf::STOCK];
+pub(crate) static WIRED_STOCK: [&native_hook::Stock; 3] = [&vbox::STOCK, &worldbox::STOCK, &epabox::STOCK];
 
 /// Serialises the tests that use the crate's shared state (the mode, the totals).
 #[cfg(test)]

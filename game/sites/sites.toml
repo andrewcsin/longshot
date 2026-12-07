@@ -760,8 +760,8 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c }   # (the way on)
 
-# The physics boxes and relative placement on host kernels with HOS_NATIVE_PHYSICS (game/crates/physics).
-# A kernel gives the game's exact results or declines and lets the lifted code run. Four whole-function entry sites.
+# The physics boxes on host kernels with HOS_NATIVE_PHYSICS (game/crates/physics).
+# A kernel gives the game's exact results or declines and lets the lifted code run. Three whole-function entry sites.
 
 [[site]]
 name = "physics.vertexBox"
@@ -814,19 +814,6 @@ guards = [
     { offset = 0x0, signature = "90000008/9f00001f 91274108" },   # (the initial bound's address)
 ]
 builds.e0f3ccfa = { fn = "f_8170a4e0" }
-
-[[site]]
-name = "physics.relXf"
-engine = "hos_site_physics_rel_xf"
-doc = "One transform is about to be expressed in another's frame (x0 the result, x1 the reference, x2 the subject); a callback that answers non-zero has done it"
-can_return = true
-shape = "data"
-thread = "worker"
-args = ["x0:ptr:result", "x1:ptr:reference", "x2:ptr:subject"]
-# e0f3ccfa: the relative placement, f_817036a0 (five calls in the convex shapes' collision routines). The signature is
-# its first reads of the subject and its clearing of the result's last word.
-signature = "fd402040 b9004c1f"   # (the subject's low translation read; the result's last word cleared)
-builds.e0f3ccfa = { fn = "f_817036a0" }
 
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]

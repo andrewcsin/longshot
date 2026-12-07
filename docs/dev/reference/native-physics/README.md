@@ -1,8 +1,7 @@
 # Native physics: routines of the narrow phase, the solver and the broadphase boxes
 
-Four routines of the game's physics run on host kernels behind `HOS_NATIVE_PHYSICS`: the box of a convex vertex set,
-an oriented box's world box, the box of the EPA's points and the relative placement of two transforms. Four more
-kernels remain available for offline checks. Each kernel was written from a behavioural spec, and each hook answers
+Three routines of the game's physics run on host kernels behind `HOS_NATIVE_PHYSICS`: the box of a convex vertex set,
+an oriented box's world box and the box of the EPA's points. Five more kernels remain available for offline checks. Each kernel was written from a behavioural spec, and each hook answers
 a whole function and hands back only what a caller can see. The kernels are in `game/crates/physics/kernels/`.
 The crate's `build.rs` compiles them into the game's Rust. The hooks are in `game/crates/physics/src/`.
 
@@ -16,10 +15,21 @@ The crate's `build.rs` compiles them into the game's Rust. The hooks are in `gam
 | Contact (`contact`) | f_81779980, whole | Unwired | the solver record, the pair cache's rows, on one path the property record's flag byte |
 | EPA box (`epabox`) | f_8170a4e0, whole | `physics.epaBox` | the box |
 | Support (`support`) | f_817472e0, whole | Unwired | the support point and its label (16 bytes) |
-| Relative placement (`relxf`) | f_817036a0, whole | `physics.relXf` | the 80-byte placement |
+| Relative placement (`relxf`) | f_817036a0, whole | Unwired | the 80-byte placement |
 | Triangle (`triangle`) | f_80171a90, whole | Unwired | the shape's vertex, plane and mark arrays, four of its fields and the shape address in x0 |
 
 Every installed site is an `entry` site that can return. Declined calls and unwired routines run lifted.
+
+Since `main`'s #2235 (`LONGSHOT_FP_NATIVE`, its lifted float code without the per-operation NaN checks) three pieces
+are slower than main's lift as bare kernels (main's own object of the routine against the kernel, 2,000 kit cases, 51
+interleaved rounds, medians, before the hook's own cost):
+
+- relative placement: slower (35.02 against 25.27 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift,
+  offline bench), left unwired;
+- triangle: slower (41.07 against 20.72 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline
+  bench), left unwired;
+- support: slower (20.07 against 19.74 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline
+  bench), left unwired.
 
 Each piece has its own kernel and Rust module. The installed pieces also have rows in `lib.rs`'s `ENGINE` and
 `game/sites/sites.toml`. The tolerance test of three vectors (f_803be11c) was given a kit too; it measured slower
@@ -69,7 +79,7 @@ commit a page, and a word they cannot copy declines the call (the crate's README
 
 ## The hooks are hook sites
 
-[hooks.md](../hooks.md) defines the forms. The four native physics entry rows of `game/sites/sites.toml` say what each is
+[hooks.md](../hooks.md) defines the forms. The three native physics entry rows of `game/sites/sites.toml` say what each is
 and where it is in the supported build. Each signature is the routine's first reads of its arguments or of a cell the
 hook reads too (at most four words, each found once in the image). The vertex box's and the EPA box's guard is the
 initial bound's address being formed (two words: the page's, its page bits masked, and the low bits'). The world box's
@@ -96,8 +106,8 @@ and fails any answer to it. The lifted code then gives main's result.
 
 Since main's #2235 the lift gives a NaN that an add, subtract, multiply, divide, fused multiply-add or square root makes
 (both operands NaNs, or an invalid operation such as infinity times zero) x86's bits, not the Arm's; a NaN that only
-comes through from one operand is the same on both. The vertex box and the relative placement could answer such a call
-with the Arm's bits: they decline it (`nan`) before any store (2026-12-07). Their checks find the routine's operations
+comes through from one operand is the same on both. The vertex box and the relative placement (since unwired) could
+answer such a call with the Arm's bits: they decline it (`nan`) before any store (2026-12-07). Their checks find the routine's operations
 in the game's own image, mark a call where Unicorn's run makes such a NaN, and fail any answer to it.
 
 ## How the kernels were made
@@ -183,11 +193,12 @@ either wording).
    Market the vertex box answered 1,820,327 calls, the world box 868,075, the EPA box 49,344 and the relative placement
    583,126, all of their calls; Kakariko the same pattern. The contact set-up, still installed in that build, answered
    none of its calls, and its site was removed (see
-   [Contact in play](../../../../game/crates/physics/README.md#contact-in-play)); the body box was off.
+   [Contact in play](../../../../game/crates/physics/README.md#contact-in-play)); the body box was off. The relative
+   placement was unwired after `main`'s #2235 (slower as a bare kernel, above).
 4. **CPU in the game**: the merged build with `HOS_AB` flipping `HOS_NATIVE_PHYSICS` within one run, the frame rate
    capped at 60, the game process's CPU time split by A/B side, the child Market: **−0.17 %** with the switch on (mean
-   of three runs), within what this method resolves (an A/A run varies by about ±1 %). Offline, through the
-   production hook, each wired piece takes less time a call than main's lift
+   of three runs, before `main`'s #2235), within what this method resolves (an A/A run varies by about ±1 %). Offline,
+   through the production hook, each wired piece takes less time a call than main's lift
    ([hook costs](../../../../game/crates/physics/README.md#hook-costs)).
 
 The checks are not in this repository: they need a dump of the game.

@@ -36,8 +36,6 @@ pub(crate) const VBOX_CODE: [(u64, u64); 1] = [(VBOX_FN, 124 * 4)];
 pub(crate) const WORLDBOX_CODE: [(u64, u64); 2] = [(WORLDBOX_FN, 128 * 4), (0x8170_341c, 44 * 4)];
 /// The EPA box: `f_8170a4e0`, 119 instructions, a leaf.
 pub(crate) const EPABOX_CODE: [(u64, u64); 1] = [(EPABOX_FN, 119 * 4)];
-/// The relative placement: `f_817036a0`, 111 instructions, a leaf.
-pub(crate) const RELXF_CODE: [(u64, u64); 1] = [(RELXF_FN, 111 * 4)];
 
 // ---- the module's data the kernels are given (read at each call, never pinned) ----
 

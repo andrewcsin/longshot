@@ -14,9 +14,9 @@ use host_sys::fake;
 
 use crate::ffi::{self, BODYBOX_QC};
 use crate::layout::{
-    BODYBOX_FN, CONSTANTS_CELL, CONTACT_FN, EPABOX_CODE, EPABOX_FN, INITIAL_BOUND, RELXF_CODE, RELXF_FN,
-    SHAPE_TABLE_CELL, SUPPORT_FN, SUPPORT_GROUPING, SUPPORT_LABELS, SUPPORT_ROUND_CELL, SUPPORT_THREE_WAY, TRIANGLE_FN,
-    TRIANGLE_UNIT, VBOX_CODE, VBOX_FN, WORLDBOX_CODE, WORLDBOX_FN,
+    BODYBOX_FN, CONSTANTS_CELL, CONTACT_FN, EPABOX_CODE, EPABOX_FN, INITIAL_BOUND, RELXF_FN, SHAPE_TABLE_CELL,
+    SUPPORT_FN, SUPPORT_GROUPING, SUPPORT_LABELS, SUPPORT_ROUND_CELL, SUPPORT_THREE_WAY, TRIANGLE_FN, TRIANGLE_UNIT,
+    VBOX_CODE, VBOX_FN, WORLDBOX_CODE, WORLDBOX_FN,
 };
 use crate::stats::{self, Piece, Reason, S};
 use crate::whole::{FAULT, Fault};
@@ -531,7 +531,7 @@ fn the_switch_installs_only_measured_gains() {
         test_start(Mode::On)
     };
     let names: Vec<&str> = crate::callbacks().iter().map(|(s, _)| *s).collect();
-    assert_eq!(names, ["physics.vertexBox", "physics.worldBox", "physics.epaBox", "physics.relXf"]);
+    assert_eq!(names, ["physics.vertexBox", "physics.worldBox", "physics.epaBox"]);
     for n in names {
         assert!(SiteId::by_name(n).is_some(), "{n}: no row in sites.toml");
     }
@@ -985,7 +985,6 @@ fn code_of(site: &str) -> &'static [(u64, u64)] {
         "physics.vertexBox" => &VBOX_CODE,
         "physics.worldBox" => &WORLDBOX_CODE,
         "physics.epaBox" => &EPABOX_CODE,
-        "physics.relXf" => &RELXF_CODE,
         _ => panic!("{site}: wired, but its code is not named"),
     }
 }
@@ -1037,7 +1036,7 @@ fn every_wired_piece_runs_translated_over_patched_or_unknown_code() {
 
 #[test]
 fn check_mode_leaves_a_patched_pieces_call_to_the_translation_uncompared() {
-    for site in ["physics.vertexBox", "physics.worldBox", "physics.epaBox", "physics.relXf"] {
+    for site in ["physics.vertexBox", "physics.worldBox", "physics.epaBox"] {
         let (_, piece, make, _) = *CASES.iter().find(|c| c.0 == site).unwrap();
         let (at, _) = code_of(site)[0];
         let _g = test_start(Mode::Check);

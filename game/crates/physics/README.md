@@ -1,7 +1,7 @@
 # physics
 
-The convex vertex set's box, the oriented box's world box, the EPA points' box and the relative placement of two
-transforms run on host kernels with `HOS_NATIVE_PHYSICS` (on by default). The lift runs any call a hook declines.
+The convex vertex set's box, the oriented box's world box and the EPA points' box run on host kernels with
+`HOS_NATIVE_PHYSICS` (on by default). The lift runs any call a hook declines.
 See [Native physics](../../../docs/dev/reference/native-physics/README.md) for the kernels' specs and proofs.
 
 ## Main parts
@@ -56,22 +56,33 @@ required by its interface.
 The support point uses the speed pass of its fresh kernel. The isolated kernel bench measured 14.5 ns on
 x86-64-v3 and 15.0 ns on plain x86-64, and the speed pass passed all 16 configurations in its exactness gate.
 
-The production-hook harness timed ordinary answered calls with FPCR.FZ set. It used main's lift, the branch's lift
-with its site disabled and the release callback through the branch's real trampoline. Values are in ns per call,
-from three interleaved trials of 51 rounds (28 for body box). Total CPU load stayed below 10% in the timed trials.
-Body box uses direct guest reads. Support and triangle use the readable-page bitmap. The other rows are from
-the preceding hook-cost round.
+Before main's #2235, the production-hook harness timed ordinary answered calls with FPCR.FZ set. It used main's lift,
+the branch's lift with its site disabled and the release callback through the branch's real trampoline. Values are in
+ns per call, from three interleaved trials of 51 rounds (28 for body box). Total CPU load stayed below 10% in the
+timed trials. Body box uses direct guest reads. Support and triangle use the readable-page bitmap. The other rows are
+from the preceding hook-cost round.
 
 | Piece | Main | Branch off | Branch on | Verdict |
 |---|---:|---:|---:|---|
 | bodyBox | 307.60 | 311.91 | 306.91 | off (timed with the stream reads that could fault; see below) |
 | contact | 454.20 | 463.73 | 335.06 | declines every call in play (contact modifiers or point count), off |
 | epaBox | 130.11 | 129.28 | 66.19 | wired |
-| relXf | 65.92 | 64.49 | 53.91 | wired |
-| triangle | 36.10 | 34.26 | 92.62 | slower (92.62 against 36.10), left unwired |
+| relXf | 65.92 | 64.49 | 53.91 | wired until main's #2235; slower since (the table below), left unwired |
+| triangle | 36.10 | 34.26 | 92.62 | slower (92.62 against 36.10), left unwired; the kernel alone too since #2235 (below) |
 | vertexBox | 158.09 | 157.97 | 71.12 | wired |
 | worldBox | 76.29 | 78.53 | 53.69 | wired |
-| support | 39.25 | 39.01 | 77.04 | slower (77.04 against 39.25), left unwired |
+| support | 39.25 | 39.01 | 77.04 | slower (77.04 against 39.25), left unwired; the kernel alone too since #2235 (below) |
+
+Since `main`'s #2235 (`LONGSHOT_FP_NATIVE`: the lifted float code without its per-operation NaN checks, two to five
+times faster), the baseline bench (main's own object of each routine against the branch's kernel alone, 2,000 kit
+cases, 51 interleaved rounds; ns a call, medians, before the hook's own cost and the float-control guard) finds three
+pieces slower than main's lift. Each is left unwired: its kernel, its hook and the tests that call them stay.
+
+| Piece | Kernel | `main` @ `fe0f4577d` | Verdict |
+|---|---:|---:|---|
+| relXf | 35.02 | 25.27 | slower (35.02 against 25.27 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
+| triangle | 41.07 | 20.72 | slower (41.07 against 20.72 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
+| support | 20.07 | 19.74 | slower (20.07 against 19.74 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
 
 The wired pieces have entry rows in `game/sites/sites.toml` and `builder/crates/sites/tests/site_owners.txt`.
 An unwired piece has neither row, so its lifted routine has no site flag to check.
@@ -130,7 +141,7 @@ lifted code's.
 The host's float control (MXCSR): since `main`'s #2235 a game thread's MXCSR has FTZ and DAZ set while the guest runs
 with FZ (`0x9FC0`), where the offline proofs entered the kernels at the default word, `0x1F80`. The vertex box (it keeps
 the caller's rounding), the world box (it leaves MXCSR alone) and the relative placement (it ORs FTZ and DAZ into the
-caller's word) are each called inside `native_hook::fp::at_default`: the kernel runs at `0x1F80`, the word its proof had,
+caller's word; unwired, its hook keeps the guard) are each called inside `native_hook::fp::at_default`: the kernel runs at `0x1F80`, the word its proof had,
 and the caller's whole word is put back after, on the plain path and in check mode; check mode's lifted run stays
 outside it. Without it the world box answered calls in its flush boundary class that its spec says it declines (a
 product whose exact value lies just below the smallest normal flushes to zero under FTZ instead of rounding up to it,
@@ -149,9 +160,9 @@ So a kernel that would write a NaN it made declines the call (`nan`), and the li
 - the vertex box: any of its products or sums (the projections and the corners' double sums) that makes one; its
   exact path flags it as it computes into its own buffer and publishes the box only when none did (its fast path takes
   finite values only, so it cannot make one);
-- the relative placement: a basis row holding a NaN, which with every participating input finite (the kernel declines
-  any other) is one its products made, by overflowing to opposite infinities. The rows are tested in registers before
-  the first store; the translation rows cannot make one.
+- the relative placement (unwired; its hook keeps the decline): a basis row holding a NaN, which with every
+  participating input finite (the kernel declines any other) is one its products made, by overflowing to opposite
+  infinities. The rows are tested in registers before the first store; the translation rows cannot make one.
 
 ## Code mods (ExeFS patches)
 

@@ -871,8 +871,9 @@ development folder's `store/`):
   the lock, with `--remap-path-prefix=<src>=/longshot`. (Format v1's copy kept the source's time on Windows: a change
   older than the last build there looked unchanged to cargo, which kept the previous sources' crate, and the library was
   stored under sources it lacked. A builder with that copy still uses v1's keys and folders, apart from v2's. They go
-  with the size cap; or, once no such builder uses the store, delete `<store>/compile/v1/rust/` whole: the next build
-  runs cargo once.) Every checkout then looks the same to cargo: the ~190 crates from crates.io
+  with the size cap; or, once all builders using the store (including v2 builders) have stopped, delete
+  `<store>/compile/v1/rust/` whole. This also clears v2 libraries and work folders, so the next build runs cargo once.)
+  Every checkout then looks the same to cargo: the ~190 crates from crates.io
   compile once for the PC, and a change builds only its crate and those that depend on it. Builds of two
   checkouts never share a stale build script's output, as one target folder shared between checkouts did. A second
   build that waits on the lock finds the first's library when their keys are the same. A file of the inputs the list

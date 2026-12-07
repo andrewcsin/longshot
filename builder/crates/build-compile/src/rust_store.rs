@@ -592,10 +592,11 @@ mod tests {
         let d = tree("rust-store-sync-time");
         let src = d.join("store/src");
         sync(&gather(&d).unwrap(), &src).unwrap();
-        // (the last build there, as cargo's stamp of it would have its time; then past the file system's clock tick)
-        fs::write(d.join("store/built"), "").unwrap();
+        // (the last build there, safely after the source's time and before the sync's time)
+        let marker = fs::File::create(d.join("store/built")).unwrap();
+        let last_build = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_650_000_000);
+        marker.set_modified(last_build).unwrap();
         let built = fs::metadata(d.join("store/built")).unwrap().modified().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(50));
         let lib = "game/crates/g/src/lib.rs";
         write(&d, lib, "pub fn g() { }");
         let made = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);

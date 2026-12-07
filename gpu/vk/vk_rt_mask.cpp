@@ -64,6 +64,13 @@
 #include "vk_rt_hit.h"   // (the cut-outs' bits, where the device has no micromaps)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
+namespace mkwvk {
+// (longshot, a stutter: built through the pipeline cache kept across runs, with the turn and Intel's gate the game's
+// compute pipelines take. Made with none, each pass was compiled again at every start, on the render thread, inside the
+// first frame that wanted it)
+VkResult shared_compute_pipeline(const VkComputePipelineCreateInfo* ci, VkPipeline* out);   // (vk_draw.cpp)
+} // namespace mkwvk
+
 namespace mkwvk::rt {
 namespace {
 
@@ -363,7 +370,7 @@ bool make_pipe(Pipe& p, const uint32_t* code, size_t size, const VkDescriptorTyp
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
     ci.layout = p.layout;
-    const VkResult r = vkCreateComputePipelines(dev.device, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipe);
+    const VkResult r = shared_compute_pipeline(&ci, &p.pipe);
     vkDestroyShaderModule(dev.device, m, nullptr);
     if (r != VK_SUCCESS) {
         logf("vk: rt mask: the %s pipeline was not made (%d)", what, (int)r);
@@ -707,6 +714,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
         if (scene_alpha()) b.alpha(hit::table(), hit::bits());
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipe);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout, 0, b.n, b.w);
+        rt_mark(cmd, "rt mask: rays");   // (RX_VK_CHECKPOINTS: each stage named in a lost device's report)
         vkCmdDispatch(cmd, gx, gy, 1);
     }
     full_barrier(cmd, "rt mask");
@@ -717,6 +725,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
         b.stored(P.hist[nxt].view);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.temporal.pipe);
         vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.temporal.layout, 0, b.n, b.w);
+        rt_mark(cmd, "rt mask: history");
         vkCmdDispatch(cmd, gx, gy, 1);
     }
     P.hist_at = nxt;
@@ -733,6 +742,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
             const int32_t pc[2] = {steps ? 1 << i : 0, i == std::max(steps, 1) - 1 && !early ? 1 : 0};
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.apply.layout, 0, b.n, b.w);
             vkCmdPushConstants(cmd, k.apply.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+            rt_mark(cmd, "rt mask: filter and write");
             vkCmdDispatch(cmd, gx, gy, 1);
         }
     }
@@ -745,6 +755,7 @@ void run_pass(VkCommandBuffer cmd, const DrawTargets& at, bool sun, bool early) 
             b.params(up.buffer), b.sampled(P.tmp[(std::max(kFilter, 1) - 1) & 1].view), b.stored(k.ssao_view);
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.ssao_write.pipe);
             vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, k.ssao_write.layout, 0, b.n, b.w);
+            rt_mark(cmd, "rt mask: into the SSAO image");
             vkCmdDispatch(cmd, (sw + 7) / 8, (sh + 7) / 8, 1);
             texture_written(k.ssao, "rt mask: the AO into the game's SSAO image");
             k.ssao_written = now, k.ssao_written_image = k.ssao->image;

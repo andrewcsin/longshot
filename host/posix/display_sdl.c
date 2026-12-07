@@ -114,13 +114,13 @@ static SRWLOCK ui_hits_lock = SRWLOCK_INIT;
 static float (*ui_hits_rect)[4];   /* every one the UI gave: grown to fit, never shrunk */
 static uint32_t ui_hits_n, ui_hits_cap, ui_hits_w, ui_hits_h;
 static uint32_t ui_held;   /* the buttons whose press was the UI's: their release is its too (window-thread only) */
-static volatile LONG ui_waiting;   /* the UI has not answered a press it read yet (the renderer's word; set at the read) */
+static int ui_waiting;   /* the UI has not answered a press it read yet (ui_hits_lock: told with the rectangles that answer) */
 static int64_t ui_press_ns;   /* when the last press was given to the UI (hos_now_ns; window-thread only) */
 #define UI_ANSWER_NS 250000000LL   /* (a UI that has not answered in this long: a stalled one; clicks go on as before) */
 void hos_display_ui_hits(const float *rects, uint32_t n, uint32_t width, uint32_t height, uint32_t waiting) {
     if (!rects) n = 0;
-    InterlockedExchange(&ui_waiting, waiting != 0);
-    AcquireSRWLockExclusive(&ui_hits_lock);
+    AcquireSRWLockExclusive(&ui_hits_lock);   /* (the rectangles and the answer together: a click sees both or neither) */
+    ui_waiting = waiting != 0;
     if (n > ui_hits_cap) {   /* (all of them, however many windows the mods have open: none dropped) */
         void *grown = realloc(ui_hits_rect, (size_t)n * sizeof *ui_hits_rect);
         if (grown) ui_hits_rect = (float (*)[4])grown, ui_hits_cap = n;
@@ -131,21 +131,20 @@ void hos_display_ui_hits(const float *rects, uint32_t n, uint32_t width, uint32_
     ui_hits_n = n, ui_hits_w = width, ui_hits_h = height;
     ReleaseSRWLockExclusive(&ui_hits_lock);
 }
-/* the renderer's read of the UI's pointer: a press it takes waits for the UI's answer */
+/* the renderer's read of the UI's pointer: a press it takes waits for the UI's answer, from the same step (a click
+   between the read and the mark sees it unread or waiting, never neither) */
 int hos_mouse_pointer(MkwVkPointer *out) {
+    AcquireSRWLockExclusive(&ui_hits_lock);
     const int active = hos_pointer_take(&pointer, out);
-    if (active && out->pressed) InterlockedExchange(&ui_waiting, 1);   /* (until the renderer says the UI answered it) */
+    if (active && out->pressed) ui_waiting = 1;   /* (until the renderer says the UI answered it) */
+    ReleaseSRWLockExclusive(&ui_hits_lock);
     return active;
 }
-/* a left click that misses the UI's rectangles is still its, not the camera's, while its answer to a press is due (as on
-   Windows, host/display.c) */
-static int ui_answer_due(void) {
-    return !mouse_captured && hos_now_ns() - ui_press_ns < UI_ANSWER_NS &&
-           (ui_waiting || hos_pointer_pending_press(&pointer));
-}
 /* the UI owns a press or the wheel at the window's point (x, y) (SDL's window coordinates): the Insert menu is open, or it is
-   over one of its windows with the mouse free */
-static int ui_owns(float x, float y) {
+   over one of its windows with the mouse free; `due`, when asked: a left click there that misses is still its, its answer
+   to a press it was given to come (as on Windows, host/display.c's ui_hit). One snapshot of both */
+static int ui_owns(float x, float y, int *due) {
+    if (due) *due = 0;
     if (menu_open) return 1;
     if (mouse_captured) return 0;
     int ww = 0, wh = 0, hit = 0;
@@ -157,6 +156,8 @@ static int ui_owns(float x, float y) {
         const float *r = ui_hits_rect[i];
         hit = px >= r[0] && px < r[2] && py >= r[1] && py < r[3];
     }
+    if (due && !hit)
+        *due = hos_now_ns() - ui_press_ns < UI_ANSWER_NS && (ui_waiting || hos_pointer_pending_press(&pointer));
     ReleaseSRWLockShared(&ui_hits_lock);
     return hit;
 }
@@ -1230,8 +1231,9 @@ void hos_display_loop(void) {
                     gm_mouse_used();
                     /* (the menu's click, or a UI window's at its point; the side buttons stay their controls' outside the
                        menu, as on Windows) */
-                    if (menu_open || (!(bit & (HOS_MOUSE_X1 | HOS_MOUSE_X2)) && ui_owns(e.x, e.y)) ||
-                        (bit == HOS_MOUSE_LEFT && ui_answer_due())) {   /* (the UI's answer to its last click not in yet) */
+                    int due = 0;   /* (one look: the UI's rectangles and its answer as they were together) */
+                    if (menu_open || (!(bit & (HOS_MOUSE_X1 | HOS_MOUSE_X2)) && ui_owns(e.x, e.y, &due)) ||
+                        (bit == HOS_MOUSE_LEFT && due)) {   /* (the UI's answer to its last click not in yet) */
                         ui_held |= bit;
                         ui_press_ns = hos_now_ns();
                         pointer_publish_at(e.x, e.y, bit, 0);
@@ -1250,7 +1252,7 @@ void hos_display_loop(void) {
                 case HOS_SDL_EV_MOUSE_WHEEL:   /* (the UI's over one of its windows, at the point it turned: the event's
                                                     own where the SDL gives it, else the one the events had reached) */
                     if (e.at) ptr_ev_x = e.x, ptr_ev_y = e.y;
-                    if (ui_owns(ptr_ev_x, ptr_ev_y)) pointer_publish_at(ptr_ev_x, ptr_ev_y, 0, (int)(e.wheel * 120));
+                    if (ui_owns(ptr_ev_x, ptr_ev_y, NULL)) pointer_publish_at(ptr_ev_x, ptr_ev_y, 0, (int)(e.wheel * 120));
                     break;
                 case HOS_SDL_EV_MOUSE_MOTION:
                     ptr_ev_x = e.x, ptr_ev_y = e.y;

@@ -189,9 +189,8 @@ static int gm_cursor_shown(void) { return cursor_shown; }
 static void __attribute__((unused)) gm_idle_tick(HWND w) { (void)w; }   /* (the idle delay's rule: tests/test_cursor_hidden_in_play.py) */
 static void game_menu_press(LPARAM lp, LONG bit) { (void)lp; (void)bit; unexpected(); }
 /* (where a click is the UI's, and a release that goes with its press: host/display.c; never asked here either) */
-static int ui_owns(HWND w, LPARAM lp) { (void)w; (void)lp; unexpected(); return 0; }
-static int ui_owns_at(HWND w, POINT at) { (void)w; (void)at; unexpected(); return 0; }
-static int ui_answer_due(void) { unexpected(); return 0; }
+static int ui_owns(HWND w, LPARAM lp, int *due) { (void)w; (void)lp; (void)due; unexpected(); return 0; }
+static int ui_owns_at(HWND w, POINT at, int *due) { (void)w; (void)at; (void)due; unexpected(); return 0; }
 static void pointer_update_to(HWND w, uint32_t pressed, uint32_t released, int wheel, int to_ui) {
     (void)w; (void)pressed; (void)released; (void)wheel; (void)to_ui; unexpected();
 }

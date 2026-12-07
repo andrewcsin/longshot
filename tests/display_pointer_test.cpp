@@ -433,6 +433,9 @@ int main() {
     // and a press's release goes with it, latched: a tap between two reads is both edges.
     const float drawn[4] = {20, 30, 220, 130};   // (a window, in the picture's pixels: 1280 x 720 as the client area)
     MkwUiOutput told{};told.hits = drawn;told.nhits = 1;
+    // (the window with the input's focus: its frame and the whole picture, Core::hits_now's)
+    const float focus_rects[8] = {20, 30, 220, 130, -3.4e38f, -3.4e38f, 3.4e38f, 3.4e38f};
+    MkwUiOutput focused{};focused.hits = focus_rects;focused.nhits = 2;
     vkui::table.version = 99;vkui::table.ui_hits = win::hos_display_ui_hits;
     TELL_HITS(told, 1280, 720, false);
     hos_pointer_reset(&win::pointer);hos_pointer_reset(&win::game_pointer);
@@ -523,6 +526,12 @@ int main() {
     TELL_HITS(told, 1280, 720, true);
     win::left_event(win::hwnd,MAKELPARAM(400,300));win::button_event(win::hwnd,WM_LBUTTONUP,0,MAKELPARAM(400,300));
     CHECK(!win::mouse_captured && win::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && out.x==400);
+    // (the answer that gives the window the focus, its whole-picture rectangle told with it in one step: the next click
+    //  on the scene is the UI's by that rectangle, nothing waiting; once the focus went, the camera's)
+    TELL_HITS(focused, 1280, 720, false);
+    win::left_event(win::hwnd,MAKELPARAM(400,300));win::button_event(win::hwnd,WM_LBUTTONUP,0,MAKELPARAM(400,300));
+    CHECK(!win::mouse_captured && win::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && out.x==400);
+    TELL_HITS(focused, 1280, 720, true);
     TELL_HITS(told, 1280, 720, false);   // (answered)
     win::left_event(win::hwnd,MAKELPARAM(400,300));CHECK(win::mouse_captured);
     win::button_event(win::hwnd,WM_LBUTTONUP,0,MAKELPARAM(400,300));win::mouse_capture(win::hwnd,0);
@@ -557,7 +566,10 @@ int main() {
     CHECK(sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT);
     sdl::down(400,300);sdl::up(400,300);
     CHECK(!sdl::mouse_captured && sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && out.x==400);
-    sdl::hos_display_ui_hits(UI_HITS_ARGS(drawn,1,1280,720,0));   // (answered)
+    sdl::hos_display_ui_hits(UI_HITS_ARGS(focus_rects,2,1280,720,0));   // (the answer bringing the focus' whole picture)
+    sdl::down(400,300);sdl::up(400,300);
+    CHECK(!sdl::mouse_captured && sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT && out.x==400);
+    sdl::hos_display_ui_hits(UI_HITS_ARGS(drawn,1,1280,720,0));   // (answered: the focus gone)
     sdl::down(400,300);sdl::up(400,300);CHECK(sdl::mouse_captured);
     sdl::mouse_capture(0);sdl::ptr_held=0;
     sdl::down(40,50);sdl::up(40,50);CHECK(sdl::hos_mouse_pointer(&out) && out.pressed==HOS_MOUSE_LEFT);

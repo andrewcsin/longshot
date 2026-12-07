@@ -679,6 +679,46 @@ fn the_wheel_scrolls_the_list_it_turned_over_though_the_pointer_pressed_elsewher
     assert!(v.core.scroll_of((1, 2)).1 <= 0.0, "at the button: {:?}", v.core.scroll_of((1, 2)));
 }
 
+/// Two windows overlapping: the wheel turned over the front one's list, then, in the same present, a click on the part
+/// of the rear one that shows raises it over the list. The notch scrolls the list it turned over, looked up before the
+/// click.
+#[test]
+fn the_wheel_scrolls_the_front_windows_list_though_a_click_raises_the_rear_one_in_the_same_present() {
+    let mut u = Ui::new();
+    let mut b = vec![
+        json!(["create", 1, "Window", {"title": "Rear", "x": 100, "y": 100, "width": 600, "height": 400}]),
+        json!(["mount", 1, "window", null]),
+        json!(["create", 50, "Window", {"title": "Front", "x": 150, "y": 150, "width": 300}]),
+        json!(["style", 1, {"size": {"height": 60}, "flexShrink": 0}]),
+        json!(["style", 2, {"size": {"height": 130}}]),
+        json!(["create", 2, "Scroll", {"style": 2}]),
+        json!(["insert", 50, 2, 0]),
+    ];
+    for i in 0..6 {
+        b.push(json!(["create", 10 + i, "Pressable", {"style": 1}]));
+        b.push(json!(["insert", 2, 10 + i, 0]));
+    }
+    b.push(json!(["mount", 50, "window", null]));
+    u.commit(Value::Array(b));
+    u.tick(&Input::default());
+    let list = middle(u.core.hit((1, 2)).unwrap().rect);
+    let rear = u.core.window_frame((1, 1)).unwrap();
+    assert_eq!(u.core.window_at(list), Some((1, 50)), "the front window over the list");
+    let shown = [rear[2] - 10.0, rear[3] - 10.0]; // (the rear window's foot, past the front one)
+    assert_eq!(u.core.window_at(shown), Some((1, 1)));
+    u.tick(&Input {
+        pointer: shown,
+        pressed: button::LEFT,
+        buttons: button::LEFT,
+        wheel: [0.0, -1.0],
+        wheel_at: Some(list),
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    });
+    assert_eq!(u.core.window_at(list), Some((1, 1)), "the click raised the rear window over the list");
+    assert!(u.core.scroll_of((1, 2)).1 > 0.0, "the list scrolled: {:?}", u.core.scroll_of((1, 2)));
+}
+
 /// The output names the newest input it answers: the renderer knows a press it handed in was ticked.
 #[test]
 fn the_output_says_the_newest_input_it_answers() {

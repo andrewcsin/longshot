@@ -38,12 +38,12 @@ def sources():
     loop = sdl[sdl.index("void hos_display_loop(void) {"):]   # (the game window's events, not a pop-out window's)
     down = loop[loop.index("case HOS_SDL_EV_MOUSE_DOWN:"):]
     down = down[:down.index("break;")]
-    if ("if (menu_open || (!(bit & (HOS_MOUSE_X1 | HOS_MOUSE_X2)) && ui_owns(e.x, e.y)) ||" not in down
+    if ("if (menu_open || (!(bit & (HOS_MOUSE_X1 | HOS_MOUSE_X2)) && ui_owns(e.x, e.y, &due)) ||" not in down
             or "} else if (renderer && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) mouse_capture(1);" not in down):
         raise SystemExit("display_sdl.c: a click with the menu open captures the mouse")
     down = win[win.index("case WM_LBUTTONDOWN:"):]
     down = down[:down.index("return 0;")]
-    if ("if (ui_owns(w, lp))" not in down or "static int ui_owns_at(HWND w, POINT at) {\n    RECT rc;\n    return menu_open ||" not in win
+    if ("if (ui_owns(w, lp, &due))" not in down or "static int ui_owns_at(HWND w, POINT at, int *due) {\n    RECT rc;\n    if (due) *due = 0;\n    return menu_open ||" not in win
             or "else if (renderer && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) mouse_capture(w, 1);" not in down):
         raise SystemExit("display.c: a click with the menu open captures the mouse")
 

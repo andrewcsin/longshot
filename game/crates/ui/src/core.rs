@@ -3697,6 +3697,17 @@ impl Core {
         self.hover = hover;
         self.help_over = self.help_at(inp, over_window);
         self.canvas_pointer(inp, over_window);
+        // (the wheel scrolls what it turned over: a move or a press since, in this present or one the thread took with it,
+        //  does not carry it elsewhere; looked up before this present's press, which may raise another window over it)
+        let wp = inp.wheel_point();
+        let wheel_window = if wp == p { over_window } else { self.window_at(wp) };
+        let wheel_to = if inp.wheel[1] != 0.0 && !took_wheel {
+            wheel_window
+                .and_then(|w| self.top_hit(w, wp, &|h| matches!(h.kind, Kind::Scroll | Kind::List)))
+                .map(|h| (h.serial, h.id))
+        } else {
+            None
+        };
         self.drag_to(p);
         if inp.pressed & button::LEFT != 0 && !took_press {
             self.left_press(inp, over_window);
@@ -3704,16 +3715,8 @@ impl Core {
         if inp.released & button::LEFT != 0 {
             self.left_release(p);
         }
-        // (the wheel scrolls what it turned over: a move or a press since, in this present or one the thread took with it,
-        //  does not carry it elsewhere)
-        let wp = inp.wheel_point();
-        let wheel_window = if wp == p { over_window } else { self.window_at(wp) };
-        if inp.wheel[1] != 0.0
-            && !took_wheel
-            && let Some(w) = wheel_window
-            && let Some(h) = self.top_hit(w, wp, &|h| matches!(h.kind, Kind::Scroll | Kind::List))
-        {
-            self.scroll_by((h.serial, h.id), -inp.wheel[1]);
+        if let Some(k) = wheel_to {
+            self.scroll_by(k, -inp.wheel[1]);
         }
         // (the keys and the controller: only for the window with the focus)
         let Some(w) = self.window_focus else { return };

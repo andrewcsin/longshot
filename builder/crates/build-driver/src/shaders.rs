@@ -436,12 +436,11 @@ fn gpu_settings(game: &Path, profile: Option<&Path>) -> (usize, String) {
         if path.extension().is_some_and(|ext| ext == "toml") {
             if let Ok(doc) = text.parse::<toml::Table>() {
                 for table in doc.values().filter_map(toml::Value::as_table) {
-                    if let Some(value) = table.get("gpu_device") {
-                        if let Some(n) = value.as_integer().or_else(|| value.as_str()?.trim().parse().ok())
-                            && n >= 0
-                        {
-                            menu = n.min(i64::from(i32::MAX)) as usize;
-                        }
+                    if let Some(value) = table.get("gpu_device")
+                        && let Some(n) = value.as_integer().or_else(|| value.as_str()?.trim().parse().ok())
+                        && n >= 0
+                    {
+                        menu = n.min(i64::from(i32::MAX)) as usize;
                     }
                     if let Some(value) = table.get("gpu_device_id").and_then(toml::Value::as_str) {
                         card = value.to_owned();

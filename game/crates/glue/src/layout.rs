@@ -9,6 +9,18 @@ pub const MATRIX_QUAT_COPY: u64 = 0x804f_8990;
 /// QsTransform point entry.
 pub const QS_POINT: u64 = 0x8017_1890;
 
+// The routines' code, in bytes: the lift's function table (its gen/functions.txt, `<entry> <instructions> <unit>`)
+// gives each entry's instruction count, four bytes each. Each routine is a leaf that calls nothing (the leaves' SPEC),
+// so a piece's code is its routine alone.
+/// The box transform's code (143 instructions).
+pub const BOX_TRANSFORM_CODE: u64 = 143 * 4;
+/// The first matrix-to-quaternion entry's code (67 instructions).
+pub const MATRIX_QUAT_CODE: u64 = 67 * 4;
+/// The second matrix-to-quaternion entry's code (67 instructions).
+pub const MATRIX_QUAT_COPY_CODE: u64 = 67 * 4;
+/// The QsTransform point entry's code (36 instructions).
+pub const QS_POINT_CODE: u64 = 36 * 4;
+
 pub const ARG_0: usize = 0;
 pub const ARG_1: usize = 1;
 pub const ARG_2: usize = 2;

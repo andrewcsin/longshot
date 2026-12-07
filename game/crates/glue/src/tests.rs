@@ -35,7 +35,16 @@ fn setup(value: &str) -> Test {
     MODE.store(UNREAD, std::sync::atomic::Ordering::Relaxed);
     stats::reset();
     crate::damping::reset_report();
+    // (a build whose patches write none of the leaves' code: each test that wants another sets it)
+    host_sys::info::set_exefs_writes(Some(vec![]));
+    forget_code();
     Test { _lock: lock }
+}
+
+fn forget_code() {
+    for code in [&leaves::BOX_CODE, &leaves::MATRIX_CODE, &leaves::MATRIX_COPY_CODE, &leaves::POINT_CODE] {
+        code.forget();
+    }
 }
 
 fn map() {
@@ -115,6 +124,72 @@ fn each_entry_answers_and_declines() {
     let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
     assert!(lines.contains("matrix-quat: calls 4, answered 2, declined 2"), "{lines}");
     assert!(lines.contains("guest range call: calls 2"), "{lines}");
+}
+
+#[test]
+fn patched_or_unknown_code_runs_translated() {
+    let _lock = setup("1");
+    map();
+    for (site, entry, code, args, input, expected) in [
+        (
+            "glue.boxTransform",
+            BOX_TRANSFORM,
+            BOX_TRANSFORM_CODE,
+            [TRANSFORM, INPUT, OUT],
+            EMPTY_BOX.to_vec(),
+            EMPTY_BOX.to_vec(),
+        ),
+        ("glue.matrixQuat", MATRIX_QUAT, MATRIX_QUAT_CODE, [OUT, TRANSFORM, 0], IDENTITY.to_vec(), UNIT_QUAT.to_vec()),
+    ] {
+        let at = if entry == BOX_TRANSFORM { INPUT } else { TRANSFORM };
+        let end = entry + code;
+        for (writes, answers) in [
+            (Some(vec![(end - 1, end)]), false),
+            (None, false),
+            (Some(vec![(end, end + 1)]), true),
+            (Some(vec![]), true),
+        ] {
+            fake::write(at, &bytes(input.iter().copied()));
+            fake::write(OUT, &[0xa5; BOX_BYTES]);
+            let marks = fake::marks().len();
+            host_sys::info::set_exefs_writes(writes.clone());
+            forget_code();
+            assert_eq!(run(site, &mut context(args, true)), i32::from(answers), "{site} {writes:x?}");
+            if answers {
+                assert_eq!(fake::read(OUT, 4 * expected.len()), bytes(expected.iter().copied()), "{site}");
+            } else {
+                assert_eq!(fake::read(OUT, BOX_BYTES), [0xa5; BOX_BYTES], "{site} {writes:x?}");
+                assert_eq!(fake::marks().len(), marks, "{site} {writes:x?}");
+            }
+        }
+    }
+    end();
+    let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join(
+        "
+",
+    );
+    assert!(lines.contains("box-transform: calls 4, answered 2, declined 2"), "{lines}");
+    assert!(lines.contains("matrix-quat: calls 4, answered 2, declined 2"), "{lines}");
+    assert!(lines.contains("patched or unknown code call: calls 2"), "{lines}");
+}
+
+#[test]
+fn check_mode_leaves_patched_code_to_the_translation() {
+    let _lock = setup("check");
+    map();
+    fake::write(TRANSFORM, &bytes(IDENTITY));
+    fake::write(OUT, &[0xa5; VECTOR_BYTES]);
+    host_sys::info::set_exefs_writes(Some(vec![(MATRIX_QUAT, MATRIX_QUAT + 1)]));
+    // (no lifted function is added: a call that went on to compare would fail to run it)
+    assert_eq!(run("glue.matrixQuat", &mut context([OUT, TRANSFORM, 0], true)), 0);
+    assert_eq!(fake::read(OUT, VECTOR_BYTES), [0xa5; VECTOR_BYTES]);
+    end();
+    let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join(
+        "
+",
+    );
+    assert!(lines.contains("patched or unknown code"), "{lines}");
+    assert!(!lines.contains("check unavailable"), "{lines}");
 }
 
 #[test]

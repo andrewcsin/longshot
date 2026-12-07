@@ -11,9 +11,10 @@ remain buildable for offline tests.
 - `HOS_NATIVE_GLUE=check` runs both implementations and keeps the lifted result. It logs the first mismatch
   at each entry and counts all mismatches. The shutdown summary includes calls answered and declines by reason.
 
-The builder refuses an ExeFS patch that touches a site's point, jump target, signature or guards. A patch elsewhere in a
-replaced routine can still apply. Its instructions run when the lift reaches them. Set `HOS_NATIVE_GLUE=0` when a patch
-needs every call to run.
+Patched code runs translated (native-hook's README): each entry answers only while the build's `exefs_ranges.txt` says
+no ExeFS patch writes a byte of its routine (each a leaf, so its code is that one routine; `src/layout.rs` gives the
+lengths and where they come from). Patched, or an older build with no ranges: every call runs lifted and is counted as
+declined, "patched or unknown code". It asks once, on the entry's first call.
 
 The engine installs the normal leaf callbacks directly in their slots. With `HOS_FRAME_COST` enabled
 the dispatcher counts their hits and CPU time. Each receives the same guest registers as check mode.

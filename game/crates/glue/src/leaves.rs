@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use game_sites::SiteCx;
 use host_sys::{Ctx, mem::range_resolver};
 use native_hook::{
-    Regs,
+    Regs, Stock,
     check::{Part, seen_diff},
     mem::{hook_read, mark, overlaps},
     regs::{FPCR_NOT_PLAIN, FPSR_FLAGS, ctx},
@@ -18,15 +18,32 @@ use crate::{Piece, layout::*, native_enabled, stats, stats::Decline};
 enum Leaf {
     Box,
     Matrix,
+    MatrixCopy,
     Point,
 }
+
+// Each entry's code (layout.rs: where the lengths come from). An entry answers only while no ExeFS patch of the build
+// writes a byte of it; patched or unknown code runs translated (native-hook's README, "Patched code runs translated").
+pub(crate) static BOX_CODE: Stock = Stock::new(&[(BOX_TRANSFORM, BOX_TRANSFORM_CODE)]);
+pub(crate) static MATRIX_CODE: Stock = Stock::new(&[(MATRIX_QUAT, MATRIX_QUAT_CODE)]);
+pub(crate) static MATRIX_COPY_CODE: Stock = Stock::new(&[(MATRIX_QUAT_COPY, MATRIX_QUAT_COPY_CODE)]);
+pub(crate) static POINT_CODE: Stock = Stock::new(&[(QS_POINT, QS_POINT_CODE)]);
 
 impl Leaf {
     fn piece(self) -> Piece {
         match self {
             Self::Box => Piece::Box,
-            Self::Matrix => Piece::MatrixQuat,
+            Self::Matrix | Self::MatrixCopy => Piece::MatrixQuat,
             Self::Point => Piece::QsPoint,
+        }
+    }
+
+    fn code(self) -> &'static Stock {
+        match self {
+            Self::Box => &BOX_CODE,
+            Self::Matrix => &MATRIX_CODE,
+            Self::MatrixCopy => &MATRIX_COPY_CODE,
+            Self::Point => &POINT_CODE,
         }
     }
 }
@@ -97,6 +114,11 @@ pub(crate) unsafe extern "C" fn matrix_quat<const AB: bool>(raw: *mut Ctx) -> i3
     native::<AB>(unsafe { &*raw }, Leaf::Matrix)
 }
 
+pub(crate) unsafe extern "C" fn matrix_quat_copy<const AB: bool>(raw: *mut Ctx) -> i32 {
+    // SAFETY: the engine site passes the current guest thread's live context.
+    native::<AB>(unsafe { &*raw }, Leaf::MatrixCopy)
+}
+
 pub(crate) unsafe extern "C" fn qs_point<const AB: bool>(raw: *mut Ctx) -> i32 {
     // SAFETY: the engine site passes the current guest thread's live context.
     native::<AB>(unsafe { &*raw }, Leaf::Point)
@@ -114,7 +136,7 @@ pub(crate) fn check_matrix_quat(cx: &mut SiteCx<'_, '_>) -> i32 {
 
 pub(crate) fn check_matrix_quat_copy(cx: &mut SiteCx<'_, '_>) -> i32 {
     static REPORTED: AtomicBool = AtomicBool::new(false);
-    check(cx, Leaf::Matrix, MATRIX_QUAT_COPY, &REPORTED)
+    check(cx, Leaf::MatrixCopy, MATRIX_QUAT_COPY, &REPORTED)
 }
 
 pub(crate) fn check_qs_point(cx: &mut SiteCx<'_, '_>) -> i32 {
@@ -128,6 +150,9 @@ fn native<const AB: bool>(raw: &Ctx, leaf: Leaf) -> i32 {
         return 0;
     }
     let piece = leaf.piece();
+    if !leaf.code().is_stock() {
+        return decline(piece, Decline::Patched);
+    }
     let call = match Call::read(raw, leaf) {
         Ok(call) => call,
         Err(why) => return decline(piece, why),
@@ -152,6 +177,9 @@ fn check(cx: &mut SiteCx<'_, '_>, leaf: Leaf, function: u64, reported: &AtomicBo
         return 0;
     }
     let piece = leaf.piece();
+    if !leaf.code().is_stock() {
+        return decline(piece, Decline::Patched);
+    }
     // SAFETY: this is the current thread's live context, borrowed only while reading the arguments.
     let call = Call::read(unsafe { &*ctx(cx) }, leaf);
     match call {
@@ -207,7 +235,7 @@ impl Call {
         }
         let (addr, len) = match leaf {
             Leaf::Box => (raw.x[ARG_2], BOX_BYTES),
-            Leaf::Matrix | Leaf::Point => (raw.x[ARG_0], VECTOR_BYTES),
+            Leaf::Matrix | Leaf::MatrixCopy | Leaf::Point => (raw.x[ARG_0], VECTOR_BYTES),
         };
         let resolve = range_resolver();
         let out = resolve(addr, len as u64).ok_or(Decline::Range)?.as_ptr();
@@ -230,7 +258,7 @@ impl Call {
                 };
                 Input::Box { transform, bounds, bounds_addr, half, bias }
             }
-            Leaf::Matrix => Input::Matrix(read(raw.x[ARG_1], MATRIX_BYTES)?),
+            Leaf::Matrix | Leaf::MatrixCopy => Input::Matrix(read(raw.x[ARG_1], MATRIX_BYTES)?),
             Leaf::Point => Input::Point {
                 transform: read(raw.x[ARG_1], QS_TRANSFORM_BYTES)?,
                 point: read(raw.x[ARG_2], VECTOR_BYTES as u64)?,

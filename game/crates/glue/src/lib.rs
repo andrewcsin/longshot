@@ -88,8 +88,8 @@ const GROUPS: &[Group] = &[
                 // The copy's lift is faster than its hook in the final release harness.
                 wired: false,
                 name: "glue.matrixQuatCopy",
-                on: Handler::C(leaves::matrix_quat::<false>),
-                ab: Handler::C(leaves::matrix_quat::<true>),
+                on: Handler::C(leaves::matrix_quat_copy::<false>),
+                ab: Handler::C(leaves::matrix_quat_copy::<true>),
                 check: leaves::check_matrix_quat_copy,
             },
         ],

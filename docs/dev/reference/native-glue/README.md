@@ -85,5 +85,7 @@ declines when an array or its settings span overlaps the damping frame or the re
 ## ExeFS patches
 
 The builder protects sites, jump targets, guards, and signatures. A patch elsewhere in a replaced routine
-can apply, and a native leaf may bypass the patched instructions on an answered call.
+can apply, so a leaf answers only while the build's `exefs_ranges.txt` says no patch writes a byte of its
+routine (`game/crates/native-hook/README.md`, "Patched code runs translated"). A patched routine, or a build
+with no ranges, runs translated on every call, counted as declined ("patched or unknown code").
 `HOS_NATIVE_GLUE=0` runs the translated code for every call.

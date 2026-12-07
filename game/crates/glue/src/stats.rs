@@ -19,10 +19,11 @@ pub(crate) enum Decline {
     Alias,
     Narrow,
     UnitValue,
+    Patched,
 }
 
 impl Decline {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::FloatControl,
         Self::Range,
         Self::Image,
@@ -32,6 +33,7 @@ impl Decline {
         Self::Alias,
         Self::Narrow,
         Self::UnitValue,
+        Self::Patched,
     ];
 
     fn why(self) -> Why {
@@ -45,6 +47,7 @@ impl Decline {
             Self::Alias => "overlapping records or stack",
             Self::Narrow => "flush-to-zero rounding boundary",
             Self::UnitValue => "damping unit value differs from one",
+            Self::Patched => "patched or unknown code",
         };
         let cls = if matches!(self, Self::Kernel | Self::Narrow) { Class::Kernel } else { Class::Call };
         Why { what, cls }

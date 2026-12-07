@@ -422,6 +422,38 @@ flag({ id: "Sung", kind: "bool", bind: "ocarina.sung" });"#,
 }
 
 #[test]
+fn boolexp_flags_and_enum_values_by_name() {
+    let s = a_mod(
+        "exps",
+        r#"import { flags, update } from "longshot/game";
+import log from "longshot/log";
+update.on(() => log.info(`exp ${flags.evaluate("Door_IsAfter_Step01_Exp")} ${flags.enumValue("Step_Door")}`));"#,
+        r#"export default {
+  "exps": async (game, assert) => {
+    game.setGameDataList({
+      enums: { Step_Door: ["NotReady", "Ready", "Step01", "Complete"] },
+      boolExps: {
+        Door_IsAfter_Step01_Exp: [[12, "Step_Door"], [2, "Step01"], [0, "Door_Locked"], [5], [3]],
+        Door_IsBefore_Exp: [[11, "Step_Door"], [2, "Ready"]],
+        Odd_Exp: [[13, "Count"], [16, 0]],
+      },
+    });
+    game.enterMap("test-field").setFlag("Step_Door", "Ready", { kind: "enum" }).setFlag("Door_Locked", false, { kind: "bool" });
+    await game.frames(1);
+    game.setFlag("Step_Door", "Complete", { kind: "enum" });
+    await game.frames(1);
+    game.setFlag("Door_Locked", true, { kind: "bool" });
+    await game.frames(1);
+    const said = game.logs.map((l) => l.text).filter((t) => t.startsWith("exp "));
+    assert.deepEqual(said.slice(-3), ["exp false Ready", "exp true Complete", "exp false Complete"]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "exps").status, Status::Passed, "{r:#?}");
+}
+
+#[test]
 fn flags_settings_and_the_ui_as_the_mod_wrote_it() {
     let s = a_mod(
         "ui",
@@ -576,6 +608,82 @@ mount(jsx(Show, {}), { surface: "hud", region: "top-left" });"#,
     );
     let r = run_dir(&s, None);
     assert_eq!(status_of(&r, "useHost").status, Status::Passed, "{r:#?}");
+}
+
+/// The kit's Section (`longshot/ui/kit`) cuts its rows to their height as the mod last heard it (#3229): it follows
+/// a row taken away and put back; its rows shorter, then as tall again, at two presents before the mod's next frame
+/// (a row's `hover` style; the mod hears both sizes in one batch of events), it is as tall as its rows again, its last
+/// row shown whole; and one made shut opens to its rows' height. (In the menu, rows mounted and unmounted above
+/// Sharpness, the last row of its section, as the Upscaler changed.)
+#[test]
+fn a_section_whose_rows_shrink_and_grow_back_between_two_frames_of_the_mod_shows_its_last_row_whole() {
+    let s = a_mod(
+        "section-two-sizes",
+        r#"import { Pressable, Text, mount, styles, useState } from "longshot/ui";
+import { Column, Section } from "longshot/ui/kit";
+import { jsx } from "longshot/ui/jsx-runtime";
+const st = styles({ row: { size: { height: 40 }, hover: { size: { height: 30 } } } });
+const row = (label, onPress) =>
+  jsx(Pressable, { style: st.row, label, onPress, children: jsx(Text, { children: label }) }, label);
+// (First pressed takes Middle away, pressed again puts it back: rows unmounted and mounted, as the Upscaler's are)
+function Rows() {
+  const [gone, setGone] = useState(false);
+  const rows = [row("First", () => setGone(!gone)), gone ? null : row("Middle"), row("Last")];
+  return jsx(Section, { title: "Rows", children: rows });
+}
+mount(jsx(Column, { children: [
+  jsx(Rows, {}, "rows"),
+  jsx(Section, { title: "Later", id: "later", shut: true, children: [row("Hidden")] }, "later"),
+] }), { surface: "settings" });"#,
+        r#"export default {
+  "its last row whole": async (game, assert) => {
+    game.ui.host("local/t");
+    await game.frames(10);
+    // (the section: its title, then the box that cuts its rows to their height, the rows' box in it)
+    const node = (id) => game.ui.nodes().find((n) => n.id === id);
+    // (a section's title, then the box that cuts its rows to their height, the rows' box in it)
+    const cutOf = (label) => {
+      const title = game.ui.find({ kind: "Pressable", label });
+      const kids = node(title.parent).children;
+      return kids.slice(kids.findIndex((k) => k.id === title.id) + 1).find((k) => k.kind === "Box");
+    };
+    const height = (id) => game.ui.layout(node(id)).height;
+    const cut = cutOf("Rows"), rows = cut.children[0].id, tall = height(rows);
+    const first = game.ui.find({ kind: "Pressable", label: "First" });
+    assert.equal(height(cut.id), tall, "opened: as tall as its rows");
+    // (a row taken away, then put back: followed)
+    game.ui.press(first);
+    await game.frames(30);
+    const short = height(rows);
+    assert.ok(short < tall, `a row fewer: ${short} of ${tall}`);
+    assert.equal(height(cut.id), short, `as short as its rows: ${height(cut.id)} of ${short}`);
+    game.ui.press(first);
+    await game.frames(30);
+    assert.equal(height(cut.id), tall, `as tall as its rows after: ${height(cut.id)} of ${tall}`);
+    game.ui.hover(null);
+    await game.frames(5);
+    // (two presents, no frame of the mod's between: the first row hovered, then not)
+    game.ui.hover(first);
+    const between = height(rows);
+    game.ui.hover(null);
+    assert.ok(between < tall && height(rows) === tall, `the rows shorter, then as tall again: ${tall} ${between} ${height(rows)}`);
+    await game.frames(30);
+    assert.equal(height(cut.id), tall, `as tall as its rows again: ${height(cut.id)} of ${tall}`);
+    const last = game.ui.layout(game.ui.find({ kind: "Pressable", label: "Last" })), box = game.ui.layout(node(cut.id));
+    assert.ok(last.y + last.height <= box.y + box.height + 0.5, `the last row inside: ${JSON.stringify([last, box])}`);
+    // (made shut: no rows; opened: as tall as its rows)
+    game.ui.press(game.ui.find({ kind: "Pressable", label: "Later" }));
+    await game.frames(30);
+    const later = cutOf("Later");
+    assert.ok(later.children.length === 1 && height(later.children[0].id) > 0, "opened: its rows there");
+    assert.equal(height(later.id), height(later.children[0].id), "opened: as tall as its rows");
+  },
+};"#,
+    );
+    // (a settings page needs ui.settings)
+    s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace(r#""ui.hud"]"#, r#""ui.hud", "ui.settings"]"#)));
+    let r = run_dir(&s, None);
+    assert_eq!(status_of(&r, "its last row whole").status, Status::Passed, "{r:#?}");
 }
 
 #[test]
@@ -800,6 +908,12 @@ fn skip_title_passes_its_tests() {
         r.tests.iter().filter(|t| t.status.failed()).map(|t| format!("{}: {}", t.name, t.message)).collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
     assert!(r.counts().0 >= 4, "its tests ran: {:?}", r.counts());
+}
+
+/// Controller speaker (`game/mods/controller-speaker`) passes its own tests on the fake game.
+#[test]
+fn controller_speaker_passes_its_tests() {
+    system_mod_passes_its_tests("controller-speaker");
 }
 
 /// The test of a made-up mod (`dir`'s mod.toml and src/main.js beside its other files) run alone: it must pass.
@@ -1347,4 +1461,144 @@ stopping.on((e) => log.info("needs " + e.reason + " " + e.mod));"#,
     for name in ["turnOff: stopping to the mod and its dependent, then both stop", "stop(): no stopping"] {
         assert_eq!(status_of(&r, name).status, Status::Passed, "{name}: {r:#?}");
     }
+}
+
+/// What a hit was dealt with and who dealt it, as the game records them: a damage rule for one kind of damage applies
+/// to that kind's hits alone, and `actors.damaged` names the kind and Link (his seed, his blow) or another (an
+/// Octorok's, a fall).
+#[test]
+fn a_hits_kind_of_damage_and_whether_link_dealt_it() {
+    let s = Scratch::new("hit-kind");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/k", "name": "K", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["actors.read", "state.write"], "multiplayer": "all",
+  "requires": ["rules.damageDealt.add", "actors.damaged"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import { damageDealt } from "longshot/rules";
+import actors from "longshot/actors";
+import log from "longshot/log";
+damageDealt.add({ scale: 2, where: { damageType: "slingshotBullet" } });
+actors.damaged.on((e) => log.info(`${e.sourceKind} ${e.damageType} ${e.amount}`));
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "a seed is doubled, a blow is not; each hit is named": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+    game.setActor("o", { type: "Enemy_Octorok", life: 20, maxLife: 20 });
+    await game.frames(2);
+    assert.throws(() => game.damage({ hit: 1, damageType: "é" }), /no kind of damage/);
+    assert.equal(game.damage({ target: "o", hit: 1, sourceKind: "player", damageType: "slingshotBullet" }).life, 18);
+    assert.equal(game.damage({ target: "o", hit: 1, sourceKind: "player", damageType: "smallWeapon" }).life, 17);
+    game.damage({ hit: 2, source: "o", damageType: "body" });
+    game.damage({ hit: 1, sourceKind: "other" });
+    await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text), [
+      "player slingshotBullet 2", "player smallWeapon 1", "other body 2", "other null 1",
+    ]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "a seed is doubled, a blow is not; each hit is named");
+    assert_eq!(t.status, Status::Passed, "{r:#?}");
+}
+
+/// A blocked hit reaches `actors.guarded` with the reaction the game gave it and whether Nayru's Love took it, for
+/// Link and an enemy alike, through the core's own reading at the guard site; a blocked hit is no `damaged` hit.
+#[test]
+fn a_blocked_hit_names_its_reaction_and_whether_nayrus_love_took_it() {
+    let s = Scratch::new("guarded");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/g", "name": "G", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["actors.read"], "multiplayer": "all",
+  "requires": ["actors.guarded"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import actors from "longshot/actors";
+import log from "longshot/log";
+actors.guarded.on((e) => log.info(`${e.type} ${e.reaction} ${e.nayrusLove}`));
+actors.damaged.on((e) => log.info(`damaged ${e.type}`));
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "each block is told once, with its reaction": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+    game.setActor("w", { type: "Enemy_Wolfos", life: 20, maxLife: 20 });
+    await game.frames(2);
+    assert.throws(() => game.guard({ reaction: "guard" }), /no reaction/);
+    game.guard({});
+    game.guard({ nayrusLove: true });
+    game.guard({ reaction: "knockedBack" });
+    game.guard({ target: "w", reaction: "staggered" });
+    await game.frames(1);
+    assert.deepEqual(game.logs.map((l) => l.text), [
+      "Player held false", "Player held true", "Player knockedBack false", "Enemy_Wolfos staggered false",
+    ]);
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "each block is told once, with its reaction");
+    assert_eq!(t.status, Status::Passed, "{r:#?}");
+}
+
+/// `actors.guarded` (order 32) fires after the frame's other events, as its order says: after `damaged` (11) and
+/// `songPlayed` (29) of the same frame.
+#[test]
+fn a_blocked_hit_is_told_after_the_frames_other_events() {
+    let s = Scratch::new("guarded-order");
+    s.write(
+        "mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/g", "name": "G", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["actors.read", "state.read"], "multiplayer": "all",
+  "requires": ["actors.guarded"] }"#,
+        ),
+    );
+    s.write(
+        "src/main.js",
+        r#"
+import actors from "longshot/actors";
+import { songPlayed } from "longshot/game";
+import log from "longshot/log";
+actors.guarded.on((e) => log.info(`guarded ${e.frame}`));
+actors.damaged.on((e) => log.info(`damaged ${e.frame}`));
+songPlayed.on((e) => log.info(`song ${e.frame}`));
+"#,
+    );
+    s.write(
+        "test/t.test.js",
+        r#"export default {
+  "in order": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ life: 12, maxLife: 12 });
+    game.setActor("w", { type: "Enemy_Wolfos", life: 20, maxLife: 20 });
+    await game.frames(2);
+    game.guard({});
+    game.playSong("sunsSong");
+    game.damage({ target: "w", hit: 2 });
+    await game.frames(1);
+    const told = game.logs.map((l) => l.text.split(" "));
+    assert.deepEqual(told.map((t) => t[0]), ["damaged", "song", "guarded"]);
+    assert.ok(told.every((t) => t[1] === told[0][1]), "the same frame");
+  },
+};"#,
+    );
+    let r = run_dir(&s, None);
+    let t = status_of(&r, "in order");
+    assert_eq!(t.status, Status::Passed, "{r:#?}");
 }

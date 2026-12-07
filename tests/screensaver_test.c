@@ -30,8 +30,8 @@ enum {
     VK_ESCAPE = 0x1b, VK_F1 = 0x70, VK_F10 = 0x79, VK_F11 = 0x7a, VK_RETURN = 0xd, HTCLIENT = 1,
     VK_SHIFT = 0x10, VK_CONTROL = 0x11, VK_MENU = 0x12,
     SC_SCREENSAVE = 0xf140, SCF_ISSECURE = 1, SPI_GETSCREENSAVESECURE = 0x76,
-    SC_CLOSE = 0xf060, SC_MONITORPOWER = 0xf170, SC_MAXIMIZE = 0xf030,
-    SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, RID_INPUT = 0x10000003,
+    SC_KEYMENU = 0xf100, SC_CLOSE = 0xf060, SC_MONITORPOWER = 0xf170, SC_MAXIMIZE = 0xf030,
+    SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SW_HIDE = 0, RID_INPUT = 0x10000003,
     RIM_TYPEMOUSE = 0, MOUSE_MOVE_ABSOLUTE = 1
 };
 typedef struct { LONG left, top, right, bottom; } RECT;
@@ -92,7 +92,17 @@ static UINT GetRawInputData(HRAWINPUT h, UINT command, void *data, UINT *size, U
 static LONG InterlockedExchangeAdd(volatile LONG *target, LONG value) {
     (void)target; (void)value; unexpected(); return 0;
 }
-static void mouse_capture(HWND w, int on) { (void)w; (void)on; unexpected(); }
+static int close_testing, close_seq[8], close_seq_len;
+enum { EV_RESTART = 1, EV_UNCAPTURE = 2, EV_HIDE = 3, EV_RX_CLOSE = 4, EV_EXIT = 5 };
+static void record_close_ev(int ev) {
+    CHECK("close sequence fits", close_seq_len < (int)(sizeof(close_seq) / sizeof(close_seq[0])));
+    close_seq[close_seq_len++] = ev;
+}
+static void mouse_capture(HWND w, int on) {
+    if (!close_testing) { (void)w; (void)on; unexpected(); return; }
+    CHECK("close releases capture on game window", w == game && on == 0);
+    record_close_ev(EV_UNCAPTURE);
+}
 static void set_fullscreen(HWND w, int on) { (void)w; (void)on; unexpected(); }
 static BOOL SetWindowPos(HWND w, HWND after, int x, int y, int width, int height, UINT flags) {
     (void)w; (void)after; (void)x; (void)y; (void)width; (void)height; (void)flags; unexpected(); return FALSE;
@@ -104,9 +114,24 @@ static void cursor_shape_now(HWND w) { (void)w; unexpected(); }
 static void gm_focus_changed(int focused) { (void)focused; }   /* (the focus messages: the idle cursor's rule, test_cursor_hidden_in_play.py) */
 static void rx_resize(unsigned width, unsigned height) { (void)width; (void)height; unexpected(); }
 static BOOL ValidateRect(HWND w, const RECT *rect) { (void)w; (void)rect; unexpected(); return FALSE; }
-static void hos_restart_ask(void) { unexpected(); }         /* (host/hos_close.c: WM_APP + 9 and WM_CLOSE end the process) */
-static void hos_window_closed_exit(void) { unexpected(); }
-static void rx_close_asked(void) { unexpected(); }   /* (host/rx_backend.c: WM_CLOSE, not one of the checked messages) */
+static void hos_restart_ask(void) {
+    if (!close_testing) { unexpected(); return; }
+    record_close_ev(EV_RESTART);
+}
+static void hos_window_closed_exit(void) {
+    if (!close_testing) { unexpected(); return; }
+    record_close_ev(EV_EXIT);
+}
+static BOOL ShowWindow(HWND w, int cmd) {
+    if (!close_testing) { (void)w; (void)cmd; unexpected(); return FALSE; }
+    CHECK("close hides game window", w == game && cmd == SW_HIDE);
+    record_close_ev(EV_HIDE);
+    return TRUE;
+}
+static void rx_close_asked(void) {
+    if (!close_testing) { unexpected(); return; }
+    record_close_ev(EV_RX_CLOSE);
+}
 void hos_vk_note_key_press(unsigned key) { (void)key; }   /* (host/rx_backend.c: the menu notes key presses; nothing here) */
 void hos_keyboard_note_dropped(void) {}   /* (nn_hid.c: Auto's once-a-run note; no policy here) */
 /* (the Insert menu's text fields, host/rx_backend.c MkwVkHost.take_text: none has the keyboard here, nothing is typed) */
@@ -125,7 +150,8 @@ enum {
     WM_MOUSEMOVE = 0x200, WM_MOUSELEAVE = 0x2a3, WM_MOUSEWHEEL = 0x20a, WM_LBUTTONUP = 0x202,
     WM_RBUTTONDOWN = 0x204, WM_RBUTTONUP = 0x205, WM_MBUTTONDOWN = 0x207, WM_MBUTTONUP = 0x208,
     MK_LBUTTON = 1, MK_RBUTTON = 2, MK_MBUTTON = 0x10, TME_LEAVE = 2,
-    HOS_MOUSE_LEFT = 1, HOS_MOUSE_RIGHT = 2, HOS_MOUSE_MIDDLE = 4
+    HOS_MOUSE_LEFT = 1, HOS_MOUSE_RIGHT = 2, HOS_MOUSE_MIDDLE = 4,
+    WM_XBUTTONDOWN = 0x20b, WM_XBUTTONUP = 0x20c, MK_XBUTTON1 = 0x20, MK_XBUTTON2 = 0x40   /* (the side buttons: #3226) */
 };
 typedef struct { UINT cbSize; UINT dwFlags; HWND hwndTrack; UINT dwHoverTime; } TRACKMOUSEEVENT;
 #define GET_WHEEL_DELTA_WPARAM(v) ((short)HIWORD(v))
@@ -141,6 +167,7 @@ static BOOL TrackMouseEvent(TRACKMOUSEEVENT *t) { (void)t; unexpected(); return 
 static HWND GetCapture(void) { unexpected(); return NULL; }
 static BOOL ReleaseCapture(void) { unexpected(); return FALSE; }
 static void menu_press(HWND w, LPARAM lp, LONG bit) { (void)w; (void)lp; (void)bit; unexpected(); }
+static uint32_t button_bit(UINT msg, WPARAM wp) { (void)msg; (void)wp; unexpected(); return 0; }
 static void menu_mouse(HWND w, int open, int opened_by_escape) { (void)w; (void)open; (void)opened_by_escape; unexpected(); }
 /* (the game's own menus take the mouse while one of them is shown (the game side's game_core::menus); never here either) */
 typedef int64_t LONG64;
@@ -252,6 +279,19 @@ int main(void) {
     reset(); call("unknown command is forwarded", WM_SYSCOMMAND, 0xf2e0, 0, 0);
     reset(); call("zero command is forwarded", WM_SYSCOMMAND, 0, 0, 0);
     reset(); call("unrelated message is forwarded", WM_APP + 99, 0xabc, 0, 0);
-    printf("PASS: %d actual-wndproc screensaver/secure-policy/forwarding cases; all APIs mocked\n", cases);
+    /* WM_CLOSE and WM_APP + 9 (Insert menu Restart now) must release cursor capture and hide the window
+       before rx_close_asked() and hos_window_closed_exit(). */
+    reset(); close_testing = 1; close_seq_len = 0;
+    CHECK("WM_CLOSE is handled", wndproc(game, WM_CLOSE, 0, 0) == 0);
+    CHECK("WM_CLOSE releases capture and hides before renderer close and exit",
+          close_seq_len == 4 && close_seq[0] == EV_UNCAPTURE && close_seq[1] == EV_HIDE &&
+          close_seq[2] == EV_RX_CLOSE && close_seq[3] == EV_EXIT);
+    reset(); close_seq_len = 0;
+    CHECK("WM_APP + 9 restart close is handled", wndproc(game, WM_APP + 9, 0, 0) == 0);
+    CHECK("WM_APP + 9 asks restart then releases capture and hides before renderer close and exit",
+          close_seq_len == 5 && close_seq[0] == EV_RESTART && close_seq[1] == EV_UNCAPTURE &&
+          close_seq[2] == EV_HIDE && close_seq[3] == EV_RX_CLOSE && close_seq[4] == EV_EXIT);
+    close_testing = 0; cases += 2;
+    printf("PASS: %d actual-wndproc screensaver/secure-policy/forwarding/close cases; all APIs mocked\n", cases);
     return 0;
 }

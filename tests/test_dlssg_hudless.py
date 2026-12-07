@@ -79,7 +79,7 @@ PREFIX = r'''
 #include "framegen_auto.h"   // (the Auto Visual FPS target and overload guard, which framegen_record reads)
 using namespace mkwvk;
 int64_t gpu_time_ns() { return 0; }   // (vk_replay.cpp's: no timed recordings here)
-int menu_framegen_target() { return 0; }   // (the Visual FPS target: the game's frame_generation_target, Auto)
+int framegen_target_row() { return 0; }   // (the Visual FPS target: the game's frame_generation_target, Auto)
 using VmaAllocation = void*;
 constexpr int kMaxMult = 8;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
@@ -324,12 +324,13 @@ enum class FgMaker { None, BuiltIn, Dlss, Fsr3, DlssPaused, Fsr4 };
 FgMaker last_maker = FgMaker::None;
 void note_maker(FgMaker m) { last_maker = m; }
 bool dlss_fg_holds() { return false; }
+bool fg_holds() { return false; }
 // (NVIDIA Streamline's DLSS-G, vk_dlssg.cpp: dlssg_making 1 while it makes the frames, 2 paused, 0 not asked; and its
 // RX_VK_DLSSG_HUDLESS, read once as there)
 int sl_making = 0;
 int dlssg_making() { return sl_making; }
 bool menu_open = false;   // (the Insert menu: DLSS-G off under it)
-bool menu_is_open() { return menu_open; }
+bool ui_modal() { return menu_open; }
 bool dlssg_hudless_wanted() {
     static const bool on = env_switch("RX_VK_DLSSG_HUDLESS") != 0;
     return on;
@@ -905,7 +906,7 @@ def fixture(source):
                             + ("bool hud_source(", "void framegen_hud_before(") + SL_OPTIONAL
                             if m in fg or m not in HUD_OPTIONAL + SL_OPTIONAL)
     record = "".join(block(fg, m) + "\n" for m in ("void fixed_dues(", "ClockPlace fixed_clock(", "int64_t pace_lead(",
-                                                  "int64_t fixed_hand_due(", "bool framegen_record("))
+                                                  "int64_t fixed_hand_due(", "int pick_frame_ring(", "bool framegen_record("))
     return (SETTINGS_CXX + PREFIX + decls + NGX + DLSS_STUBS + dlss_part + structs + FG_STUBS + gate + hud + hud_functions + record +
             CASES)
 

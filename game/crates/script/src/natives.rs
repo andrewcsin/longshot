@@ -12,7 +12,8 @@
 //! - its `netConnect`, `netFetch`, `netSend`, `netClose`, `ipcConnect`, `ipcSend`, `ipcClose` and `ipcConnected`
 //!   (`api::services::net`, over the host's network engine);
 //! - the UI's `project(x, y, z)` (`state.read`), and `hideGameHud()` (`camera.write`), whose result is a function that
-//!   shows the HUD again once (through `showGameHud`);
+//!   shows the HUD again once (through `showGameHud`), and `showActionPrompt(button, command)` (`ui.hud`), whose result
+//!   gives the action ring back once (through `clearActionPrompt`);
 //! - the UI's `commit(ops)`, `onEvents(fn)` and `requestFlush(fn)` (`api::services::ui`): a UI member's array or object
 //!   argument crosses as its JSON text (`JSON.stringify`), and a function argument of any member is a callback slot
 //!   kept past the call only when its service keeps it;
@@ -138,6 +139,7 @@ pub static NATIVES: &[NativeSpec] = &[
     ui(NativeGroup::Ui, "requestFlush", 1, ui_request_flush),
     ui(NativeGroup::Ui, "measure", 3, ui_measure),
     ui(NativeGroup::Ui, "project", 3, project),
+    ui(NativeGroup::Ui, "screen", 0, ui_screen),
     NativeSpec {
         group: NativeGroup::Ui,
         name: "hideGameHud",
@@ -147,6 +149,15 @@ pub static NATIVES: &[NativeSpec] = &[
         rejects: false,
     },
     ui(NativeGroup::Ui, "showGameHud", 1, show_game_hud),
+    NativeSpec {
+        group: NativeGroup::Ui,
+        name: "showActionPrompt",
+        length: 2,
+        call: show_action_prompt,
+        undo: Some("clearActionPrompt"),
+        rejects: false,
+    },
+    ui(NativeGroup::Ui, "clearActionPrompt", 1, clear_action_prompt),
     ui(NativeGroup::Ui, "sliceFibers", 0, slice_fibers),
     ui(NativeGroup::Ui, "frameCpuMs", 0, frame_cpu_ms),
     // (the inspector and the loader's switches, a system mod's: api::services::inspect)
@@ -174,6 +185,20 @@ fn slice_fibers(_s: &Services, _cx: &mut CallCx<'_>, _args: &[Value]) -> ApiResu
 fn frame_cpu_ms(_s: &Services, cx: &mut CallCx<'_>, _args: &[Value]) -> ApiResult<Value> {
     #[allow(clippy::cast_precision_loss, reason = "a frame's ns, far under 2^52")]
     Ok(cx.host.frame_cpu_ns().map_or(Value::Null, |ns| Value::Number(ns as f64 / 1e6)))
+}
+
+/// `screen()`: the game's picture as UI last laid it out, `{ width, height }` in pixels and `scale`, its pixels a
+/// virtual px (`api::services::ui::screen_now`); null before its first present (under the fake host, the fake's
+/// target: 1920 x 1080 unless a test hosts a page in another window).
+#[allow(clippy::unnecessary_wraps, reason = "a native member's call")]
+fn ui_screen(_s: &Services, _cx: &mut CallCx<'_>, _args: &[Value]) -> ApiResult<Value> {
+    Ok(api::services::ui::screen_now().map_or(Value::Null, |([w, h], scale)| {
+        Value::Record(vec![
+            ("width".into(), Value::Number(f64::from(w))),
+            ("height".into(), Value::Number(f64::from(h))),
+            ("scale".into(), Value::Number(f64::from(scale))),
+        ])
+    }))
 }
 
 /// UI's `commit(ops)`: a batch of the next channel (its JSON text) checked whole; `false` refused (a fault).
@@ -342,6 +367,23 @@ fn hide_game_hud(s: &Services, cx: &mut CallCx<'_>, _args: &[Value]) -> ApiResul
 fn show_game_hud(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
     let Some(Value::Handle(h)) = args.first() else { return Err(ApiError::argument("the hide is a handle")) };
     s.hud_show(cx.main()?, cx.mod_id, *h);
+    Ok(Value::Null)
+}
+
+/// `showActionPrompt(button, command)`: the action ring shows `command` (a label of `LayoutMsg/DoCommand_00.msbt`) on the
+/// Switch button `button` while the mod holds it: its handle, which the engine keeps for `clearActionPrompt`.
+fn show_action_prompt(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    require(s, cx, "ui.hud")?;
+    let (Some(Value::String(button)), Some(Value::String(command))) = (args.first(), args.get(1)) else {
+        return Err(ApiError::argument("showActionPrompt(button, command): two strings"));
+    };
+    s.action_prompt_show(cx.main()?, cx.mod_id, button, command).map(Value::Handle)
+}
+
+/// `clearActionPrompt(prompt)`: a prompt given back (a stale one does nothing).
+fn clear_action_prompt(s: &Services, cx: &mut CallCx<'_>, args: &[Value]) -> ApiResult<Value> {
+    let Some(Value::Handle(h)) = args.first() else { return Err(ApiError::argument("the prompt is a handle")) };
+    s.action_prompt_clear(cx.mod_id, *h);
     Ok(Value::Null)
 }
 
@@ -749,8 +791,17 @@ mod tests {
         }
         let of = |g: NativeGroup| -> Vec<&str> { NATIVES.iter().filter(|n| n.group == g).map(|n| n.name).collect() };
         let ui = of(NativeGroup::Ui);
-        for name in ["commit", "notify", "onEvents", "requestFlush", "measure", "project", "hideGameHud", "showGameHud"]
-        {
+        for name in [
+            "commit",
+            "notify",
+            "onEvents",
+            "requestFlush",
+            "measure",
+            "project",
+            "screen",
+            "hideGameHud",
+            "showGameHud",
+        ] {
             assert!(ui.contains(&name), "{name}");
         }
     }

@@ -66,6 +66,13 @@ pub(crate) enum Fact {
     Gyro,
     /// The controls' bindings moved (the game's own count, and the menu's binds).
     Bindings,
+    /// The renderer's locks and its upscalers' reasons not to run (a hash of the capabilities' `locked` and
+    /// `upscaler_why`): row state, not declarations, so a lock that comes or goes with the Upscaler pushes the rows again
+    /// rather than moving the generation on (which had the menu read and lay out every tab again, past its 5 ms). Any
+    /// row may be locked by its key, so every watched row is built again when it moves (and pushed only if it changed).
+    CapsState,
+    /// Hidden settings used as facts by visible rows.
+    HiddenSettings,
     /// Something read live (the Play recording rows: the host's playback and its folder), moving on each step while the
     /// Insert menu is open and never while it is closed: its rows are built again each step they are watched with the
     /// menu open, and pushed only when they changed.
@@ -144,6 +151,9 @@ pub(crate) fn row_deps(r: &MenuRow) -> RowDeps {
             }
         } else if !facts::known(&name) && name != r.key && !d.keys.contains(&name) {
             d.keys.push(name);
+            if !d.facts.contains(&Fact::HiddenSettings) {
+                d.facts.push(Fact::HiddenSettings);
+            }
         }
     }
     d
@@ -256,6 +266,7 @@ impl Push {
                 let d = deps.get(k.as_str());
                 fresh
                     || live
+                    || moved.contains(&Fact::CapsState)
                     || changed.contains(k.as_str())
                     || restart.contains(k.as_str())
                     || d.is_some_and(|d| d.facts.iter().any(|f| moved.contains(f)))
@@ -333,6 +344,8 @@ const ALL: [Fact; FACTS] = {
         PromptFace,
         Gyro,
         Bindings,
+        CapsState,
+        HiddenSettings,
         Live,
     ]
 };
@@ -510,6 +523,24 @@ mod tests {
     }
 
     #[test]
+    fn a_lock_or_an_upscalers_reason_builds_every_watched_row_again_in_the_same_generation() {
+        let menu = ModId::new("system/menu");
+        let mut g = Game::new(&[("resolution", 0), ("fsr4_model", 0), ("vsync", 0)]);
+        let mut p = Push::default();
+        g.read(&mut p, &menu, 1, &["resolution", "fsr4_model", "vsync"]);
+        g.step(&mut p, 1, std::slice::from_ref(&menu));
+        g.built.clear();
+        // (the renderer's locks moved with the Upscaler: any row may be locked by its key, so each watched one is built
+        // again and compared, the generation kept, the menu's declarations and layout with it)
+        g.facts[Fact::CapsState as usize] = 7;
+        g.step(&mut p, 1, std::slice::from_ref(&menu));
+        g.built.sort();
+        assert_eq!(g.built, ["fsr4_model", "resolution", "vsync"]);
+        g.built.clear();
+        assert!(g.step(&mut p, 1, std::slice::from_ref(&menu)).is_empty() && g.built.is_empty(), "steady: nothing");
+    }
+
+    #[test]
     fn a_fact_change_pushes_only_rows_reading_it_and_only_when_their_state_changed() {
         let menu = ModId::new("system/menu");
         let mut g = Game::new(&[("vsync", 0), ("frame_generation", 1), ("test_vibration", 0)]);
@@ -606,11 +637,14 @@ mod tests {
         assert_eq!(d("hdr").facts, [Fact::HdrSdrWhy]);
         assert!(d("frame_generation_by").keys.contains(&"frame_generation".to_owned()), "through fg.running");
         assert!(d("frame_generation_by").facts.contains(&Fact::DlssWhy));
-        assert_eq!(d("sharpness").keys, ["dlss", "dlss_model", "resolution"]);
-        assert_eq!(d("test_microphone"), RowDeps { facts: vec![Fact::MicTesting], keys: vec!["microphone".into()] });
+        assert_eq!(d("sharpness").keys, ["dlss"]);
+        // (another row's key read: the hidden settings too, which may hold it since #3241)
+        let mic = RowDeps { facts: vec![Fact::HiddenSettings, Fact::MicTesting], keys: vec!["microphone".into()] };
+        assert_eq!(d("test_microphone"), mic);
         assert!(d("dlss5_preset").keys.contains(&"dlss5_detail".to_owned()), "dlss5.preset by its rows");
         assert!(d("dlss5_preset").keys.contains(&"dlss5_custom".to_owned()));
         assert_eq!(d("sim_turf_actor_preset").keys, crate::settings::sim_turf::ROWS);
+        assert_eq!(d("ray_tracing_preset").keys, crate::settings::ray_tracing::ROWS);
         assert_eq!(d("motion_controls").facts, [Fact::Gyro]);
         assert_eq!(d("dynamic_resolution").facts, [Fact::DynamicResolution]);
         assert!(d("threaded_rendering").keys.is_empty(), "env. is no setting");

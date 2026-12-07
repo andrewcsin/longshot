@@ -88,27 +88,32 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "fast_forward_speed": "&opts.fast_forward_speed",   # (#2800: system/gameplay's Fast-forward speed, an area mod's setting)
     "fast_forward_trigger": "&opts.fast_forward_trigger",   # (#2800: system/gameplay's Fast-forward trigger, an area mod's setting)
     "field_of_view": "&opts.fov",
+    "fill_title_screen": "game:WIDESCREEN",   # (new with the widescreen system mod's Fill title screen)
     "fps_counter": "&opts.show_fps",
     "fps_counter_position": "&opts.fps_corner",
     "fps_counter_size": "&opts.fps_size",
     "fps_graph_slowmo": "game:FPS_COUNTER",   # (new: the graph's hidden slow motion, a developer's check)
     "fog_ground_absorption": "&profiles[ground][absorption]",
     "fog_ground_emission": "&profiles[ground][emission]",
+    "fog_ground_emission_percent": "&profiles[ground][emission]",
     "fog_ground_enabled": "&profiles[ground][enabled]",
     "fog_ground_far_density": "&profiles[ground][far_density]",
     "fog_ground_near_density": "&profiles[ground][near_density]",
     "fog_ground_noise": "&profiles[ground][noise]",
     "fog_ground_rayleigh": "&profiles[ground][rayleigh]",
     "fog_ground_scattering": "&profiles[ground][mie]",
+    "fog_ground_scattering_percent": "&profiles[ground][mie]",
     "fog_preset": "&selected_preset",
     "fog_sky_absorption": "&profiles[sky][absorption]",
     "fog_sky_emission": "&profiles[sky][emission]",
+    "fog_sky_emission_percent": "&profiles[sky][emission]",
     "fog_sky_enabled": "&profiles[sky][enabled]",
     "fog_sky_far_density": "&profiles[sky][far_density]",
     "fog_sky_near_density": "&profiles[sky][near_density]",
     "fog_sky_noise": "&profiles[sky][noise]",
     "fog_sky_rayleigh": "&profiles[sky][rayleigh]",
     "fog_sky_scattering": "&profiles[sky][mie]",
+    "fog_sky_scattering_percent": "&profiles[sky][mie]",
     "fog_use_global_settings": "&use_global",
     "fog_volumetric_off": "&master",
     "frame_generation": "&opts.framegen",
@@ -122,10 +127,13 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "fsr4_model": "&opts.fsr4_model",
     "fullscreen": "&opts.fullscreen",
     "fullscreen_monitor": "&monitor_pick",
+    "fullscreen_mode": "&opts.fullscreen_mode",   # (new with the Fullscreen mode row, 2026-12-05)
+    "game_aa": "&opts.game_aa",   # (new with the Anti-aliasing row, 2026-12-05)
     "game_language": "&opts.game_lang",
     "game_queue_priority": "&opts.game_queue_priority",
     "game_speed": "&opts.realtime",
     "grass_distance": "&opts.grass_distance",
+    "save_autosaves": "game:SAVE_SLOTS",   # (new with the save slots system mod, 2026-11-29)
     "sim_turf_actor_blades": "&turf_density",
     "sim_turf_actor_fade_start": "&turf_fade_start",
     "sim_turf_actor_preset": "&turf_preset",
@@ -152,12 +160,15 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "hud_layout": "&opts.hud_layout",
     "intel_quick_compute_builds": "&opts.intel_quick",
     "intel_shader_compiles": "&opts.intel_compiles",
+    "invert_aim_x": "&opts.invert_aim_x",   # (#1084: new, the Invert aiming rows)
+    "invert_aim_y": "&opts.invert_aim_y",
     "invert_camera_x": "&opts.invert_cam_x",
     "invert_camera_y": "&opts.invert_cam_y",
     "invert_motion_x": "&opts.gyro_inv_x",
     "invert_motion_y": "&opts.gyro_inv_y",
     "invert_mouse_horizontal": "&opts.mouse_invert_x",
     "invert_mouse_vertical": "&opts.mouse_invert",
+    "ocarina_controls": "&opts.ocarina_controls",   # (new with the Ocarina controls row, kingo's #1303: an area mod's)
     "layout_preset": "&opts.pad_layout",
     "menu_language": "&opts.menu_lang",
     "menu_shortcut": "&opts.menu_shortcut",
@@ -169,6 +180,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "motion_deadzone": "&opts.gyro_deadzone",
     "motion_sensitivity_x": "&opts.gyro_sens_x",
     "motion_sensitivity_y": "&opts.gyro_sens_y",
+    "pad_speaker_enabled": "game:CONTROLLER_SPEAKER",
     "pad_speaker_volume": "&opts.pad_speaker_volume",
     "pad_speaker_sync": "&opts.pad_speaker_sync",
     "pad_speaker_headphones": "&opts.pad_speaker_headphones",
@@ -185,6 +197,7 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "pad_speaker_low_health": "&opts.pad_speaker[9]",
     "pad_speaker_fishing": "&opts.pad_speaker[10]",
     "pad_speaker_bottle": "&opts.pad_speaker[11]",
+    "mouse_aim_sensitivity": "&opts.mouse_aim_sensitivity",   # (new with the native mouse's aims, 2026-12-04)
     "mouse_camera": "&opts.mouse_native",
     "mouse_sensitivity": "&opts.mouse_sens",
     "mute_in_background": "&opts.mute_background",
@@ -205,6 +218,15 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "rumble_strength": "&opts.rumble",
     "sampler_cache": "&opts.sampler_cache",
     "shadow_resolution": "&opts.shadow_res",
+    # (the Ray tracing rows, new with the ray tracing port, 2026-12-01: a setting of the graphics mod from the start, no legacy line)
+    "rt_ambient_occlusion": "&env:RX_VK_RT",
+    "rt_global_illumination": "&env:RX_VK_RT",
+    "rt_lantern_lights": "&env:RX_VK_RT",
+    "rt_reflections": "&env:RX_VK_RT",
+    "rt_reflections_roughness": "&env:RX_VK_RT",
+    "rt_sun_shadows": "&env:RX_VK_RT",
+    "rt_lamp_shadows": "&env:RX_VK_RT",
+    "ray_tracing_preset": "&env:RX_VK_RT",   # (the Ray tracing preset over those rows, 2026-12-03)
     "shadow_steady_fit": "game:SHADOWS",   # (new with the shadows system mod: Shadow resolution's steady fit)
     "sharpness": "&opts.sharpness",
     "skip_cinematics": "&opts.skip_cinematics",
@@ -361,6 +383,8 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "readback_early_gap": "&env:RX_VK_READBACK_EARLY_GAP",   # (a switch that became a hidden setting, 2026-11-30)
     "retire_min_seconds": "&env:RX_VK_RETIRE_MIN_SECS",   # (a switch that became a hidden setting, 2026-11-30)
     "retire_seconds": "&env:RX_VK_RETIRE_SECS",   # (a switch that became a hidden setting, 2026-11-30)
+    "mirror_small": "&env:RX_VK_MIRROR_SMALL",
+    "sparse_keep": "&env:RX_VK_SPARSE_KEEP",   # (a switch for a week, a hidden setting with its policy)
     "sparse_spare_mb": "&env:RX_VK_SPARSE_SPARE_MB",   # (a switch that became a hidden setting, 2026-11-30)
     "target_pool_idle_presents": "&env:RX_VK_POOL_IDLE",   # (a switch that became a hidden setting, 2026-11-30)
     "target_pool_hold": "&env:RX_VK_TARGET_POOL_HOLD",   # (main's #2843, a hidden setting from the start, 2026-11-30)
@@ -426,7 +450,7 @@ MOVED = {
     "&opts.hdr_tonemap": "game:HDR",
     "&opts.debug_tools": "game:CHEATS",
     # (the grass system mod: Grass distance. The Simulated turf page's rows around Link, #2772, are system/graphics' settings,
-    # an area mod's: the renderer's turf takes them from the game's snapshot, gpu/vk/menu/sim_turf.cpp)
+    # an area mod's: the renderer's turf takes them from the game's snapshot, gpu/vk/settings/sim_turf.cpp)
     "&opts.grass_distance": "game:GRASS",
     # (the FPS counter, #2434: the system mod fps-counter's, which draws it on the mods' UI from longshot/stats)
     "&opts.show_fps": "game:FPS_COUNTER",
@@ -449,10 +473,15 @@ MOVED = {
 }
 # (keys players' files may hold that nothing reads since the clean break (the mod API's: the system mods' old lines are not
 # carried over): their old owner's, so no row takes one again and reads a stale line)
-RETIRED = {"discord_status": "game:DISCORD"}
+RETIRED = {
+    "discord_status": "game:DISCORD",
+    # The old Rayleigh keys did not drive the combined scattering control.
+    "fog_ground_rayleigh": FROZEN["fog_ground_rayleigh"],   # (a key a line: longshot-game's settings_now test reads them)
+    "fog_sky_rayleigh": FROZEN["fog_sky_rayleigh"],
+}
 # (the system mods' rows that save no line: the cheats mod's rows, which hold for the run only (game/mods/cheats
 # settings.rs PER_RUN), and the HUD's Reset button)
-GAME_NOT_SAVED = {"heart_protection", "no-clip_flight", "double-tap_to_fly", "free_camera", "movement_speed", "reset_hud_placement",
+GAME_NOT_SAVED = {"heart_protection", "invincible", "no-clip_flight", "double-tap_to_fly", "free_camera", "movement_speed", "reset_hud_placement",
                   # (the Debug tools' actions, the cheats mod's rows for the run: game/mods/cheats debug_tab.rs; its
                   # inventory's rows, inv_*, are kept for the run and none is in FROZEN)
                   "mark_position", "return_to_mark", "clock_hour", "set_time", "teleport_to", "teleport", "switch_age"}

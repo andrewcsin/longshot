@@ -183,7 +183,13 @@ starts the game whether the mods still match the build (the game makes the same 
 `game_files::code_mods::current_stamp(game, user, env)` is the stamp now; `mods_stamp::compare(built, now)` says what
 needs a build: a mod added or removed, its code or its parts changed, its place moved among the mods with `patches` or
 `subsdk` (a mod's own sites are placed apart), or the accepted set changed. A mod built in behind a switch switched, a sites mod
-switched, or mods of sites alone moved, is no change. A record of an earlier builder has no stamp.
+switched, or mods of sites alone moved, is no change. A record of an earlier builder has no stamp. Play's fast check
+(`build_driver::play::rebuild_reason`) compares the two before each start, in the folder the profile's mods name
+(`game_files::code_mods::mods_stamp`, which counts a mod's patches whether it is on or off, and leaves a mod of the
+emulators' layout to an accepted copy that brings its patches whether the copy is on or off), the name and the stamp
+now made from one reading of the mods (`game_files::code_mods::Scan`): a switched mod turned on or off is a restart in
+the same folder, and patches the last build fixed in, or such a copy (the build takes the original only while the
+copy is off), turned on or off, are built again there.
 
 There is no `romfs` folder: the game reads its romfs from the .nup. A game folder built from an unpacked dump (a
 developer's) has its `romfs` hard-linked in instead, and no index. What the game writes at run time (`cache/`,
@@ -229,7 +235,9 @@ longshot-builder dev lift --work <dir> --repo <checkout> --exefs <dir>/exefs    
 (`--sync-all-at-calls`, `--mark-each`, `--no-simplify`), `--unit-cost`, `--force`.
 
 1. **Discovery** (`cfg`): the entries from the image alone (the modules' symbols, relocations, unwind tables, BL and
-   ADR targets, the HLE hooks), the functions walked, the jump tables, PLT stubs and setjmp owners. `--entries` adds
+   ADR targets, the HLE hooks, and a mod module's MOVZ+MOVK constant added to another register and then called or
+   jumped to, when that constant is a 4-aligned offset in main and a call does not land inside a function main's
+   unwind table covers), the functions walked, the jump tables, PLT stubs and setjmp owners. `--entries` adds
    entries, `--devirt` devirtualised calls. Two seconds on the game.
 2. **The edits** (`edits`): the sites `sites` places from `game`'s tables, the supported build's patches,
    `host/`'s and `game/`'s `ENTRY_HOOK_SYM` hooks, planned per function and written in as each function is built
@@ -354,21 +362,33 @@ has it. A mod the read stage makes a switch (`game_files::switches::plan`: mods 
 `CODE_SWITCH_MAX` (8), mods with code, on or off) has its patches in the image as with every switch on, and the
 switches' table (`exefs_switch.txt`) is given to the lift (`LiftOptions::switches`, `lift::whole::switches`):
 
-- every word a switch writes in the game's code is the switch's; a function holding one is changed by it. For each
-  other state of its switches the function is walked again over the image with those bytes as the game has them (or
-  as an earlier switch on writes them; `cfg::Discovery::walk_again`, the plan's entries and jump tables known), and a
-  walk that meets another switch's words adds that switch;
+- A function depends on switches that write its instructions or bytes the CFG reads to recover one of its jump
+  tables. Each other state walks the function again with that state's bytes, including the game's own or an earlier
+  writer's bytes. A walk that reaches another switch's instructions or table adds that switch and its states.
 - each such state is a version, `f_<entry>__s<state>` (bit `i` of the state: the function's `i`th switch on), in the
   function's unit; the function itself, as lifted with every switch on, first tests its switches' bytes
   (`hos_patch_on[n]`, set by the game at its start: `longshot-game`'s `switches.rs`) and tail calls the version of
   their state when they are not all on (`lift::switch::dispatch`);
-- the places a version calls are entries: the game's own words' calls where a switch writes, before the discovery,
-  and any further call a version's walk meets, the discovery done again with them (at most three times).
+- Discovery includes calls and code addresses taken with ADR or ADRP+ADD in the unpatched code, with the usual
+  unwind-span filter for address references. Further in-code calls from a version can add entries for up to three
+  discovery rounds. If a transfer still has no function, the builder fixes the affected mods as selected in the
+  profile, rebuilds the image and patch lists, and discovers the remaining switches again. Their code is then lifted
+  as any mod's without a switch is. Built in, such a function is the version of the profile's state: when that
+  version calls or branches where no code is (and the game's own code does not), the build stops first, without
+  making the image again, and names the mods and the place (`unsafe_patch_switch`).
 
-Which switch is on is in no key, so flipping one needs only a restart. The cost is the build's: each function a switch
-changes is translated and compiled once more (a function two switches change, three times more, and so on): a mod
+After the hook-site check, the read stage compares the valid patch files, including those of mods that are off.
+If files write different values at one byte, all mods writing it need a build to switch. Among the files that are
+on, the lowest in the list supplies the byte even when it restores the game's value. The log and Mods tab name
+the writers in that build and its winner: the log every overlap, a file's note three and a count of the others.
+
+The version 2 switch table records the switch count and write count in its header. If the game cannot read the
+whole table, it keeps the image's bytes and dispatches the all-on code. It also reads complete version 1 tables.
+
+The lift key for a switch is independent of its profile state. A fixed mod's applied bytes are part of the image.
+Each function a switch changes is translated and compiled once more (three times more for two switches). A mod
 that changes a few functions adds a few functions to the build. A function changed by more than eight switches stops
-the lift (the read stage takes at most eight mods with code as switches, so it does not happen).
+the lift. This limit also counts mods that write jump tables in data.
 
 ## The gen/ folder
 
@@ -381,7 +401,7 @@ and only when its bytes change.
 | `units.txt` | A line per unit, most costly first: `<file> <compile cost> <bytes> <key> <content sha1> <functions>` (the cost in bytes of IR, a function's size plus its square over 1.4 MB; `-` for the content key of a unit whose text is not made yet, its cost and size estimated) | read by the compile: its order, and the start of each object's key |
 | `table.c` | `a64_fn_count`, `a64_fn_addr[]`, `a64_fn_ptr[]`: every function and hooked address, ascending (what `a64_lookup` searches); each hooked address's `f_<address>`, a tail call of its host function | one object |
 | `imports.c` | A stub for each hooked symbol `host/` does not define (it logs its first call and returns 0), and each NVN function routed to `nvn2_dispatch` | one object |
-| `image.c` | The boot constants `host/hos_main.c` reads (`a64_image`, an `A64Image`: the image's span, the modules' DT_INIT, the entry points, the main thread's stack, priority and core from `main.npdm`, the thread hooks) | one object |
+| `image.c` | The boot constants `host/hos_main.c` reads (`a64_image`, an `A64Image`: the image's span, each module's segments as `svcQueryMemory` reports them, the modules' DT_INIT, the entry points, the main thread's stack, priority and core from `main.npdm`, the thread hooks) | one object |
 | `locations.c` | `a64_locations_resolved` (the runtime's `hos_locations_resolved` asks it through the module's table): the build's named locations (`game/sites/sites.toml`'s `[[location]]` tables, each one's entry for the build), names in name order with their addresses; none (NULL) for a build whose tables name none ([named locations](hooks.md#named-locations)) | one object |
 | `rt/a64.h`, `rt/a64_config.h` | The guest model: the context, guest memory, the page marks, the runtime's calls. The config is the lift ABI's fixed choices (the window's base, the marks' table, the GPU page bitmap, polls; `builder/rt/a64_config.h`, a lift asked for others refused), which the host is compiled with: `-I gen/rt`, and none of them defined on the command line | included by `host/` and `gpu/` |
 | `rt/a64_rt.c`, `rt/a64_fp.c` | The runtime ([below](#the-runtime)) | an object each, at `-O2` |
@@ -403,7 +423,8 @@ recompiler, sirit, ReShade's FX compiler and zbic's zstd. `cargo run -p build-co
 - **Levels**: lifted units at `-O1` (`LONGSHOT_IR_LEVEL`), hot units at `-O2` (`RX_HOT_OPT`), cold units (functions
   the guest profile saw never run) at `-O0` (`RX_COLD_OPT`), the runtime at `-O2`
   (`RX_A64_RT_O2=0`: at the lifted units' level). The renderer is built with its play profile,
-  `assets/profiles/longshot_vk.profdata.xz` (`RX_VK_PGO` overrides it).
+  `assets/profiles/longshot_vk.profdata.xz` (`RX_VK_PGO` overrides it), and on Linux with ThinLTO: its own files
+  optimised together at its link (`RX_VK_LTO=0`: each on its own).
 - **CPU level**: the game at `-march=native` (`RX_MARCH` sets another); the third-party code at x86-64-v3, so a
   player's keys are those of the release's prebuilt third-party objects. On a CPU without every feature of v3 as
   LLVM defines it (`toolchain::V3`: v2's, then AVX, AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE) a release's build
@@ -570,7 +591,7 @@ The runtime (the host, the game's Rust) reaches the lifted game only through the
 `rt/a64_module.c`'s `ls_game_module`, which `host/game_module.c` reads first thing in `main`: linked into one executable it
 is called directly; with `LONGSHOT_GAME_MODULE=<path>` the module is loaded from that path, and with no game linked in
 from `game.so` (`game.dll`) beside the executable, and its `ls_game_module` looked up. A module of another table ABI (`A64_MODULE_ABI`) or lift ABI is refused with a sentence. The host's names for
-the image's constants (`hos_image_base` ...) are copies taken at the load; the page marks are `A64_DIRTY` and
+the image's constants (`hos_image_base`, the region table `query_memory` answers from ...) are copies taken at the load; the page marks are `A64_DIRTY` and
 `A64_GPU_PAGES`, which the host's C (compiled with `-DA64_RUNTIME`) reads through the table's pointers.
 
 **The game module's link** (`RX_GAME_MODULE`, Linux, a development switch until the builder carries a runtime built in
@@ -652,6 +673,24 @@ check is a NaN result or any subnormal (FZ or not: rare, and it keeps the check 
 branch weighted unlikely) the exact semantics run instead, in a helper written once per unit (`internal`, `noinline`,
 `cold`), taking the operands and FPCR. The semantics check counts both paths and fails unless both ran.
 
+A build leaves the add, subtract, multiply, divide, fused multiply-add and square root without that check (`native` in
+`crates/sem/src/fpfast.rs`, before the other passes; `LONGSHOT_FP_NATIVE=0` keeps it: [build
+switches](build.md#build-switches)). Their flush then comes from the host: every MSR FPCR is followed by a call of
+`a64_fpn_mxcsr` with the value written (`host/hos_thread.c`), which gives the thread's MXCSR FTZ and DAZ as FPCR has
+FZ, and a guest thread's start and a fiber's do the same with the FPCR they start with. On Linux a thread made by
+`pthread_create` would inherit its maker's MXCSR: the `CreateThread` shim starts each at the default (`0x1F80`), as
+Windows does, so a thread whose FPCR.FZ is 0 never flushes. Host threads made with `std::thread` or Rust's threads
+still inherit their maker's; they run host code only. x86 flushes under FTZ and DAZ as the model does (a
+result tiny after rounding); what differs is a NaN result's bits: x86's default NaN is negative, FPCR.DN is not
+followed, and which operand's NaN an operation passes on can differ. No other operation's value changes: the others
+keep their check, which still sends a subnormal operand to the exact semantics, and a result FTZ flushes is one FZ
+flushes too (tiny after rounding, as the model has it). The game's host calls on its threads run under that MXCSR too. The semantics check runs the fixed NaN cases so in every run, and every
+form with `--fp-native`, each under the MXCSR its FPCR gives; the lanes of those six may hold another NaN than
+Unicorn's, and nothing else may differ. Its first form (#2235, on the old lift) measured the Steam Deck at 12 to 20 %
+less CPU time a frame; on the Rust lift, the game's loop is 8 to 9 % shorter in the Market, Hyrule Field and Lake
+Hylia on a Ryzen 9 3900X and an RTX 3080 (fps +7 %, +8 % and +1 %), and the Steam Deck spends 7 to 9 % less CPU time a
+frame.
+
 With `LONGSHOT_FP_NAN_MID=1` (off by default since 2026-11-29: [build switches](build.md#build-switches)), the slow
 path of an add, subtract, multiply, divide, FMULX or fused multiply-add in a hot unit has a middle path (`nan_mid` in
 `crates/sem/src/fpfast.rs`, after `simplify`): where no operand lane and no lane of the fast value is subnormal, every
@@ -685,9 +724,14 @@ python -I tests/test_lifter_semantics.py --cargo cargo --cxx clang++    #  tools
 ```
 
 - `tests/test_lifter.py` runs rustfmt's check, clippy with warnings as errors, and `cargo test`. The workspace lints
-  deny `unsafe` and ask for docs on every public item. Three modules allow it, each for plain system queries:
-  `build-core/src/sys.rs`'s Windows module (Win32), `build-core/src/vulkan.rs` (the Vulkan loader asked for its GPUs,
-  `doctor`'s) and `game-files/src/disk.rs`'s (`statvfs`, the Windows volume queries).
+  deny `unsafe` and ask for docs on every public item. A module or function that reaches the system itself (a call
+  into the system or a C library, or a raw handle or descriptor taken, a file mapped into memory) allows it
+  (`#[allow(unsafe_code)]`): `build-core/src/sys.rs`'s Windows module (Win32), `vulkan.rs` (the Vulkan loader asked
+  for its GPUs, `doctor`'s), `game-files/src/disk.rs` (`statvfs`, the Windows volume queries), the sandboxes' and the
+  game's file service (`sandbox_windows.rs`, `sandbox_linux.rs`, `files_windows.rs`, `files_linux.rs`), the pads and
+  the controller drivers (`pads.rs`'s SDL3, `switch2.rs`'s WinUSB and HID), the game's log and crash record
+  (`game_log.rs`, `crash_block.rs`), and the network broker's sockets among them; each `unsafe` block says why it
+  holds in a `// SAFETY:` comment above it (one may cover a short run of plain calls).
 - `crates/a64/tests/llvm_mc.rs` checks the decoder against LLVM's disassembler (`llvm-mc -mcpu=cortex-a78c -M
   no-aliases`) word for word: random words in every encoding group, both must agree on whether each is an instruction
   and on its text. `LIFTER_WORDS=<n>` sets the words per group (40000 by default; 400000 has been run).

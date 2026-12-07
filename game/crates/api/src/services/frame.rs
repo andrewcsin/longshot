@@ -71,10 +71,13 @@ impl Services {
         }
         game_sites::cost::end("services.changed_events", t);
         game_sites::cost_step!("services.input", self.input_step(main, scripts));
+        game_sites::cost_step!("services.pause_menu", self.pause_menu_step(main, scripts));
         game_sites::cost_step!("services.game_events", self.game_events_step(main, scripts));
         // (the system modules' events: the Insert menu's settings, the Mods tab; orders 25 to 28)
         game_sites::cost_step!("services.settings_host", self.settings_host_step(main, scripts));
         game_sites::cost_step!("services.mods_host", self.mods_host_step(main, scripts));
+        // (actors.guarded, order 32: the last of the frame's events)
+        game_sites::cost_step!("services.guarded", self.guarded_step(main, scripts));
         // (the calls between mods, their answers, events and registries, the network's and the workers' deliveries)
         game_sites::cost_step!("services.together", self.together_step(main, scripts));
         // (each mod's requestFlush once, in load order, after the together step)
@@ -257,6 +260,12 @@ impl ApiServices for Services {
         self
     }
     fn game_pause(&self) -> &dyn bindings::GamePauseApi {
+        self
+    }
+    fn pause_menu_button(&self) -> &dyn bindings::PauseMenuButtonApi {
+        self
+    }
+    fn game_pause_menu(&self) -> &dyn bindings::GamePauseMenuApi {
         self
     }
     fn effect(&self) -> &dyn bindings::EffectApi {

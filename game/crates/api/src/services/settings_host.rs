@@ -75,11 +75,14 @@ pub(crate) struct SettingsHostService {
     /// `(mod_id, keys, pages)`. Since `Json::tree` wraps an `Arc<serde_json::Value>`, cache hits are an `Arc::clone`.
     decls_gen: u64,
     decls_cache: BTreeMap<(ModId, Vec<String>, Vec<String>), Json>,
+    /// Capabilities used for each mod's last declared device choices.
+    device_choices: BTreeMap<(ModId, String), Arc<LsCapabilities>>,
 }
 
 impl SettingsHostService {
     pub(crate) fn gone(&mut self, id: &ModId) {
         self.decls_cache.retain(|(owner, _, _), _| owner != id);
+        self.device_choices.retain(|(owner, _), _| owner != id);
     }
 }
 
@@ -177,7 +180,7 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     }
     let h = kept.2;
     drop(kept);
-    let caps = caps_generation();
+    let caps = caps_hashes().0;
     // (none said, or no status yet: 0, so a status that comes or goes with no language moves nothing)
     let status = link::status();
     let lang = status.as_ref().map(|s| s.menu_lang()).filter(|l| !l.is_empty()).map_or(0, |l| {
@@ -204,22 +207,97 @@ fn generation_of(rows: &[MenuRow]) -> u64 {
     all.finish() & ((1 << 53) - 1) | 1
 }
 
-/// The renderer's capabilities' generation plus 1 (0: none yet), asked of the renderer at most every
-/// [`CAPS_EVERY_NS`]: `menu_capabilities` probes the upscalers and hashes every list each call, and this ran at every
-/// frame on the main thread (0.18 % of its samples, Hyrule Field) for a value that moves when a card, a monitor or a
-/// list changes. A change is seen within a quarter of a second; none yet is asked again at once (the fake renderer
-/// of the tests at every call).
-fn caps_generation() -> u64 {
-    static KEPT: std::sync::Mutex<(i64, u64)> = std::sync::Mutex::new((i64::MIN, 0));
-    let now = host_sys::time::now_ns();
-    let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if host_sys::FAKE || kept.1 == 0 || now.saturating_sub(kept.0) >= CAPS_EVERY_NS {
-        *kept = (now, link::capabilities().map_or(0, |c| c.generation.wrapping_add(1)));
-    }
-    kept.1
+/// The renderer's capabilities' two hashes, each plus 1 (0: none yet): their lists' (what the declarations' choices are
+/// made of: the generation's) and their state's (the locks and the upscalers' reasons: [`Fact::CapsState`], row
+/// state), of [`caps`]'s sample.
+///
+/// [`Fact::CapsState`]: super::settings_push::Fact::CapsState
+fn caps_hashes() -> (u64, i64) {
+    let kept = caps_sample();
+    (kept.lists, kept.state)
 }
 
-/// How long [`caps_generation`] keeps the renderer's answer.
+/// The renderer's capabilities as [`caps_hashes`] took them: what every row and declaration is built from, so a row's
+/// state and the fact that sends it again ([`Fact::CapsState`]) come from one answer. A row read live between two
+/// samples could show a lock (or an upscaler's reason, a ceiling, a choice) that came and went inside one window: both
+/// samples the same, the fact never moved and the row kept it (#3277). `None` with no renderer.
+///
+/// [`Fact::CapsState`]: super::settings_push::Fact::CapsState
+fn caps() -> Option<Arc<LsCapabilities>> {
+    caps_sample().caps
+}
+
+/// The renderer's answer and its two hashes, as [`caps_sample`] keeps them.
+#[derive(Clone, Default)]
+struct CapsKept {
+    /// When it was asked (the host's clock).
+    at: i64,
+    lists: u64,
+    state: i64,
+    caps: Option<Arc<LsCapabilities>>,
+}
+
+/// The renderer's capabilities, asked at most every [`CAPS_EVERY_NS`]: `fill_capabilities` probes the upscalers and
+/// hashes every list each call, and this ran at every frame on the main thread (0.18 % of its samples, Hyrule Field)
+/// for a value that moves when a card, a monitor or a list changes. A change is seen within a quarter of a second;
+/// none yet is asked again at once (the fake renderer of the tests at every call).
+fn caps_sample() -> CapsKept {
+    static KEPT: std::sync::Mutex<CapsKept> = std::sync::Mutex::new(CapsKept { at: 0, lists: 0, state: 0, caps: None });
+    let now = host_sys::time::now_ns();
+    let sample = |kept: &mut CapsKept, window: bool| {
+        if !window || kept.lists == 0 || now.saturating_sub(kept.at) >= CAPS_EVERY_NS {
+            let caps = link::capabilities().map(Arc::new);
+            let (lists, state) = caps.as_deref().map_or((0, 0), caps_hashes_of);
+            *kept = CapsKept { at: now, lists, state, caps };
+        }
+        kept.clone()
+    };
+    #[cfg(test)]
+    if CAPS_WINDOW_HERE.with(std::cell::Cell::get) {
+        return CAPS_KEPT_HERE.with(|k| sample(&mut k.borrow_mut(), true));
+    }
+    sample(&mut KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner), !host_sys::FAKE)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// (tests) [`caps_sample`] keeps the renderer's answer for [`CAPS_EVERY_NS`] on this thread, by this thread's fake
+    /// clock, as the game does, where the fake renderer is otherwise asked at every call.
+    static CAPS_WINDOW_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CAPS_KEPT_HERE: std::cell::RefCell<CapsKept> = std::cell::RefCell::default();
+}
+
+/// [`caps_hashes`] of capabilities `c`. The lists' hash takes in what the renderer's own `generation` does
+/// (gpu/vk/settings/caps.cpp `fill_capabilities`) but its locks and its upscalers' reasons: those move with the Upscaler
+/// (Render resolution is fixed by DLAA, the FSR 4 model by FSR 4, ...), and moving the generation on with them had the
+/// menu read and lay out every tab again over the next frames, each past the 5 ms its frame listener may, until it
+/// was stopped (its rows gone, the Sharpness slider with them, for 5 s).
+///
+/// What a declaration is made of stays in, locks or no locks: the lists a choice row fills from, the capabilities a
+/// choice needs to be offered, and the two numbers a slider's values stop at ([`CHOICE_TOPS`]: the display's refresh,
+/// and the most frames this PC's frame engine makes). A declaration keeps its `hi`, so the ceiling has to move the
+/// generation or the row keeps the stop of the engine it left: the Frame generation multiplier of a PC that switched
+/// from NVIDIA DLSS Frame Generation (2x on an RTX 40) to Built-in (no stop) would stay at 2x forever.
+///
+/// [`CHOICE_TOPS`]: crate::settings::decl::CHOICE_TOPS
+fn caps_hashes_of(c: &LsCapabilities) -> (u64, i64) {
+    use std::hash::{Hash, Hasher};
+    let mut lists = std::collections::hash_map::DefaultHasher::new();
+    (c.n_sizes, c.n_monitors, c.n_gpus, c.n_menu_langs, c.n_game_langs, c.refresh_mhz, c.dlss_fg_most, c.has)
+        .hash(&mut lists);
+    (c.n_reshade_files, c.n_outputs, c.n_mics, c.n_aspects, c.n_nfc_tags).hash(&mut lists);
+    for size in &c.sizes {
+        (size.w, size.h, size.picture_w, size.picture_h, size.native, size.reduced, size.custom).hash(&mut lists);
+    }
+    (&c.monitors, &c.gpus, &c.menu_langs, &c.game_langs).hash(&mut lists);
+    (&c.output_ids, &c.monitor_ids, &c.gpu_ids).hash(&mut lists);
+    (&c.reshade_files, &c.outputs, &c.mics, &c.aspects, c.aspect_monitors, &c.nfc_tags).hash(&mut lists);
+    let mut state = std::collections::hash_map::DefaultHasher::new();
+    (c.locked(), c.upscaler_why()).hash(&mut state);
+    (lists.finish().wrapping_add(1).max(1), i64::from_ne_bytes(state.finish().to_ne_bytes()) | 1)
+}
+
+/// How long [`caps_sample`] keeps the renderer's answer.
 const CAPS_EVERY_NS: i64 = 250_000_000;
 
 /// A service row's kind as `SettingsHostDecl.kind` says it.
@@ -348,6 +426,8 @@ fn list_choices(list: &str, caps: Option<&LsCapabilities>) -> Vec<J> {
 /// the control bridge's rows (longshot-game's menu.rs), which name a choice by its text.
 #[must_use]
 pub fn list_choice_texts(list: &str) -> Vec<String> {
+    // (asked live: the bridge makes its lists again by the renderer's own generation, longshot-game's menu.rs
+    // caps_generation, so a list a sample had not seen yet would be kept until the next change)
     list_choices(list, link::capabilities().as_ref()).iter().map(plain_text).collect()
 }
 
@@ -487,10 +567,15 @@ pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
     let text_of = |t: &Option<String>| text_json(t.as_deref().unwrap_or(""));
     let confirm = r.native.confirm.as_deref().unwrap_or("");
     let hints = matches!(&r.kind, SettingKind::Choice { hints, .. } if !hints.is_empty()) || r.restart;
+    let choice_hints: Vec<J> = match &r.kind {
+        SettingKind::Choice { hints, .. } => hints.iter().map(|h| text_json(h)).collect(),
+        _ => Vec::new(),
+    };
     json!({
         "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
         "label": text_json(&r.label), "help": text_json(&r.help), "lo": lo, "hi": hi, "step": step, "default": default,
-        "choices": choices, "opens": "", "verb": text_of(&r.native.verb), "confirm": text_json(confirm), "unit": unit,
+        "choices": choices, "choiceHints": choice_hints, "opens": "", "verb": text_of(&r.native.verb),
+        "confirm": text_json(confirm), "unit": unit,
         "picks": r.native.picks.as_deref().unwrap_or(""),
         "headings": r.native.headings.iter()
             .map(|(label, first)| json!({ "label": text_json(label), "first": first.saturating_add(r.native.first) }))
@@ -510,7 +595,7 @@ pub fn service_decl_json(r: &MenuRow, caps: Option<&LsCapabilities>) -> J {
 /// The top a row's values stop at on this PC (`"choiceTop"`), `None` for none.
 fn top_of(r: &MenuRow) -> Option<i64> {
     r.native.choice_top.as_ref()?;
-    top_in(r, link::capabilities().as_ref())
+    top_in(r, caps().as_deref())
 }
 
 /// [`top_of`] from capabilities read already (the declarations' read: one capabilities read for all its rows).
@@ -539,7 +624,7 @@ fn not_pickable(r: &MenuRow, caps: Option<&LsCapabilities>) -> Vec<i64> {
 
 /// Whether a row takes `v` from a set: not one of its values shown only ([`not_pickable`]), nor past its top.
 fn pickable(r: &MenuRow, v: i64) -> bool {
-    !not_pickable(r, link::capabilities().as_ref()).contains(&v) && top_of(r).is_none_or(|t| v <= t)
+    !not_pickable(r, caps().as_deref()).contains(&v) && top_of(r).is_none_or(|t| v <= t)
 }
 
 /// A settings service's row as the mod reads its declaration, already translated into `id`'s words (`say_lit` for a
@@ -573,24 +658,72 @@ fn service_decl_said(
     let verb = r.native.verb.as_deref().map_or_else(String::new, say_lit);
     let confirm = r.native.confirm.as_deref().map_or_else(String::new, say_lit);
     let hints = matches!(&r.kind, SettingKind::Choice { hints, .. } if !hints.is_empty()) || r.restart;
-    json!({
-        "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
-        "label": label, "help": help, "lo": lo, "hi": hi, "step": step, "default": default,
-        "choices": choices, "opens": "", "verb": verb, "confirm": confirm, "unit": unit,
-        "picks": r.native.picks.as_deref().unwrap_or(""),
-        "headings": r.native.headings.iter()
-            .map(|(label, first)| json!({ "label": say_lit(label), "first": first.saturating_add(r.native.first) }))
-            .collect::<Vec<_>>(),
-        "displayScale": r.format.scale,
-        "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
-        "notPickable": not_pickable(r, caps),
-        "shownOrder": r.native.shown_order.iter().map(|i| i.saturating_add(r.native.first)).collect::<Vec<_>>(),
-        "flags": {
-            "restart": r.restart, "presetExempt": r.preset_exempt, "stopsAtEnds": r.native.stops_at_ends,
-            "wraps": r.native.wraps, "commitOnRelease": r.native.commit_on_release, "hints": hints,
-            "game": !AREA_MODS.contains(&r.mod_id.as_str()),
-        },
-    })
+    let choice_hints: Vec<J> = match &r.kind {
+        SettingKind::Choice { hints, .. } => hints.iter().map(|h| J::String(say_lit(h))).collect(),
+        _ => Vec::new(),
+    };
+    // (built field by field, each value moved in: `json!` would serialise each of them again, most of the call)
+    let headings: Vec<J> = r
+        .native
+        .headings
+        .iter()
+        .map(|(label, first)| {
+            obj([("label", J::String(say_lit(label))), ("first", J::from(first.saturating_add(r.native.first)))])
+        })
+        .collect();
+    let shown_order: Vec<J> = r.native.shown_order.iter().map(|i| J::from(i.saturating_add(r.native.first))).collect();
+    let flags = obj([
+        ("restart", J::Bool(r.restart)),
+        ("presetExempt", J::Bool(r.preset_exempt)),
+        ("stopsAtEnds", J::Bool(r.native.stops_at_ends)),
+        ("wraps", J::Bool(r.native.wraps)),
+        ("commitOnRelease", J::Bool(r.native.commit_on_release)),
+        ("hints", J::Bool(hints)),
+        ("game", J::Bool(!AREA_MODS.contains(&r.mod_id.as_str()))),
+    ]);
+    obj([
+        ("key", J::String(r.key.to_string())),
+        ("page", J::String(r.section.tab.to_string())),
+        ("section", serde_json::to_value(&r.section.heading).unwrap_or(J::Null)),
+        ("kind", serde_json::to_value(kind_name_of(&r.kind)).unwrap_or(J::Null)),
+        ("label", J::String(label)),
+        ("help", J::String(help)),
+        ("lo", J::from(lo)),
+        ("hi", J::from(hi)),
+        ("step", J::from(step)),
+        ("default", J::from(default)),
+        ("choices", J::Array(choices)),
+        ("choiceHints", J::Array(choice_hints)),
+        ("opens", J::String(String::new())),
+        ("verb", J::String(verb)),
+        ("confirm", J::String(confirm)),
+        ("unit", unit.map_or(J::Null, J::String)),
+        ("picks", J::String(r.native.picks.as_deref().unwrap_or("").to_owned())),
+        ("headings", J::Array(headings)),
+        ("displayScale", serde_json::to_value(r.format.scale).unwrap_or(J::Null)),
+        ("mod", serde_json::to_value(&r.mod_id).unwrap_or(J::Null)),
+        ("after", serde_json::to_value(&r.section.after).unwrap_or(J::Null)),
+        ("before", serde_json::to_value(&r.section.before).unwrap_or(J::Null)),
+        ("order", serde_json::to_value(r.section.order).unwrap_or(J::Null)),
+        ("notPickable", serde_json::to_value(not_pickable(r, caps)).unwrap_or(J::Null)),
+        ("shownOrder", J::Array(shown_order)),
+        ("flags", flags),
+    ])
+}
+
+/// A hasher fed as text is written to it ([`std::fmt::Write`]), with no `String` made.
+struct HashWrite<'a, H: std::hash::Hasher>(&'a mut H);
+
+impl<H: std::hash::Hasher> std::fmt::Write for HashWrite<'_, H> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0.write(s.as_bytes());
+        Ok(())
+    }
+}
+
+/// An object of `fields`, each value moved in.
+fn obj<const N: usize>(fields: [(&str, J); N]) -> J {
+    J::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
 /// The declarations `decls` answers: the settings service's placed rows, then the Play recording page's, each whose key
@@ -599,17 +732,17 @@ fn read_decls_said(
     rows: &[MenuRow],
     keys: &[String],
     pages: &[String],
+    caps: Option<&LsCapabilities>,
     say_lit: impl Fn(&str) -> String,
     say_j: impl Fn(&J) -> String,
     said_rec: impl Fn(J) -> J,
 ) -> Vec<J> {
     let wanted = |key: &str, page: &str| keys.iter().any(|k| k == key) || pages.iter().any(|p| p == page);
-    let caps = link::capabilities();
     let status = link::status();
     let mut list: Vec<J> = rows
         .iter()
         .filter(|r| placed(r) && wanted(&r.key, &r.section.tab))
-        .map(|r| service_decl_said(r, caps.as_ref(), status.as_ref(), &say_lit, &say_j))
+        .map(|r| service_decl_said(r, caps, status.as_ref(), &say_lit, &say_j))
         .collect();
     if pages.iter().any(|p| p == "recordings") || keys.iter().any(|k| super::recordings::owns(k)) {
         list.extend(
@@ -846,7 +979,7 @@ fn service_value(r: &MenuRow, v: i64) -> Option<SettingValue> {
         SettingKind::Toggle | SettingKind::Binding { .. } => SettingValue::Bool(v != 0),
         SettingKind::Choice { .. } => {
             let i = v.checked_sub(r.native.first)?;
-            let n = choices_of(r, link::capabilities().as_ref()).len();
+            let n = choices_of(r, caps().as_deref()).len();
             (0..i64::try_from(n).ok()?).contains(&i).then_some(SettingValue::Int(i))?
         }
         SettingKind::Slider { .. } => SettingValue::Int(v),
@@ -890,7 +1023,7 @@ fn size_of_value(r: &MenuRow, v: i64) -> Option<(u32, u32)> {
         _ => return None,
     };
     let i = usize::try_from(v.checked_sub(r.native.first)?.checked_sub(own)?).ok()?;
-    let caps = link::capabilities()?;
+    let caps = caps()?;
     let z = caps.sizes().get(i)?;
     Some((u32::from(z.w), u32::from(z.h)))
 }
@@ -1011,12 +1144,12 @@ impl Services {
         // priority follows it, Frame generation by where NVIDIA Streamline would start or stop, before Vulkan)
         let index = RowIndex::of(&rows);
         let status = link::status();
-        let caps = link::capabilities();
+        let caps = caps();
         let gyro = host_sys::input::gyro_status();
         for r in index.restart_when.iter().filter_map(|&i| index.rows.get(i)) {
             let value = int_of_value(&r.value) + r.native.first;
             let holds = r.native.restart_when.as_ref().is_some_and(|e| {
-                self.with_facts_in(&rows, &index, value, J::Null, false, status.as_ref(), caps.as_ref(), gyro, |n| {
+                self.with_facts_in(&rows, &index, value, J::Null, false, status.as_ref(), caps.as_deref(), gyro, |n| {
                     e.eval(n).truth()
                 })
             });
@@ -1149,7 +1282,14 @@ impl Services {
         gyro: i32,
         f: impl FnOnce(&mut crate::settings::facts::Ctx<'_>) -> R,
     ) -> R {
-        let setting = |k: &str| index.placed(k).map(|r| int_of_value(&r.value) + r.native.first);
+        // (a hidden setting read only when a rule asks for it: reading them all for each row was most of a page's
+        //  `rows`, 0.4 ms of 0.56 for Graphics' 64 rows)
+        let setting = |k: &str| {
+            index
+                .placed(k)
+                .map(|r| int_of_value(&r.value) + r.native.first)
+                .or_else(|| self.settings.borrow().hidden_fact(&self.storage.borrow(), k).map(|v| int_of_value(&v)))
+        };
         let setting_text = |k: &str| {
             rows.iter().find(|r| r.key == k).and_then(|r| match &r.value {
                 SettingValue::Text(t) => Some(t.clone()),
@@ -1271,6 +1411,17 @@ impl Services {
         true
     }
 
+    fn set_device_service(&self, row: &MenuRow, v: i64, sampled: Option<Arc<LsCapabilities>>) -> bool {
+        let SettingKind::Choice { .. } = &row.kind else { return false };
+        let Some(i) = v.checked_sub(row.native.first) else { return false };
+        let n = choices_of_in(row, sampled.as_deref(), None).len();
+        if !(0..i64::try_from(n).unwrap_or(0)).contains(&i) {
+            return false;
+        }
+        self.settings.borrow().menu().set_sampled(&row.mod_id, &row.key, SettingValue::Int(i), sampled);
+        true
+    }
+
     /// The settings service's text row of `key` set to `text`, or its keybind row to the key `text` names (`""`: none):
     /// true when it is one and takes it.
     fn put_service(&self, key: &str, text: &str) -> bool {
@@ -1309,6 +1460,15 @@ impl Services {
         f[Fact::DynamicResolution as usize] = at.and_then(|a| a.dynamic_resolution()).map_or(-1, i64::from);
         f[Fact::PromptFace as usize] = i64::from(self.prompt_face());
         f[Fact::Gyro as usize] = i64::from(host_sys::input::gyro_status());
+        f[Fact::CapsState as usize] = caps_hashes().1;
+        use std::hash::{Hash, Hasher};
+        let mut hidden = std::collections::hash_map::DefaultHasher::new();
+        for (key, value) in self.settings.borrow().hidden_facts(&self.storage.borrow()) {
+            key.hash(&mut hidden);
+            // (each value written straight into the hash: this runs at every frame, and a String a value was most of it)
+            let _ = std::fmt::Write::write_fmt(&mut HashWrite(&mut hidden), format_args!("{value:?}"));
+        }
+        f[Fact::HiddenSettings as usize] = i64::from_ne_bytes(hidden.finish().to_ne_bytes());
         f
     }
 
@@ -1407,14 +1567,14 @@ impl Services {
         j["previewSeconds"] = json!(seconds);
         j["restart"] = json!(if question == "restart" { pending } else { Vec::new() });
         // (a mod's permission prompt waits: the menu shows the Mods tab, which draws it, whatever tab was chosen; the
-        //  renderer opens the menu for it once, game_mods_state)
+        //  menu opens for it once, menu_input.rs PromptOpens)
         j["prompt"] = json!(self.perms.borrow().menu().waiting() != 0);
         j
     }
 
     /// The rows of `keys` now, before their words are looked up (null for a key with none).
     fn rows_raw<K: AsRef<str>>(&self, rows: &[MenuRow], index: &RowIndex, keys: &[K]) -> Vec<J> {
-        let caps = link::capabilities();
+        let caps = caps();
         let status = link::status();
         let pending = self.restart_pending();
         let gyro = host_sys::input::gyro_status();
@@ -1425,8 +1585,8 @@ impl Services {
                     return self.settings_host.borrow_mut().recordings.state(k).unwrap_or(J::Null);
                 }
                 let Some(r) = index.placed(k) else { return J::Null };
-                let mut j = service_state_json_in(r, caps.as_ref(), status.as_ref(), pending.iter().any(|p| p == k));
-                self.rules_state(rows, index, r, &mut j, status.as_ref(), caps.as_ref(), gyro);
+                let mut j = service_state_json_in(r, caps.as_deref(), status.as_ref(), pending.iter().any(|p| p == k));
+                self.rules_state(rows, index, r, &mut j, status.as_ref(), caps.as_deref(), gyro);
                 j
             })
             .collect()
@@ -1472,6 +1632,11 @@ impl Services {
 }
 
 impl SettingsHostApi for Services {
+    fn open(&self, _cx: &mut CallCx<'_>) -> ApiResult<()> {
+        let _ = link::action(link::Action::Open);
+        Ok(())
+    }
+
     fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Json> {
         let why: Option<&str> = None;
         let ops: &[&str] = {
@@ -1487,6 +1652,7 @@ impl SettingsHostApi for Services {
                 "bind",
                 "status",
                 "answer",
+                "open",
             ]
         };
         Json::from_value(&json!({
@@ -1516,16 +1682,39 @@ impl SettingsHostApi for Services {
                 return Ok(cached.clone());
             }
         }
+        // (a page's first read a generation: its rows worded and the renderer's capabilities asked afresh, past a
+        //  callback's budget on a slow PC (6 ms reported); the menu's, once a page a generation, counted in none, as a
+        //  shader's compile is: the menu stopped after 3 of them on its first open)
+        let (c0, w0) = (host_sys::time::thread_user_ns(), host_sys::time::now_ns());
+        let sampled = caps();
         let decls = read_decls_said(
             &rows,
             &keys,
             &pages,
+            sampled.as_deref(),
             |s| self.text_for(cx.mod_id, s, None),
             |j| self.say(cx.mod_id, j),
-            |d| self.said(cx.mod_id, d, &["label", "help", "verb", "confirm", "choices"]),
+            |d| self.said(cx.mod_id, d, &["label", "help", "verb", "confirm", "choices", "choiceHints"]),
         );
-        let out = Json::tree(json!({ "generation": generation, "decls": decls }))?;
+        // (built as it is: `json!` would copy each declaration again, a third of the call)
+        let out = Json::tree(J::Object(serde_json::Map::from_iter([
+            ("generation".to_owned(), J::from(generation)),
+            ("decls".to_owned(), J::Array(decls)),
+        ])))?;
         let mut sv = self.settings_host.borrow_mut();
+        for r in rows
+            .iter()
+            .filter(|r| placed(r) && (keys.contains(&r.key) || pages.iter().any(|page| page == r.section.tab.as_ref())))
+        {
+            if matches!(r.native.choices_from.as_deref(), Some("audioOutputs" | "monitors" | "microphones" | "gpus")) {
+                let key = (cx.mod_id.clone(), r.key.clone());
+                if let Some(c) = &sampled {
+                    sv.device_choices.insert(key, Arc::clone(c));
+                } else {
+                    sv.device_choices.remove(&key);
+                }
+            }
+        }
         if sv.decls_gen != generation {
             sv.decls_cache.clear();
             sv.decls_gen = generation;
@@ -1535,6 +1724,10 @@ impl SettingsHostApi for Services {
                 sv.decls_cache.clear();
             }
             sv.decls_cache.insert(cache_key, out.clone());
+        }
+        drop(sv);
+        if cacheable {
+            cx.host.uncounted(host_sys::time::thread_user_ns() - c0, host_sys::time::now_ns() - w0);
         }
         Ok(out)
     }
@@ -1576,13 +1769,13 @@ impl SettingsHostApi for Services {
         let is_choice = matches!(r.kind, SettingKind::Choice { .. });
         let needs_caps =
             has_rules || (is_choice && (r.native.choices_from.is_some() || r.key == "frame_generation_target"));
-        let caps = needs_caps.then(link::capabilities).flatten();
+        let caps = needs_caps.then(caps).flatten();
         let status = (has_rules || (is_choice && r.native.choices_from.is_some())).then(link::status).flatten();
-        let choices = is_choice.then(|| choices_of_in(r, caps.as_ref(), status.as_ref()));
+        let choices = is_choice.then(|| choices_of_in(r, caps.as_deref(), status.as_ref()));
         let mut out = Vec::with_capacity(vals.len());
         if has_rules {
             let gyro = host_sys::input::gyro_status();
-            self.with_facts_in(&rows, &index, 0, J::Null, false, status.as_ref(), caps.as_ref(), gyro, |ctx| {
+            self.with_facts_in(&rows, &index, 0, J::Null, false, status.as_ref(), caps.as_deref(), gyro, |ctx| {
                 for v in vals {
                     ctx.value = i64::from(v);
                     let t = crate::settings::when::Rule::first(&r.native.text_when, &*ctx)
@@ -1599,7 +1792,7 @@ impl SettingsHostApi for Services {
         Json::from_value(&J::Array(out))
     }
 
-    fn set(&self, _cx: &mut CallCx<'_>, key: &str, value: i64, promise: Promise) -> ApiResult<()> {
+    fn set(&self, cx: &mut CallCx<'_>, key: &str, value: i64, promise: Promise) -> ApiResult<()> {
         let Ok(v) = i32::try_from(value) else {
             promise.reject(ApiError::settings_host("off_step", "No step of this setting reaches that value."));
             return Ok(());
@@ -1634,7 +1827,15 @@ impl SettingsHostApi for Services {
             let _ = self.set_service("quality_preset", 0);
             self.dynamic_resolution_follow();
             promise.resolve(Value::Bool(true));
-        } else if self.set_service(key, i64::from(v)) {
+        } else if self.service_row(key).is_some_and(|r| {
+            if matches!(r.native.choices_from.as_deref(), Some("audioOutputs" | "monitors" | "microphones" | "gpus")) {
+                let sampled =
+                    self.settings_host.borrow().device_choices.get(&(cx.mod_id.clone(), key.to_owned())).cloned();
+                self.set_device_service(&r, i64::from(v), sampled)
+            } else {
+                self.set_service(key, i64::from(v))
+            }
+        }) {
             promise.resolve(Value::Bool(true));
         } else if self.service_row(key).is_some() {
             promise.reject(ApiError::settings_host("off_step", "No step of this setting reaches that value."));
@@ -1667,14 +1868,14 @@ impl SettingsHostApi for Services {
             .filter(|r| matches!(r.kind, SettingKind::Binding { .. }))
             .and_then(|r| Some((r, hb::button_of(key)?)))
         {
-            // (a binding's Reset: the host's, not the renderer's (its MENU_PRESS has none: unknown_row): its inputs, and
+            // (a binding's Reset: the host's, not the renderer's (its RENDERER_ACTION has none: unknown_row): its inputs, and
             // its Toggle (its own setting), back to their defaults)
             hb::reset(button);
             self.settings.borrow().menu().set(&row.mod_id, &row.key, row.default.clone());
             self.binds_moved();
             promise.resolve(Value::Bool(true));
         } else if link::action(link::Action::Press(key)) == 1 {
-            // (the renderer's buttons: its MENU_PRESS table)
+            // (the renderer's buttons: its RENDERER_ACTION table)
             promise.resolve(Value::Bool(true));
         } else if let Some(row) = self.service_row(key).filter(|r| r.kind == SettingKind::Button) {
             self.settings.borrow().menu().set(&row.mod_id, &row.key, SettingValue::None);
@@ -1793,7 +1994,7 @@ fn set_takes(binding: bool, v: i32) -> bool {
 
 /// The page the menu shows told to the renderer (`Action::Page`) when it moved: the page of the first placed row among
 /// the keys `rows` read (the menu reads a page's rows as it shows it; a key of no row, the Play recording page's, says
-/// nothing). The renderer runs the microphone test while it is Audio (menu_on_tab).
+/// nothing). The microphone test runs while it is Audio (`devices.rs`, which takes the action).
 fn tell_page(told: &mut Option<String>, rows: &[MenuRow], keys: &[&str], act: &dyn Fn(link::Action<'_>)) {
     let page = keys.iter().find_map(|k| rows.iter().find(|r| r.key == *k && placed(r) && !r.section.tab.is_empty()));
     let Some(page) = page.map(|r| r.section.tab.as_ref()) else { return };
@@ -1817,6 +2018,91 @@ pub(crate) static FAKE_RENDERER: std::sync::Mutex<()> = std::sync::Mutex::new(()
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn device_selection_keeps_the_displayed_device_when_the_list_changes() {
+        use crate::manifest::{Reader, Version, parse_toml};
+        use crate::settings::decl::{SettingDecl, decl_of};
+        use crate::settings::options::{MemOptions, OptionsFile};
+        use host_sys::settings_link::fake_set;
+
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        host_sys::fake::reset();
+        CAPS_WINDOW_HERE.with(|w| w.set(true));
+        CAPS_KEPT_HERE.with(|k| *k.borrow_mut() = Default::default());
+        let main = MainThread::for_tests();
+        let path = format!("{}/../../mods/audio/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let man = parse_toml(&std::fs::read(path).expect("audio mod.toml"), Reader::System).expect("parse");
+        let decls: Vec<SettingDecl> = man.settings.iter().map(decl_of).collect();
+        let options = Arc::new(MemOptions::default());
+        let services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        *services.settings.borrow_mut() =
+            crate::settings::service::Settings::new(options.clone(), Box::new(|_, _| None));
+        services.settings.borrow_mut().declare_native("system/audio", Version::new(1, 0, 0), &decls);
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+
+        let mut before = LsCapabilities { n_outputs: 2, ..LsCapabilities::default() };
+        before.outputs[0][0] = b'A';
+        before.outputs[1][0] = b'B';
+        before.output_ids[0][0] = b'a';
+        before.output_ids[1][0] = b'b';
+        fake_set(Some(before), None);
+        struct NoHost;
+        impl crate::call::CallHost for NoHost {
+            fn promise(&mut self) -> Promise {
+                unreachable!()
+            }
+            fn call_now(&mut self, _: crate::CallbackId) -> ApiResult<Value> {
+                unreachable!()
+            }
+            fn keep(&mut self, _: crate::CallbackId) {}
+            fn release(&mut self, _: crate::CallbackId) {}
+            fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> {
+                None
+            }
+            fn fault(&mut self, _: &str, _: &str) {}
+        }
+        let menu = ModId::new("system/menu");
+        let mut host = NoHost;
+        let mut cx = CallCx::on_main(&main, &menu, &mut host);
+        let keys = Json::from_value(&json!(["output_device"])).expect("keys");
+        let pages = Json::from_value(&json!([])).expect("pages");
+        let shown =
+            SettingsHostApi::decls(&services, &mut cx, &keys, &pages).expect("decls").to_value().expect("value");
+        assert_eq!(shown["decls"][0]["choices"][1], json!("A"));
+
+        let mut after = LsCapabilities { n_outputs: 1, ..LsCapabilities::default() };
+        after.outputs[0][0] = b'B';
+        after.output_ids[0][0] = b'b';
+        fake_set(Some(after), None);
+        let settlements = Arc::new(crate::call::Settlements::default());
+        SettingsHostApi::set(&services, &mut cx, "output_device", 1, settlements.promise(1)).expect("set");
+        // The renderer can change again before the queued edit is applied.
+        host_sys::fake::advance(CAPS_EVERY_NS);
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+        assert_eq!(options.line("audio_output_device_id").as_deref(), Some("a"));
+        assert_eq!(options.line("audio_output_device_name").as_deref(), Some("A"));
+        CAPS_WINDOW_HERE.with(|w| w.set(false));
+        fake_set(None, None);
+    }
+
+    #[test]
+    fn a_lock_that_comes_with_the_upscaler_moves_no_declarations() {
+        use host_sys::settings_link::{LsCapabilities, fake_set};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (the renderer's generation is a hash that takes its locks and its upscalers' reasons in (gpu/vk/vk_menu.cpp
+        // `menu_capabilities`), so choosing DLAA moved it, and a moved generation had the Insert menu read and lay out a
+        // page again over the frames that followed, each past the 5 ms of CPU its frame listener may, until three of them
+        // stopped the menu and its rows were gone (#3230, #3232, #3185, #3229). Choosing DLAA changes no list the
+        // declarations are made of, so the generation holds and the page stays read.)
+        let with = |generation| {
+            fake_set(Some(LsCapabilities { n_sizes: 2, generation, ..LsCapabilities::default() }), None);
+            generation_of(&[])
+        };
+        let free = with(0x1234_5678_9abc_def0);
+        assert_eq!(with(0xabcd_ef12_3456_7890), free, "the locks moved with the Upscaler: the declarations kept");
+        fake_set(None, None);
+    }
+
     #[test]
     fn restart_now_saves_before_it_restarts() {
         use std::cell::RefCell;
@@ -1862,7 +2148,7 @@ mod tests {
         assert_eq!(
             *log.borrow(),
             ["Page(\"audio\")", "Page(\"graphics\")"],
-            "Audio told once (the mic test runs there: menu_on_tab), nothing for keys of no placed row, then Graphics"
+            "Audio told once (the mic test runs there: devices.rs), nothing for keys of no placed row, then Graphics"
         );
     }
 
@@ -2044,22 +2330,122 @@ mod tests {
     }
 
     #[test]
-    fn every_capability_moves_the_generation_on() {
+    fn every_capability_list_moves_the_generation_on() {
         use host_sys::settings_link::{LsCapabilities, fake_set};
         let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // (the renderer's generation is a hash that takes its capabilities in, gpu/vk/vk_menu.cpp menu_capabilities: a
-        // change in any of its 64 bits moves the declarations' on)
-        let lists = 0x1234_5678_9abc_def0_u64;
-        let with = |generation| {
-            fake_set(Some(LsCapabilities { generation, ..LsCapabilities::default() }), None);
+        // (what the declarations' choices are made of, as the renderer's own generation takes them in,
+        // gpu/vk/settings/caps.cpp fill_capabilities: each change has the menu read its declarations again)
+        let with = |caps: LsCapabilities| {
+            fake_set(Some(caps), None);
             generation_of(&[])
         };
-        let without = with(lists);
-        for bit in 0..64 {
-            let g = with(lists ^ (1 << bit));
-            assert_ne!(g, without, "bit {bit} arrives after the menu read its rows: they are read again");
+        let base = with(LsCapabilities::default());
+        let mut changed: Vec<(&str, LsCapabilities)> = Vec::new();
+        let c = LsCapabilities { n_sizes: 3, ..Default::default() };
+        changed.push(("an output size", c));
+        let c = LsCapabilities { n_monitors: 2, ..Default::default() };
+        changed.push(("a monitor", c));
+        let c = LsCapabilities { n_gpus: 2, ..Default::default() };
+        changed.push(("a GPU", c));
+        let mut c = LsCapabilities::default();
+        c.sizes[0].w = 1920;
+        changed.push(("an output size's contents", c));
+        let mut c = LsCapabilities::default();
+        c.monitors[0][0] = b'a';
+        changed.push(("a monitor's contents", c));
+        let mut c = LsCapabilities::default();
+        c.gpus[0][0] = b'a';
+        changed.push(("a GPU's contents", c));
+        let mut c = LsCapabilities::default();
+        c.menu_langs[0][0] = b'a';
+        changed.push(("a menu language", c));
+        let mut c = LsCapabilities::default();
+        c.game_langs[0][0] = b'a';
+        changed.push(("a game language", c));
+        for (what, set_count) in [
+            ("menu languages", (|c: &mut LsCapabilities| c.n_menu_langs = 1) as fn(&mut LsCapabilities)),
+            ("game languages", |c: &mut LsCapabilities| c.n_game_langs = 1),
+            ("ReShade presets", |c: &mut LsCapabilities| c.n_reshade_files = 1),
+            ("audio outputs", |c: &mut LsCapabilities| c.n_outputs = 1),
+            ("microphones", |c: &mut LsCapabilities| c.n_mics = 1),
+            ("aspects", |c: &mut LsCapabilities| c.n_aspects = 1),
+            ("NFC tags", |c: &mut LsCapabilities| c.n_nfc_tags = 1),
+            ("the frame generation ceiling", |c: &mut LsCapabilities| c.dlss_fg_most = 1),
+        ] {
+            let mut c = LsCapabilities::default();
+            set_count(&mut c);
+            changed.push((what, c));
+        }
+        let c = LsCapabilities { has: 1, ..Default::default() };
+        changed.push(("a capability", c));
+        let c = LsCapabilities { refresh_mhz: 120_000, ..Default::default() };
+        changed.push(("the refresh rate", c));
+        let mut c = LsCapabilities::default();
+        c.reshade_files[0][0] = b'a';
+        changed.push(("a ReShade preset", c));
+        let mut c = LsCapabilities::default();
+        c.outputs[0][0] = b'a';
+        changed.push(("an audio output", c));
+        let mut c = LsCapabilities::default();
+        c.mics[0][0] = b'a';
+        changed.push(("a microphone", c));
+        let mut c = LsCapabilities::default();
+        c.nfc_tags[0][0] = b'a';
+        changed.push(("an NFC tag", c));
+        for (what, caps) in changed {
+            let g = with(caps);
+            assert_ne!(g, base, "{what}: the declarations read again");
             assert!(g < 1 << 53, "a number JavaScript holds exactly");
         }
+        fake_set(None, None);
+    }
+
+    #[test]
+    fn a_lock_or_an_upscalers_reason_moves_the_rows_not_the_generation() {
+        use host_sys::settings_link::{LsCapabilities, fake_set};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (the Upscaler changed to DLAA: the renderer locks Render resolution, and says why; nothing the declarations
+        // are made of changed, so the menu must not read and lay out every tab again, past its 5 ms a frame)
+        let free = LsCapabilities { n_sizes: 2, ..LsCapabilities::default() };
+        let mut locked = free.clone();
+        locked.n_locked = 1;
+        locked.locked[0].key[..10].copy_from_slice(b"resolution");
+        locked.locked[0].why[..4].copy_from_slice(b"DLAA");
+        let mut why = free.clone();
+        why.upscaler_why[1][..5].copy_from_slice(b"No FP");
+        fake_set(Some(free.clone()), None);
+        let (g, state) = (generation_of(&[]), caps_hashes().1);
+        for (what, caps) in [("a lock", locked), ("an upscaler's reason", why)] {
+            fake_set(Some(caps), None);
+            assert_eq!(generation_of(&[]), g, "{what}: the same generation, the declarations kept");
+            assert_ne!(caps_hashes().1, state, "{what}: the rows' state moved, so they are pushed again");
+        }
+        fake_set(Some(free), None);
+        assert_eq!(caps_hashes().1, state, "back as it was");
+        fake_set(None, None);
+    }
+
+    #[test]
+    fn the_ceiling_the_frame_engine_reports_moves_the_declarations_on() {
+        use host_sys::settings_link::{LsCapabilities, fake_set};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (Frame gen. multiplier stops at the most frames this PC's engine makes: 2x on an RTX 40 at NVIDIA DLSS
+        // Frame Generation, 6x on an RTX 50, and nothing stops it at Built-in (#1486). The declaration keeps that
+        // stop, and the locks that come and go with the engine no longer move the generation (#3223), so the
+        // ceiling itself has to: a PC that leaves DLSS FG would keep its slider capped at 2x for good.)
+        let mut r = choice("frame_generation_multiplier", &[], None, 2);
+        r.kind = SettingKind::Slider { lo: 2, hi: 8, step: 1 };
+        r.default = SettingValue::Int(2);
+        r.native.choice_top = Some("dlssFgMost".into());
+        let mut gens = Vec::new();
+        for (most, want) in [(1u8, 2), (5, 6), (0, 8)] {
+            let caps = LsCapabilities { dlss_fg_most: most, ..LsCapabilities::default() };
+            fake_set(Some(caps.clone()), None);
+            assert_eq!(service_decl_json(&r, Some(&caps))["hi"], json!(want), "{want}x at dlss_fg_most {most}");
+            gens.push(generation_of(&[]));
+        }
+        assert_ne!(gens[0], gens[1], "a higher ceiling: the declarations read again, the slider stops at 6x");
+        assert_ne!(gens[1], gens[2], "and as it goes away, they read again for the full 8x");
         fake_set(None, None);
     }
 
@@ -2292,12 +2678,14 @@ mod tests {
     }
 
     /// `settingsHost.texts` for a `textWhen` slider (like `pad_speaker_sync`, 51 stops) or a `choicesFrom` choice
-    /// must resolve capabilities at most once per call rather than once or twice per value (each `menu_capabilities`
+    /// must resolve capabilities at most once per call rather than once or twice per value (each `fill_capabilities`
     /// FFI call probes upscalers and hashes lists on the main thread, exceeding the 5 ms script budget on 51 stops).
     #[test]
     fn texts_reads_capabilities_once_across_all_values() {
         use crate::manifest::{Reader, Version, parse_toml};
         use crate::settings::decl::{SettingDecl, decl_of};
+        // (it sets the stand-in renderer, which every test of this binary shares)
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
         host_sys::fake::reset();
         let main = game_sites::MainThread::for_tests();
@@ -2320,7 +2708,8 @@ mod tests {
         caps.sizes[2] = link::LsSize { w: 2560, h: 1440, picture_w: 2560, picture_h: 1440, ..link::LsSize::default() };
         link::fake_set(Some(caps), Some(link::LsRendererStatus::default()));
 
-        struct NoHost;
+        /// Counts the calls told of work no budget counts.
+        struct NoHost(std::rc::Rc<std::cell::Cell<usize>>);
         impl crate::call::CallHost for NoHost {
             fn promise(&mut self) -> Promise {
                 unreachable!()
@@ -2334,10 +2723,14 @@ mod tests {
                 None
             }
             fn fault(&mut self, _: &str, _: &str) {}
+            fn uncounted(&mut self, _: i64, _: i64) {
+                self.0.set(self.0.get() + 1);
+            }
         }
 
         let menu_id = ModId::new("system/menu");
-        let mut h = NoHost;
+        let uncounted = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut h = NoHost(std::rc::Rc::clone(&uncounted));
         let mut cx = CallCx::on_main(&main, &menu_id, &mut h);
 
         // 51-value textWhen slider (pad_speaker_sync: -250..=250 step 10).
@@ -2377,12 +2770,15 @@ mod tests {
             .expect("decls 1")
             .to_value()
             .expect("v1");
+        // (a page's first read a generation is the menu's in no budget: several ms on a slow CPU, the menu stopped)
+        assert_eq!(uncounted.get(), 1, "an uncached decls is counted in no budget");
         link::fake_capabilities_reset_asked();
         let d2 = SettingsHostApi::decls(&services, &mut cx, &empty_keys, &gfx_pages)
             .expect("decls 2")
             .to_value()
             .expect("v2");
         assert_eq!(d1, d2, "cached decls match");
+        assert_eq!(uncounted.get(), 1, "a cached decls is counted as any call is");
         assert_eq!(link::fake_capabilities_asked(), 1, "cache hit only checks generation, does not rebuild decls");
 
         let mut caps2 = LsCapabilities { generation: 99, ..LsCapabilities::default() };
@@ -2415,5 +2811,227 @@ mod tests {
         assert_eq!(after["decls"][0]["choices"].as_array().unwrap().len(), 1);
         assert_eq!(before["decls"][0]["hi"], 1);
         assert_eq!(after["decls"][0]["hi"], 0);
+    }
+
+    /// `decls` hands the menu each setting's `wraps` and `stopsAtEnds` (tests/test_menu_slider_ends.py checks which
+    /// settings declare them): Sharpness goes round, a stopping slider says it stops.
+    #[test]
+    fn decls_hand_the_menu_wraps_and_stops_at_ends() {
+        use crate::manifest::{Reader, Version, parse_toml};
+        use crate::settings::decl::{SettingDecl, decl_of};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        host_sys::fake::reset();
+        let main = game_sites::MainThread::for_tests();
+        let services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        for m in ["graphics", "fog"] {
+            let path = format!("{}/../../mods/{m}/mod.toml", env!("CARGO_MANIFEST_DIR"));
+            let man = parse_toml(&std::fs::read(path).expect("mod.toml"), Reader::System).expect("parse");
+            let decls: Vec<SettingDecl> = man.settings.iter().map(decl_of).collect();
+            services.settings.borrow_mut().declare_native(&format!("system/{m}"), Version::new(1, 0, 0), &decls);
+        }
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+        link::fake_set(Some(LsCapabilities::default()), Some(link::LsRendererStatus::default()));
+        struct NoHost;
+        impl crate::call::CallHost for NoHost {
+            fn promise(&mut self) -> Promise {
+                unreachable!()
+            }
+            fn call_now(&mut self, _: crate::CallbackId) -> ApiResult<Value> {
+                unreachable!()
+            }
+            fn keep(&mut self, _: crate::CallbackId) {}
+            fn release(&mut self, _: crate::CallbackId) {}
+            fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> {
+                None
+            }
+            fn fault(&mut self, _: &str, _: &str) {}
+        }
+        let menu = ModId::new("system/menu");
+        let mut h = NoHost;
+        let mut cx = CallCx::on_main(&main, &menu, &mut h);
+        let keys = Json::from_value(&json!(["sharpness", "fog_ground_near_density"])).expect("keys");
+        let out = SettingsHostApi::decls(&services, &mut cx, &keys, &Json::from_value(&json!([])).expect("pages"))
+            .expect("decls")
+            .to_value()
+            .expect("value");
+        let flags = |key: &str| {
+            out["decls"].as_array().expect("decls").iter().find(|d| d["key"] == key).map(|d| d["flags"].clone())
+        };
+        let sharp = flags("sharpness").expect("Sharpness declared");
+        assert_eq!(sharp["wraps"], json!(true), "Sharpness goes round");
+        assert_eq!(sharp["stopsAtEnds"], json!(false));
+        let fog = flags("fog_ground_near_density").expect("the fog's Near density declared");
+        assert_eq!(fog["stopsAtEnds"], json!(true), "a stopping slider says it stops");
+        assert_eq!(fog["wraps"], json!(false));
+    }
+
+    /// A row's rule reads a hidden setting's value when the rule asks (no menu row of its own, `with_facts_in`): the
+    /// fog's Ground scattering at the game's value says "Previous value" once its hidden setting has a value of its
+    /// own, and not before.
+    #[test]
+    fn a_rule_reads_a_hidden_setting_as_it_is_now() {
+        use crate::manifest::{Reader, Version, parse_toml};
+        use crate::settings::decl::{SettingDecl, decl_of};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        host_sys::fake::reset();
+        let main = game_sites::MainThread::for_tests();
+        let services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        let path = format!("{}/../../mods/fog/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let man = parse_toml(&std::fs::read(path).expect("mod.toml"), Reader::System).expect("parse");
+        let decls: Vec<SettingDecl> = man.settings.iter().map(decl_of).collect();
+        services.settings.borrow_mut().declare_native("system/fog", Version::new(1, 0, 0), &decls);
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+        link::fake_set(Some(LsCapabilities::default()), Some(link::LsRendererStatus::default()));
+        struct NoHost;
+        impl crate::call::CallHost for NoHost {
+            fn promise(&mut self) -> Promise {
+                unreachable!()
+            }
+            fn call_now(&mut self, _: crate::CallbackId) -> ApiResult<Value> {
+                unreachable!()
+            }
+            fn keep(&mut self, _: crate::CallbackId) {}
+            fn release(&mut self, _: crate::CallbackId) {}
+            fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> {
+                None
+            }
+            fn fault(&mut self, _: &str, _: &str) {}
+        }
+        let menu = ModId::new("system/menu");
+        let mut h = NoHost;
+        let mut cx = CallCx::on_main(&main, &menu, &mut h);
+        let keys = Json::from_value(&json!(["fog_ground_scattering_percent"])).expect("keys");
+        let mut text = || {
+            SettingsHostApi::rows(&services, &mut cx, &keys).expect("rows").to_value().expect("value")[0]["text"]
+                .clone()
+        };
+        assert_ne!(text(), json!("Previous value"), "the hidden setting at its default (-1): the row's own text");
+        services
+            .settings
+            .borrow_mut()
+            .native_set(
+                &main,
+                &mut services.storage.borrow_mut(),
+                "system/fog",
+                "fog_ground_scattering",
+                &SettingValue::Int(5),
+            )
+            .expect("set");
+        assert_eq!(text(), json!("Previous value"), "the hidden setting set: the rule reads its value now");
+    }
+
+    /// The events a frame fires, kept: `settingsHost.rowsChanged`'s rows, by the mod they went to.
+    #[derive(Default)]
+    struct Told(Vec<(u16, J)>);
+
+    impl ScriptHost for Told {
+        fn start(
+            &mut self,
+            _: &MainThread,
+            _: &mut Services,
+            _: &crate::script::ScriptMod,
+        ) -> Result<(), crate::script::StartError> {
+            Ok(())
+        }
+        fn frame_begin(&mut self, _: &MainThread, _: u64) {}
+        fn fire(&mut self, _: &MainThread, _: &mut Services, event: u16, payload: &Value, _: Option<&ModId>) {
+            // (`settingsHost.rowsChanged`'s record: its `rows`, a JSON object by key)
+            if let Value::Record(fields) = payload
+                && let Some((_, Value::Json(rows))) = fields.iter().find(|(k, _)| k == "rows")
+            {
+                self.0.push((event, json!({ "rows": rows.to_value().expect("rows") })));
+            }
+        }
+        fn settle(&mut self, _: &MainThread, _: &mut Services) {}
+        fn frame_end(&mut self, _: &MainThread) {}
+        fn stop(&mut self, _: &MainThread, _: &ModId, _: &str) {}
+        fn reap(&mut self, _: &MainThread) -> Vec<(ModId, crate::script::Stop)> {
+            Vec::new()
+        }
+        fn fire_handle(&mut self, _: &MainThread, _: &mut Services, _: u16, _: crate::Handle, _: &Value) {}
+    }
+
+    /// #3277: a row read between two of the game's samples of the renderer (a quarter of a second apart) must not keep a
+    /// state that neither sample saw. The renderer locks Render resolution (DLAA) and lets it go again inside one
+    /// window; the menu reads the row in between. Both samples say "free", so the rows' state fact never moves and the
+    /// row is never pushed again: the menu must not be left showing the lock.
+    #[test]
+    fn a_lock_that_comes_and_goes_between_two_samples_does_not_stay_on_a_row_read_meanwhile() {
+        use crate::manifest::{Reader, Version, parse_toml};
+        use crate::settings::decl::{SettingDecl, decl_of};
+        use host_sys::settings_link::{LsCapabilities, fake_set};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        host_sys::fake::reset();
+        CAPS_WINDOW_HERE.with(|w| w.set(true));
+        CAPS_KEPT_HERE.with(|k| *k.borrow_mut() = Default::default());
+        let main = MainThread::for_tests();
+        let gfx_path = format!("{}/../../mods/graphics/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let gfx_man = parse_toml(&std::fs::read(gfx_path).expect("graphics mod.toml"), Reader::System).expect("parse");
+        let gfx_decls: Vec<SettingDecl> = gfx_man.settings.iter().map(decl_of).collect();
+        let mut services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        services.settings.borrow_mut().declare_native("system/graphics", Version::new(1, 0, 0), &gfx_decls);
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+        let menu = ModId::new("system/menu");
+        services.perms.get_mut().started(menu.as_str(), crate::perms::Grants::from_names(["settings.host"]));
+        services.running.get_mut().insert(menu.clone(), true);
+
+        let free = LsCapabilities { n_sizes: 2, ..LsCapabilities::default() };
+        let mut locked = free.clone();
+        locked.n_locked = 1;
+        locked.locked[0].key[..10].copy_from_slice(b"resolution");
+        locked.locked[0].why[..4].copy_from_slice(b"DLAA");
+        let mut told = Told::default();
+        let rows_changed = super::super::event_number("settingsHost.rowsChanged").expect("the event");
+
+        // (a frame: the game samples the renderer, Render resolution free)
+        fake_set(Some(free.clone()), Some(link::LsRendererStatus::default()));
+        services.settings_host_step(&main, &mut told);
+        // (inside the window the renderer locks it, and the menu reads the row)
+        fake_set(Some(locked.clone()), Some(link::LsRendererStatus::default()));
+        struct NoHost;
+        impl crate::call::CallHost for NoHost {
+            fn promise(&mut self) -> Promise {
+                unreachable!()
+            }
+            fn call_now(&mut self, _: crate::CallbackId) -> ApiResult<Value> {
+                unreachable!()
+            }
+            fn keep(&mut self, _: crate::CallbackId) {}
+            fn release(&mut self, _: crate::CallbackId) {}
+            fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> {
+                None
+            }
+            fn fault(&mut self, _: &str, _: &str) {}
+        }
+        let mut h = NoHost;
+        let read = {
+            let mut cx = CallCx::on_main(&main, &menu, &mut h);
+            let keys = Json::from_value(&json!(["resolution"])).expect("keys");
+            SettingsHostApi::rows(&services, &mut cx, &keys).expect("rows").to_value().expect("value")
+        };
+        let mut shown = read[0]["locked"].clone();
+        // (the lock goes again, still inside the window; the next frames sample after it)
+        fake_set(Some(free), Some(link::LsRendererStatus::default()));
+        for _ in 0..3 {
+            host_sys::fake::advance(CAPS_EVERY_NS);
+            services.settings_host_step(&main, &mut told);
+        }
+        for (event, payload) in &told.0 {
+            if *event == rows_changed
+                && let Some(row) = payload["rows"].get("resolution")
+            {
+                shown = row["locked"].clone();
+            }
+        }
+        assert_eq!(shown, json!(""), "the menu's Render resolution: no lock, as the renderer has it");
+        // (a lock that stays is pushed once a sample sees it)
+        fake_set(Some(locked), Some(link::LsRendererStatus::default()));
+        told.0.clear();
+        host_sys::fake::advance(CAPS_EVERY_NS);
+        services.settings_host_step(&main, &mut told);
+        let pushed = told.0.iter().rev().find(|(e, p)| *e == rows_changed && p["rows"].get("resolution").is_some());
+        CAPS_WINDOW_HERE.with(|w| w.set(false));
+        fake_set(None, None);
+        assert_eq!(pushed.map(|(_, p)| p["rows"]["resolution"]["locked"].clone()), Some(json!("DLAA")), "locked");
     }
 }

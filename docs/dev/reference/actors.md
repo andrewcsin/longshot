@@ -324,21 +324,97 @@ rules (`last`, Damage taken's) do, in the core's engine callback (`game_core::ru
 read with its reader count). Which of the two a hit goes through is said in the log, the first 32 at each
 (`damage: Link's life <old> -> <new> at <site>`); not yet seen in a run. Who hit is read there, only when a rule names it or the hits are watched:
 
-- the source: the life component's external damage calculator's last attacker, an actor link at +0x238 (filled before
-  the write): a projectile, or the attacker for a blow;
+- the parts of the hit: the game sums the internal damage calculator's damage (+0x1350: its own hits, a burn, and a
+  mod's scripted hit) and the external one's (+0x228: a blow or a shot) into the hit just before the write;
+- the source, only with an external part: the external damage calculator's last attacker, an actor link at +0x238
+  (filled before the write and kept after it, so it is left out of a write with no external part): a projectile, or
+  the attacker for a blow;
 - its owner: the source's Shootable component's creator link (+0x70), else its own creator link (+0x438, what
   QueryActorGetCreatorLink reads), else the source itself;
-- the source kind: bit 0 of the life component's +0x1370, set before the write when the hit came from Link (the apply
-  copies it to +0x18b8, which QueryGetLastInternalDamageIsDamagedFromPlayer reads).
+- the source kind: `player` when the internal part is marked Link's (bit 0 of +0x1370, written with the internal part
+  and copied to +0x18b8 after the write, which QueryGetLastInternalDamageIsDamagedFromPlayer reads) or the external
+  part's owner is Link (`Player`); unknown when the external part's attacker link is set but stale, being deleted or
+  unreadable, or its owner cannot be read; `other` otherwise, an empty attacker link included (its id all ones: the
+  game names no attacker, as for a Deku stick breaking). The game
+  marks only its internal hits: a run read the old source kind (the mark alone) `other` for Link's sword, charged
+  sword and slingshot;
+- what it was dealt with, only with an external part: the external damage's kinds (+0x2c0, its ExternalDamageTypes,
+  a bit a kind; what QueryDamageCalculatorIsOnDamageType tests), named as the game's own list of them names them
+  (`game_core::rules::DAMAGE_TYPES`: bit 7 is `Bomb`, which QueryIsDamageTypeBomb tests). Which of Link's items deals
+  which kind is from the game's attack data (each attack's `DamageType`): his sword `SmallWeapon`, a Deku stick and
+  the Biggoron's Sword `LargeWeapon`, the slingshot's seed `SlingshotBullet`, an arrow `Arrow`, a bomb or a bombchu
+  `Bomb`, the boomerang `Boomerang`, the hookshot `Hookshot`, the hammer `Hammer`, Din's Fire `Fire`. A fire or light
+  arrow carries `Arrow` alone: its element is not among the kinds. The
+  game names Link's attacks themselves (its attack identifiers) only for the jump attack and the full spin, so the kind,
+  not the identifier, is what tells his items apart.
 
-Addresses go with their serials, so a source names the actor only while it is the same one. The source kind is read
-from the code and not confirmed by a run yet. The damage watch (`actors.damaged`) publishes the table even with no rule,
+Addresses go with their serials, so a source names the actor only while it is the same one.
+
+Seen in a run (Windows 10, Radeon RDNA3, 2026-12-04, `actors.damaged` logged): Link's slingshot (a seed: the source is
+Link, no seed actor), sword, charged sword and Deku stick, and his bomb on an enemy (the source `Item_Bomb`, its owner
+Link), each `player`, as `slingshotBullet`, `smallWeapon`, `smallWeapon`, `largeWeapon` and `bomb`; his own bomb's
+blast on him `player` and `bomb`; an Octorok's rock on him, a Peahat's blows, and the Octorok's rock sent back at it by
+his shield each `other` with the enemy as the source, `body`; a Deku stick breaking `other`, no source, `durability`.
+None read unknown.
+
+A second run (the same PC, 2026-12-04; a mod tripled hits with `fire` and multiplied those with `beam` by 5): the
+Master Sword `smallWeapon`, the Biggoron's Sword `largeWeapon` (4 a blow, 8 a jump attack), the Megaton Hammer
+`hammer`, an arrow, a fire arrow and a light arrow (2, 2 and 14) `arrow` with neither rule applied, a bombchu (the
+source `Item_Bombchu`, its owner Link) `bomb`, Din's Fire `fire` (6, tripled to 18), each `player`. A fall on Link,
+fire on the ground under him, and a ReDead's bite while it holds him (1 a bite, again for as long as it holds) each
+`other`, no source, no kind: they are internal hits, which carry neither. The boomerang and the hookshot only stunned
+the enemies they hit: no damage, so no `actors.damaged`.
+
+A third and a fourth run (the same PC, 2026-12-05): the boomerang and the hookshot each killed an Octorok, `player`
+with Link as the source and owner, `boomerang` and `hookshot`; a Deku stick on a pot `player`, `largeWeapon`. On a build
+that tells an empty attacker link from one that cannot be read, a Deku stick breaking read `other`, no source,
+`durability` (the game leaves its attacker link empty), and a mod's scripted hit (`actors.damage(1, link.actor)` on an
+Octorok) read `player`, no source, no kind: an internal hit, marked Link's. Not run: Linux.
+
+The damage watch (`actors.damaged`) publishes the table even with no rule,
 and notes each hit after the rules in a ring the main thread takes at the acquire phase.
 
 How the rules combine for one hit: the rules of the hit's side whose `where` all hold; the hit multiplied by every
 `scale` in order and rounded to the nearest quarter heart; every `add` added; clamped to the largest `min` and the
 smallest `max` and never below 0; the life written is the life loaded less that hit, within 0 and the maximum. A write
 that does not lower the life, and a hit of 0, are never changed.
+
+### A blocked hit
+
+`actors.guarded` is told from the core's site `actors.guard` (`game_core::guard`: its callback only reads, and is set
+only while a mod listens, so with none the site is dormant and a hit costs its flag's load), at the function the game hands a blocked hit to the actor that blocked with (`f_80addb90(record, hit)` in build e0f3ccfa), the
+same for Link's shield, his Nayru's Love and an enemy's guard. Found from the game's own queries and runs (Windows 10,
+Radeon RX 7800 XT, 2026-12-05):
+
+- The life component answers three guard queries (the defender's guard type, the attacker's, and where the defender
+  that guarded is); the code index (`scripts/re.py`: a query's work is slot `0x138` of its class's vtable) gives the
+  fields they read: the defender's guard type at life `+0xf4`, the attacker's at `+0xf0`, two flags at
+  `+0xde` and `+0xdf`, and a link to the defender that guarded at `+0xc0`.
+- The write-watch on Link's life component while he blocked an Octorok's rock named one writer, the guard function: x0
+  is a guard record inside the life component (`+0x88`), x1 the hit. It keeps the hit's guard type (hit `+0x58`) as the
+  defender's (after changing one value: the site reads it before), copies hit `+0x8a` to `+0xdf`, and a sequence that
+  rises by one at each block. A per-frame clear zeroes the record's attacker side; the defender's guard type is cleared
+  later by something the watch does not see, so it is read at the site, never from the field later.
+- The guard type is the reaction the block gives the actor that blocked. The API names only the values runs saw in a
+  block, by what the block did (`game_core::layout::guard::REACTIONS`, the enum `GuardReaction`): 3 `held` for a rock on
+  Link's Deku or Hylian Shield, a hit his Nayru's Love took, and a Wolfos blocking his sword; 4 `staggered` for a
+  Skulltula turning his sword away; 5 `knockedBack` for a block that knocked him back. Any other value is told as null
+  until a run shows what it does.
+- The function also takes a hit that landed, with guard type 0: a run of the event told each of a Wolfos's
+  landed hits as a block. What tells them apart is hit `+0x64` (kept at life `+0xd8`): non-zero for every block (2; 0xc
+  once, a block that knocked Link back), 0 for every one of 13 hits that landed (a dump of hit `+0x50..+0xa0` at the
+  site). Only a hit with it set is told. A run of this branch's own build (Windows 10, RX 7800 XT, 2026-12-05, a mod
+  logging `damaged` and `guarded`): no landed hit was told as a block (9 of Link's on Wolfos, a cut of grass, 3 scripted
+  hits, 2 on Link); each block was told once: 16 of a Wolfos blocking his sword (3), 2 of his shield (3), 3 that
+  knocked him back (5), 7 his Nayru's Love took (3, or 5 for a heavy blow, with `nayrusLove`). Bit 5 of hit `+0x8a` was
+  set for each Nayru's Love block and clear for a shield's (`nayrusLove`). The record does not say which shield.
+- The site runs on the game's worker threads; its notes go through a bounded queue (a sequence a slot: a slot is
+  written again only after the main thread has taken it, so a writer held up across a wrap cannot overwrite a newer
+  note; past 256 notes between two frames the newest are dropped and counted). The main thread takes them after the
+  frame's other events (`guarded` is order 32, the last).
+- Not told yet: who dealt the blocked hit and with what (whether the attacker's link and the damage kinds are fresh at a
+  guard was not checked).
+- In the Hall of Fallen Foes (a dream stage) a run saw neither Link nor any hit, so neither event may be told there.
 
 ### An actor's life at spawn
 
@@ -358,11 +434,35 @@ least 0; 0 and a negative amount are the game's):
 | falls | `rules.fall` | a fall's damage just loaded (w8), before it is stored in the damage dealt |
 | rupees | `rules.rupees` | the pouch's add about to add rupees to the wallet (w28 the amount, w24 the reason's number) |
 
+## Invincibility
+
+A life component holds two lists of names (u32 hashes of the names the game's behaviours give): those that hold its
+actor invincible, and those that hold it invincible with no reaction to a hit. Each is a ring: its storage, its size,
+where it starts and how many it holds, at +0x1c28 to +0x1c38 and +0x1c60 to +0x1c70 of the component. The behaviour node
+OneShotLifeSetInvincible (its parameters InvincibleFlagName, IsNoReaction and on or off) adds or takes off a name
+through one function for each list; the no-reaction one, asked to take a name off, empties its list, and it tells the
+actor's other components when its list fills or empties. QueryLifeIsInvincibleNoDamageReaction asks whether the
+no-reaction list holds a name (any, with none given).
+
+The game takes "invincible" as either list holding a name, unless the component's +0x1d18 has bit 6 set (read as a hit
+that lands anyway), in Link's hit checks and in other actors' code. The player's parameters give him a moment of it
+after a load (the sequence AfterLoadSaveData sets it), a revival fairy, Farore's Wind and a knockback
+(AfterLoadInvincibleTime, AfterRevivalFairyInvincibleTime, AfterFaroreWindInvincibleTime, KnockbackInvincibleFrame).
+Read from the code, except where Invincible's runs below saw it.
+
+The Debug tab's **Invincible** (`game_core::invincible`) keeps Longshot's own name in Link's no-reaction list, through
+the game's own function (the location `player.lifeInvincible`) at his update (`player.update`), and takes it out when
+the row goes off: through that function when it is the last name, else by hand, the game's own names kept in their
+order (the function, asked to take one name out, empties the list). Seen in the game (child Link standing in Kokiri Forest, three Keese and an Octorok spawned around him):
+with it off, Keese hits took his hearts and moved him up to a metre; with it on, no hit reached him and he did not move,
+also after a map change; turned off in play, the next hit landed.
+
 ## What a game run has to confirm
 
 - Whether the game freezes far actors, and how far: such an actor is removed and spawned again with a new key.
 - The fields marked read from the code (`lifter`, `target`, `action`, velocity, ground) on a few actors.
-- `sourceKind`: a hit by Link is `player`, one by an enemy or a fall `other`; the source and owner of an arrow.
+- `sourceKind` and `damageType` on Linux.
+- `actors.guarded` on Linux.
 - Writes: a life, a position and `shown` set on an Octorok hold, and a scripted hit kills it the game's way.
 - A lit bomb lights, counts down and blows up; an answered `isDead` changes what its tree does, and nothing else.
 - Attaching: which bones follow as expected, each mode, and a child that lasts (an unbreakable one, such as
@@ -372,6 +472,8 @@ least 0; 0 and a negative amount are the game's):
 - Life at spawn: a ruled maximum on a new enemy, and Link left as he is.
 - Posing: `set` on several models; which of the game's passes turn a bone after the pose; the two callback methods (not seen run); an actor posed and then held drawn in its pose.
 - Holding still: an enemy held mid-attack, and its hit boxes and sound while held.
+- Invincibility: a void, drowning, lava and a grab (Like Like, Wallmaster) with Invincible on; the game's own moments of
+  it (a revival fairy) cut short when the row goes off; enemies that ask whether Link is invincible.
 - Animations: the full name list (whether a state is left out of the records read), a speed against a fixed animation
   (the time-warp comparison), a variable the game's data has, Navi's and an enemy's `play` and `expression`, the rules over an
   enemy's own plays, a stop of a body slot.

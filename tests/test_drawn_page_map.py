@@ -49,6 +49,10 @@ NOTED_BY = {
     "a buffer-to-texture copy": ("gpu/vk/vk_xfer.cpp", "copy_b2t: NOP_COPY_B2T and NOP_COPY_T2B (vk_replay.cpp)"),
     "a copy into a BC texture": ("gpu/vk/vk_xfer.cpp", "copy_t2t: NOP_COPY_T2T (vk_replay.cpp)"),
     "a texture-to-texture copy": ("gpu/vk/vk_xfer.cpp", "copy_t2t: NOP_COPY_T2T (vk_replay.cpp)"),
+    "rt mask: the AO into the game's SSAO image": ("gpu/vk/vk_rt_mask.cpp", "the AO's write in place of the game's SSAO: "
+                                                   "run by rt_ssao_stand_in on the recording thread (vk_draw.cpp)"),
+    "rt lamps": ("gpu/vk/vk_rt_lamps.cpp", "the lamp shadows' write over the lit colour: lamps_before_draw, called by draw() "
+                                           "on the recording thread (vk_draw.cpp)"),
 }
 
 FIXTURE = r'''#include <algorithm>
@@ -83,7 +87,7 @@ struct Texture {   // (the fields the code cut out uses, as gpu/vk/vk_texture.h 
     struct Run { uint64_t off, guest, n; };
     std::vector<Run> runs;
     uint32_t runs_maps_gen = ~0u;
-    bool gpu_written = false, only_cleared = false;
+    bool gpu_written = false, only_cleared = false, image_empty = false;
     uint64_t gpu_draw_value = 0;
     uint32_t gpu_gen = 0;
     bool released = false;
@@ -374,7 +378,7 @@ int main() {
 # the check of a texture already uploaded, and the check of one the GPU owns
 SEED = "    if (!tex->uploaded && tex->gpu >= (1ull << 40) && tex->page_map.empty()) {"
 SINCE = "    const uint64_t since = "
-CHECK = "    if (tex->uploaded && !gpu_dirty && !texture_dirty(*tex, since, dirty)) return tex;"
+CHECK = "    if (tex->uploaded && !gpu_dirty && !tex->image_empty && !texture_dirty(*tex, since, dirty)) return tex;"
 LIVE = "if (!texture_dirty(*tex, std::max(tex->upload_gen, tex->gpu_gen), cpu)) return tex;"
 
 # (C++ comments, and the string and character literals that may hold what looks like one: blanked, each character but a

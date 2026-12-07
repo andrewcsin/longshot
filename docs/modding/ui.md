@@ -156,7 +156,12 @@ game/DESIGN.md, "Styles"; the types say each):
   `gridTemplateRows`, `gridTemplateColumns`, `gridAutoFlow`, `gridRow`, `gridColumn`. A `Box` runs its children
   across (taffy's and CSS's `row`); a `Window`'s and a `Scroll`'s run down unless their style gives `flexDirection`;
 - **parley's text** (inherited): `color`, `fontSize`, `fontWeight`, `fontStyle`, `lineHeight`, `letterSpacing`,
-  `wordSpacing`, `textAlign`, `textWrapMode`;
+  `wordSpacing`, `font`, `textAlign`, `textWrapMode`. `font` is which fonts come first: `"ui"`, the UI's own (Atkinson
+  Hyperlegible Next, the default), or `"game"`, the game's menu fonts, read from the player's own files (the one
+  nearest the text's weight first: its DemiBold for a bold text); where those files have none, the UI's. A letter the
+  first lacks comes from the rest, as any text's. A mod never gets the fonts themselves, only the choice.
+  `fontVariantNumeric: "tabular"` makes every digit as wide as the others (the font's tabular figures, where it has
+  them), so a number that changes does not shift;
 - **the visual**: `background`, `borderColor`, `borderRadius` (one length, or `{ topLeft, topRight, bottomRight,
   bottomLeft }`), `boxShadow` (`{ x, y, blur, spread, color }`: the box's shape blurred by a true Gaussian, worked out per pixel in
   closed form and dithered, so even a wide, faint one shows no bands, and any blur costs the same: cheap), `radialGradient` (`{ x, y, radius, color }`: a soft
@@ -318,7 +323,8 @@ focus in a row, grabs it with Ctrl+Space or the controller's Y, moves it with Up
 Y, and puts it back with Esc or B. `onReorder(from, to)` says where a row was dropped: give `items` in that order then.
 The rows stay where they were dropped for up to 1.5 s while you do, and go back if you do not (a move you refuse).
 `words` are what the controller bar says, in your mod's language; `disabled`, or one item alone, shows no handles. Give
-`keyOf` a key that stays with its item.
+`keyOf` a key that stays with its item. `split` makes two groups of the one list: the items before that index and
+those from it on are each ordered among themselves, and a drag stops at the line between them.
 
 ```tsx
 import { useState } from "longshot/ui";
@@ -341,7 +347,8 @@ function Playlist({ songs }: { songs: readonly string[] }) {
 
 For a look of your own, build it from the engine's part: a `Box` with `onReorder` is such a list, its children the items
 (down, with one gap between them), and a `Box` with `part="handle"` inside an item is its handle. `onReorder` is called
-with `{ from, to }`, and `onGrab` with the index of the item held (-1: none), to draw it raised. The engine draws the
+with `{ from, to }`, and `onGrab` with the index of the item held (-1: none), to draw it raised. `reorderSplit` is the kit's `split`: the index among the children that no item moves
+across. The engine draws the
 held item over the others, which make way, follows the pointer, scrolls the list's `Scroll` at its edges and keeps a row
 moved by the keys in view. A `"grab"` hint (`hints`) names the key by the player's input: Ctrl+Space, or Y with a
 controller. A controller's Y reaches only a page the Insert menu hosts; a `Window` of your own has the keys and the
@@ -389,8 +396,8 @@ function Camp({ open, setOpen }: { open: boolean; setOpen: (open: boolean) => vo
 
 A long menu wants a search. `SearchField` is its text field, with a button (**ABC**) that shows a `ScreenKeyboard`
 under it, so a controller types too; `searchItems(query, items)` gives the items it finds, the best first: by `label`,
-then with `keywords` (put English names there, so they are found in any language), then with `help`, case and accents
-aside. A field whose `focusKey` starts `@search` (the default) is not where a page's focus starts, and Down from a tab
+then with `keywords` (put English names there, so they are found in any language), then with `help`, case, accents and
+hyphens aside. A field whose `focusKey` starts `@search` (the default) is not where a page's focus starts, and Down from a tab
 bar passes it: Up from the first row reaches it. Put it first in the page's `PageBody`, so it scrolls away with the
 rows, and draw the results under it in the same `PageBody` (hide the rows, `display: "none"`): the field stays the same
 control, so it keeps the focus and the typing as the results come. Show the results as rows, and give the one the player
@@ -579,6 +586,12 @@ shaping (a ligature, an Arabic word's joined letters), its line height, one line
 node gives its laid-out size, from the game's own layout, when it changes. A `Canvas`'s `d.measure` is the same
 measure.
 
+`screen()` is the game's picture as the UI last laid it out: `{ width, height }` in pixels and `scale`, its pixels a
+virtual px (the height over 1080, or the width over 1920 on a picture narrower than 16:9); null before the first frame.
+Virtual px grow with the window; `screen()` is for what keeps one size in pixels whatever the window (the FPS
+counter's Small, Medium and Large): `size / scale` virtual px is `size` pixels. No event says the window changed: read it
+again when you draw.
+
 ## The focus: the controller's navigation
 
 There is one focus model, the Insert menu's: the arrows and the D-pad move the focus to the nearest control that way on
@@ -673,7 +686,11 @@ from its top-left (what passes its box is cut): `d.rect`, `d.line`, `d.circle`, 
 and `d.measure`, colours `"#rrggbb"`, `"#rrggbbaa"` or tokens (`"$accent"`). The game makes its paths triangles
 (lyon), anti-aliased; a `d.path`'s `fillTo` fades its fill from `fill` at its top to `fillTo` at its bottom (a graph's
 area under its line: the same colour, less opaque; the colours are blended as they are, so a fade to another
-colour's transparent passes through a darker one); `d.text`'s `shadow` outlines a text in a colour, for a HUD's text over any ground. `onDraw`
+colour's transparent passes through a darker one); `d.text`'s `shadow` outlines a text in a colour, for a HUD's text over any ground: four copies of it a step
+off on the diagonals, the step a 28th of its size unless `shadowWidth` gives it (virtual px), eight round it with
+`shadowRing`, and `dropShadow: { color, y }` adds a copy straight down, over the outline. Its `font` (and
+`d.measure`'s) is a style's `font`, `"ui"` or `"game"`, and `tabular: true` its `fontVariantNumeric: "tabular"`; its
+size is 2 to 96 virtual px (a text kept 12 pixels high whatever the window is 3 virtual px on an 8K screen). `onDraw`
 runs when the Canvas renders, and its list is sent only when it changed, so a still canvas costs nothing a frame. An
 element kept and given again (`const plot = <Canvas .../>` made once, then `{plot}` in each render) is not looked at
 again, nor anything under it: the cheap way to redraw one part of a HUD every frame and leave the rest. Change a kept
@@ -742,6 +759,81 @@ closed page costs nothing a frame.
 A HUD root hides while the game hides its own HUD (a cutscene, a movie) and shows with it again, unless it is mounted
 with `hideWithGame: false` (a speedrun timer). A mod's own `hideGameHud()` does not hide the mods' HUD. World roots
 hide with it too; windows do not.
+
+### The game's action ring: showActionPrompt
+
+The ring of face buttons the game shows near the bottom of the picture ("Check", "Talk", "Finish") is the game's own
+screen. `showActionPrompt(button, command)` (`ui.hud`) puts a command on it, on one of the Switch's buttons, while the
+handle is held, in place of what the game asks there:
+
+```ts
+import { showActionPrompt } from "longshot/ui";
+
+const prompt = showActionPrompt("Y", "FatalBlow");   // "Finish" on Switch Y, as on Ganon's final blow
+// ...
+prompt.release();                                    // the ring is the game's again
+```
+
+The ring draws it as it draws its own: the button where the player's controls put it (the Layout preset's place on the
+ring), its icon in the player's Button prompts, and the command's text in the player's language. Where the game shows no
+ring (Link has nothing to talk to or check), the ring opens for the prompt, and the game does not close it while the
+prompt is held. `button` is `"A"`, `"B"`, `"X"` or `"Y"` (the ring has no icon for any other). The newest prompt held,
+of all mods, shows: the ring shows one command at a time, as the game's does. Releasing it gives the ring to the one held
+before it, or back to the game, and a mod's prompts go when it stops.
+
+**The command** is a label of the game's `LayoutMsg/DoCommand_00.msbt`: one of the game's (`Talk`, `Check`, `Open`,
+`Grab`, `Take`, `Dive`, `Ride`, `PullOut`, `FatalBlow` ...), or one your mod adds to that file with
+[`text`](content.md#texts) from its content module, in every language:
+
+```ts
+// src/content.ts
+import { text } from "longshot/content";
+text({ file: "LayoutMsg/DoCommand_00.msbt", label: "MyMod_Read", text: { en: "Read", fr: "Lire" } });
+
+// src/main.ts
+const prompt = showActionPrompt("Y", "MyMod_Read");
+```
+
+A name is letters, digits and `_`, at most 63 bytes. A name the file does not have sets no text: the label keeps the
+last text the ring showed, so check your label's name (the game's own lookup fails quietly). The game keeps each name
+it was shown for the rest of the run, so a run takes at most 256 different names, of all mods together. After that, a
+new one throws `LimitError` (a name shown before still works): show a fixed set of commands, not names made up as you
+go.
+
+**The press.** A prompt is only a picture: pressing the button still does what the game would. To make the press your
+mod's, take it with an [input filter](input.md#changing-what-the-game-reads-a-filter) while the prompt shows, by the
+Switch button's name, which follows the player's controls as the ring does:
+
+```ts
+import { pad } from "longshot/input";
+
+const filter = pad.intercept((draft) => {
+  if (draft.buttons.y) {
+    draft.buttons.y = false;   // (the game does not see it)
+    // ... your action
+  }
+});
+```
+
+**A game build without it.** The ring takes a prompt only in the game builds Longshot places its hooks in. On another,
+`showActionPrompt` throws `NotAvailableError`: catch it, and leave the button to the game there, since the player sees no
+prompt for your press:
+
+```ts
+import { NotAvailableError } from "longshot";
+
+try {
+  prompt = showActionPrompt("Y", "MyMod_Read");
+} catch (err) {
+  if (!(err instanceof NotAvailableError))
+    throw err;
+  // no prompt: no filter on Y either
+}
+```
+
+The example [quick-note](examples/quick-note) shows "Read" on Y in play and reads a note when it is pressed. In a mod's
+tests, the fake game's `game.actionPrompt` is the prompt shown (`{ button, command }`, null for none), and
+`game.allowActionPrompt(false)` is a build whose ring cannot show one.
 
 ### The player's HUD layout
 
@@ -833,6 +925,9 @@ open and the status. A new generation forgets the declarations and rows kept (th
   next, then drawn; `undefined` until then. `page` null reads nothing. `first` false: a page made ready while another is shown, read
   after it. A declaration or a row that reads the same as in the generation before keeps its object, so its line is not
   drawn again.
+- `warm(pages, lay?, keysOf?)`: pages laid out before they are wanted, one a frame while the menu is closed and again
+  after each new generation (their declarations only; their rows are read as they are shown), so a page opened is drawn
+  the frame after, not two. The Insert menu warms its tabs at its start.
 - `useRows(keys, select)`: `select` of those rows as kept, drawn again only when its result changes (shallowly). After
   a new generation it gives the rows kept from before until the page is read again (a row never read is read then).
 - `useStatus()`, `useStatusOf(select)`, `useMenu()`: the status, what `select` takes of it (drawn again only when that

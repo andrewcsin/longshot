@@ -359,6 +359,14 @@ static int no_pool(Ctx *c, const char *what) {
 NV(nvnMemoryPoolFinalize) {
     if (no_pool(c, "finalize")) return;
     nvn_pool *o = (nvn_pool *)P(0);
+    /* (longshot) a pool object finalized already: the host counts pools by range (nvdrv.c), so untracking it again
+       would take another live pool of the same range out of the renderer's pool table */
+    if (o->magic != NVN_MAGIC('P', 'O', 'O', 'L')) {
+        static volatile LONG told;
+        if (InterlockedIncrement(&told) <= 4)
+            hos_log("nvn: finalize of a memory pool not live (lr %#llx): ignored", (unsigned long long)c->x[30]);
+        return;
+    }
     struct nvn_vmap *vm = pool_vmap(o);
     if (vm) {   /* (its GPU range is not reused) */
         int mapped = 0;   /* (pages still mapped: what the GPU drew there goes into their memory first) */
@@ -2189,14 +2197,30 @@ NV(nvnCommandBufferBindVertexStreamState) {
     memcpy(r->st, PN(2, 8 * (size_t)n), 8 * (size_t)n);
     hw_fix(o, 4 * (16 + (uint64_t)n));
 }
+/* (longshot) a Bind*s call's guest array, n elements of elem bytes at x[i], its count checked already: all of it in the
+   guest window, and guest address 0 only with no element (PN gives NULL for 0, which the watch or the record's copy
+   would read). P checks an array's first byte only: one running off the window's end was read past it */
+static const void *bind_span(Ctx *c, int i, int n, size_t elem) {
+    if (n && !c->x[i]) die("bind of %d array elements at guest address 0", n);
+    return PN(i, elem * (uint64_t)n);
+}
+/* (longshot) BindVertexBuffer(s)' first and count, before anything is read or recorded: first 0 to 16, the count 0 to
+   16 - first, each compared alone (first + n, a sum of two of the game's ints, can overflow) */
+static void vbufs_check(int first, int n) {
+    if (first < 0 || first > 16 || n < 0 || n > 16 - first) die("BindVertexBuffers %d+%d", first, n);
+}
 static void bind_vbufs(nvn_cmd *o, int first, int n, const NVNbufferRange *rg) {
-    if (n < 0 || first < 0 || first + n > 16) die("BindVertexBuffers %d+%d", first, n);
+    vbufs_check(first, n);
     nvn_p_bind_vbuf *r = RECN(o, NOP_BIND_VBUF, nvn_p_bind_vbuf, r, n);
     r->first = first, r->n = n;
-    memcpy(r->r, rg, sizeof *rg * (size_t)n);
+    if (n) memcpy(r->r, rg, sizeof *rg * (size_t)n);   /* (no range: rg may be NULL) */
     hw_fix(o, 24 * (uint64_t)n);
 }
-NV(nvnCommandBufferBindVertexBuffers) { bind_vbufs(CB(P(0)), I(1), I(2), (const NVNbufferRange *)P(3)); }
+NV(nvnCommandBufferBindVertexBuffers) {   /* (first and the count, then the whole array, before a read) */
+    const int first = I(1), n = I(2);
+    vbufs_check(first, n);
+    bind_vbufs(CB(P(0)), first, n, (const NVNbufferRange *)bind_span(c, 3, n, sizeof(NVNbufferRange)));
+}
 NV(nvnCommandBufferBindVertexBuffer) { NVNbufferRange r = {U64(2), U64(3)}; bind_vbufs(CB(P(0)), I(1), 1, &r); }
 static void bind_buf(nvn_cmd *o, uint32_t op, int stage, int index, uint64_t addr, uint64_t size) {
     nvn_p_bind_buf *r = REC(o, op, nvn_p_bind_buf);
@@ -2231,42 +2255,87 @@ static void bind_handles(nvn_cmd *o, uint32_t op, int stage, int first, int n, c
     hw_fix(o, hw ? hw : 16 + 4 * (uint64_t)n);
 }
 /* HOS_NVN_WATCH_TEX=<handle hex> (debugging): who binds that texture handle, as guest call chains (frame pointers),
-   each new chain logged once */
-static void watch_tex(Ctx *c, const uint64_t *h, int n) {
-    static uint64_t want = ~0ull;
-    if (want == ~0ull) want = getenv("HOS_NVN_WATCH_TEX") ? strtoull(getenv("HOS_NVN_WATCH_TEX"), NULL, 16) : 0;
-    if (!want) return;
+   each new chain logged once (64 of them, then one line says new ones no longer are). Every texture bind tests
+   watch_tex_want inline: ~0 until the first bind reads the switch, then the handle, or 0 when it is off (or wider than
+   the 32 bits compared). The walk reads only whole frames inside the guest stack the bind's context runs on
+   (hos_ctx_stack: an nn::os fiber's own, else the recording thread's, as svcQueryMemory bounds it) that are also
+   mapped: a link into the heap, the image or another stack ends it. Threads recording at once: the switch is read once
+   and the chains seen are looked up and added under watch_tex_lock; the lines are logged outside it */
+static uint64_t watch_tex_want = ~0ull;
+static SRWLOCK watch_tex_lock = SRWLOCK_INIT;
+static __attribute__((noinline, cold)) void watch_tex_chains(Ctx *c, const uint64_t *h, int n);
+static inline void watch_tex(Ctx *c, const uint64_t *h, int n) {
+    if (__builtin_expect(__atomic_load_n(&watch_tex_want, __ATOMIC_RELAXED) != 0, 0)) watch_tex_chains(c, h, n);
+}
+static void watch_tex_chains(Ctx *c, const uint64_t *h, int n) {
+    uint64_t want = __atomic_load_n(&watch_tex_want, __ATOMIC_RELAXED);
+    if (want == ~0ull) {
+        AcquireSRWLockExclusive(&watch_tex_lock);
+        want = __atomic_load_n(&watch_tex_want, __ATOMIC_RELAXED);
+        if (want == ~0ull) {
+            const char *s = getenv("HOS_NVN_WATCH_TEX");
+            want = s ? strtoull(s, NULL, 16) : 0;
+            if (want > 0xFFFFFFFFull) want = 0;
+            __atomic_store_n(&watch_tex_want, want, __ATOMIC_RELAXED);
+        }
+        ReleaseSRWLockExclusive(&watch_tex_lock);
+    }
+    if (!want || n < 0 || n > 32) return;   /* (a count out of range: bind_handles stops the game next) */
     for (int i = 0; i < n; i++) {
         if ((h[i] & 0xFFFFFFFFull) != want) continue;
-        uint64_t chain[8] = {c->x[30]}, fp = c->x[29];
-        for (int k = 1; k < 8 && fp && fp < 0x8000000000ull && !(fp & 7); k++) chain[k] = G64(fp + 8), fp = G64(fp);
+        uint64_t chain[8] = {c->x[30]}, fp = c->x[29], stk = 0, stk_n = 0;
+        hos_ctx_stack(c, &stk, &stk_n);   /* (none, with no guest thread: no frame is walked) */
+        for (int k = 1; k < 8 && fp && !(fp & 7) && stk_n >= 16 && fp >= stk && fp - stk <= stk_n - 16 &&
+                        hos_mem_region(fp, 16); k++) {   /* (the whole frame in the stack c runs on, and mapped) */
+            const uint64_t next = G64(fp);
+            chain[k] = G64(fp + 8);
+            if (next <= fp) break;   /* (a caller's frame lies above: any other link ends the walk) */
+            fp = next;
+        }
         static uint64_t seen[64];
-        static int nseen;
+        static int nseen, full;
         uint64_t key = 0;
         for (int k = 0; k < 8; k++) key = key * 0x9E3779B97F4A7C15ull + chain[k];
-        for (int k = 0; k < nseen; k++) if (seen[k] == key) return;
-        if (nseen < 64) seen[nseen++] = key;
-        hos_log("nvn: texture %llx bound from %llx < %llx < %llx < %llx < %llx < %llx < %llx < %llx",
-                (unsigned long long)want, (unsigned long long)chain[0], (unsigned long long)chain[1],
-                (unsigned long long)chain[2], (unsigned long long)chain[3], (unsigned long long)chain[4],
-                (unsigned long long)chain[5], (unsigned long long)chain[6], (unsigned long long)chain[7]);
+        int say = 1;   /* (1 a new chain, 2 the first new one once the table is full, 0 nothing) */
+        AcquireSRWLockExclusive(&watch_tex_lock);
+        for (int k = 0; k < nseen && say; k++) if (seen[k] == key) say = 0;
+        if (say && nseen < 64) seen[nseen++] = key;
+        else if (say) say = full ? 0 : 2, full = 1;
+        ReleaseSRWLockExclusive(&watch_tex_lock);
+        if (say == 2)
+            hos_log("nvn: HOS_NVN_WATCH_TEX: 64 call chains logged, new ones no longer are");
+        else if (say)
+            hos_log("nvn: texture %llx bound from %llx < %llx < %llx < %llx < %llx < %llx < %llx < %llx",
+                    (unsigned long long)want, (unsigned long long)chain[0], (unsigned long long)chain[1],
+                    (unsigned long long)chain[2], (unsigned long long)chain[3], (unsigned long long)chain[4],
+                    (unsigned long long)chain[5], (unsigned long long)chain[6], (unsigned long long)chain[7]);
         return;
     }
 }
+/* (longshot) a Bind*s call's handle array (x3 handles at x4): the count checked first (0 to 32, what bind_handles
+   records), then the array (bind_span), before the watch or the record reads a handle. A count of 0 at guest address 0
+   (PN's NULL) gives none, an empty array that is not NULL: bind_handles' copy of 0 handles is never given NULL */
+static const uint64_t *bind_array(Ctx *c) {
+    static const uint64_t none[1];
+    const int n = I(3);
+    if (n < 0 || n > 32) die("bind of %d handles", n);
+    const uint64_t *h = (const uint64_t *)bind_span(c, 4, n, 8);
+    return h ? h : none;
+}
 NV(nvnCommandBufferBindTexture) { const uint64_t h = U64(3); watch_tex(c, &h, 1); bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), 1, &h, 0, 0); }
-NV(nvnCommandBufferBindTextures) { watch_tex(c, (const uint64_t *)P(4), I(3)); bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), (const uint64_t *)P(4), 0, 0); }
+NV(nvnCommandBufferBindTextures) { const uint64_t *h = bind_array(c); watch_tex(c, h, I(3)); bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), h, 0, 0); }
 NV(nvnCommandBufferBindImage) { const uint64_t h = U64(3); bind_handles(CB(P(0)), NOP_BIND_IMG, I(1), I(2), 1, &h, 0, 24); }
-NV(nvnCommandBufferBindImages) { bind_handles(CB(P(0)), NOP_BIND_IMG, I(1), I(2), I(3), (const uint64_t *)P(4), 0, 16 + 8 * (uint64_t)I(3)); }
+NV(nvnCommandBufferBindImages) { bind_handles(CB(P(0)), NOP_BIND_IMG, I(1), I(2), I(3), bind_array(c), 0, 16 + 8 * (uint64_t)I(3)); }
 NV(nvnCommandBufferBindSeparateTexture) { const uint64_t h = U64(3); bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), 1, &h, 0, 24); }
-NV(nvnCommandBufferBindSeparateTextures) { bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), (const uint64_t *)P(4), 0, 16 + 8 * (uint64_t)I(3)); }
+NV(nvnCommandBufferBindSeparateTextures) { bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), bind_array(c), 0, 16 + 8 * (uint64_t)I(3)); }
 NV(nvnCommandBufferBindSeparateSampler) { const uint64_t h = U64(3); bind_handles(CB(P(0)), NOP_BIND_SAMP, I(1), I(2), 1, &h, 0, 24); }
-NV(nvnCommandBufferBindSeparateSamplers) { bind_handles(CB(P(0)), NOP_BIND_SAMP, I(1), I(2), I(3), (const uint64_t *)P(4), 0, 16 + 8 * (uint64_t)I(3)); }
+NV(nvnCommandBufferBindSeparateSamplers) { bind_handles(CB(P(0)), NOP_BIND_SAMP, I(1), I(2), I(3), bind_array(c), 0, 16 + 8 * (uint64_t)I(3)); }
 /* NVN 55 *Deferred binds (what the inline fast paths call: always, see nvn_cmd.inline_cur): the console driver only
    records the game's handle array and reads it at submit; the game fills material tables after recording */
-NV(nvnCommandBufferBindTexturesDeferred) { watch_tex(c, (const uint64_t *)P(4), I(3)); bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), (const uint64_t *)P(4), U64(4), 0); }
-NV(nvnCommandBufferBindImagesDeferred) { bind_handles(CB(P(0)), NOP_BIND_IMG, I(1), I(2), I(3), (const uint64_t *)P(4), U64(4), 16 + 8 * (uint64_t)I(3)); }
-NV(nvnCommandBufferBindSeparateTexturesDeferred) { bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), (const uint64_t *)P(4), U64(4), 16 + 8 * (uint64_t)I(3)); }
-NV(nvnCommandBufferBindSeparateSamplersDeferred) { bind_handles(CB(P(0)), NOP_BIND_SAMP, I(1), I(2), I(3), (const uint64_t *)P(4), U64(4), 16 + 8 * (uint64_t)I(3)); }
+NV(nvnCommandBufferBindTexturesDeferred) { const uint64_t *h = bind_array(c); watch_tex(c, h, I(3)); bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), h, U64(4), 0); }
+NV(nvnCommandBufferBindImagesDeferred) { bind_handles(CB(P(0)), NOP_BIND_IMG, I(1), I(2), I(3), bind_array(c), U64(4), 16 + 8 * (uint64_t)I(3)); }
+NV(nvnCommandBufferBindSeparateTexturesDeferred) { bind_handles(CB(P(0)), NOP_BIND_TEX, I(1), I(2), I(3), bind_array(c), U64(4), 16 + 8 * (uint64_t)I(3)); }
+NV(nvnCommandBufferBindSeparateSamplersDeferred) { bind_handles(CB(P(0)), NOP_BIND_SAMP, I(1), I(2), I(3), bind_array(c), U64(4), 16 + 8 * (uint64_t)I(3)); }
 static void stencil(Ctx *c, int which) {
     nvn_p_stencil *r = REC(CB(P(0)), NOP_STENCIL, nvn_p_stencil);
     r->face = I(1), r->which = which;

@@ -74,6 +74,8 @@ struct Host {
     renderer_options: HashMap<i32, i32>,
     render: Render,
     taps: Vec<String>,
+    buttons_given: u64,
+    tls: [u64; 32],
     pad: PadHost,
     keys: HashMap<String, bool>,
     /// Keys pressed and let go between two reads (a tap): the host's press latch (`hos_key_take_presses`).
@@ -654,6 +656,30 @@ pub(crate) fn renderer_option(id: i32) -> Option<i32> {
     with(|h| h.renderer_options.get(&id).copied())
 }
 
+/// A TLS slot of the test's one guest thread (32 slots, as the host's).
+pub(crate) fn tls_get(slot: u32) -> u64 {
+    with(|h| h.tls.get(slot as usize).copied().unwrap_or(0))
+}
+
+/// Sets a TLS slot of the test's one guest thread.
+pub fn tls_set(slot: u32, value: u64) {
+    with(|h| {
+        if let Some(s) = h.tls.get_mut(slot as usize) {
+            *s = value;
+        }
+    });
+}
+
+/// The buttons the game was last given, as a test sets them ([`set_buttons_given`]).
+pub(crate) fn buttons_given() -> u64 {
+    with(|h| h.buttons_given)
+}
+
+/// Sets the buttons the game was last given (`hos_hid_given`, HidNpadButton bits).
+pub fn set_buttons_given(bits: u64) {
+    with(|h| h.buttons_given = bits);
+}
+
 pub(crate) fn tap(presses: &str) {
     with(|h| h.taps.push(presses.to_owned()));
 }
@@ -674,6 +700,8 @@ struct PadHost {
     set: Option<(Option<HosPad>, u32)>,
     presses: [i64; 16],
     item_use: u8,
+    menu_button: i32,
+    menu_presses: [u32; 4],
     pointer_held: bool,
     pointer: Option<(f64, f64)>,
     rumbles: Vec<(f64, i32)>,
@@ -759,6 +787,23 @@ pub(crate) fn pad_press(bit: u32, until_ns: i64, exact: bool) {
         let at = &mut h.pad.presses[bit as usize];
         *at = if exact { until_ns.max(0) } else { (*at).max(until_ns) };
     });
+}
+
+pub(crate) fn set_menu_button(slot: i32) {
+    with(|h| h.pad.menu_button = slot);
+}
+
+pub(crate) fn menu_presses(slot: i32) -> u32 {
+    with(|h| usize::try_from(slot - 1).ok().and_then(|i| h.pad.menu_presses.get(i).copied()).unwrap_or(0))
+}
+
+/// A press of A as the host takes one on a mod's pause menu button: counted for the button the cursor is on, true when
+/// it is on one.
+pub fn press_menu_button() -> bool {
+    with(|h| {
+        let slot = usize::try_from(h.pad.menu_button - 1).ok();
+        slot.and_then(|i| h.pad.menu_presses.get_mut(i)).map(|n| *n += 1).is_some()
+    })
 }
 
 pub(crate) fn set_item_use(selected: bool) {

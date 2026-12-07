@@ -862,12 +862,18 @@ development folder's `store/`):
   `tests/mod_vectors`, `tools.lock`, `gen/shaders/` and every file its `STAMP` names), the toolchain
   (`rustc -vV`, `cargo -V`), the target, the C compilers cargo is given, and the variables that change a Rust build
   (`RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_PROFILE_*`, `CARGO_TARGET_*` but `CARGO_TARGET_DIR`, `LONGSHOT_GLSLANG`,
-  `LONGSHOT_REQUIRE_SHADERS`). It names no folder: any checkout, any commit, whose Rust is the same links the stored
-  library, and no cargo runs (`the game's Rust: from the store, <key>` in the log).
-- **A miss** copies the inputs into `work/<tl>/src/` (`<tl>`: one for each toolchain and Cargo.lock), only the files
-  whose bytes changed (an unchanged file keeps its time), removes what an earlier copy put there that the tree no
-  longer has, and runs `cargo build --profile game -p longshot-rs` there under the lock, with
-  `--remap-path-prefix=<src>=/longshot`. Every checkout then looks the same to cargo: the ~190 crates from crates.io
+  `LONGSHOT_REQUIRE_SHADERS`), and the Rust store's own format (`longshot-rs store v2`, not the object store's
+  `compile/v1/`). It names no folder: any checkout, any commit, whose Rust is the same links the stored library, and no
+  cargo runs (`the game's Rust: from the store, <key>` in the log).
+- **A miss** copies the inputs into `work/<tl>/src/` (`<tl>`: one for each toolchain, Cargo.lock and format), only the
+  files whose bytes changed (an unchanged file keeps its time), each written with the time of the copy, removes what an
+  earlier copy put there that the tree no longer has, and runs `cargo build --profile game -p longshot-rs` there under
+  the lock, with `--remap-path-prefix=<src>=/longshot`. (Format v1's copy kept the source's time on Windows: a change
+  older than the last build there looked unchanged to cargo, which kept the previous sources' crate, and the library was
+  stored under sources it lacked. A builder with that copy still uses v1's keys and folders, apart from v2's. They go
+  with the size cap; or, once all builders using the store (including v2 builders) have stopped, delete
+  `<store>/compile/v1/rust/` whole. This also clears v2 libraries and work folders, so the next build runs cargo once.)
+  Every checkout then looks the same to cargo: the ~190 crates from crates.io
   compile once for the PC, and a change builds only its crate and those that depend on it. Builds of two
   checkouts never share a stale build script's output, as one target folder shared between checkouts did. A second
   build that waits on the lock finds the first's library when their keys are the same. A file of the inputs the list
@@ -932,12 +938,15 @@ winning over its variable. Every other variable here is a developer's or a test'
 | `RX_A64_RT_O2=0` | The lift's runtime (`gen/rt`) at the lifted units' level instead of `-O2` |
 | `RX_GAME_MODULE=1\|runtime-libc` | (Linux, development) The lifted game linked apart as `game.so` beside the executable, the guest libc's hooks inside it (`1`) or left in the runtime (`runtime-libc`): [the game module's link](builder.md#the-runtime) |
 | `LONGSHOT_FP_NAN_MID=1` | The hot units' float slow paths with a middle path ([the lift](#the-lift-switches), below; off by default since 2026-11-29); `LONGSHOT_FP_NAN_MID_SKIP=<entries>` leaves those functions out of it |
+| `LONGSHOT_FP_NATIVE=0` | Every float add, subtract, multiply, divide, fused multiply-add and square root keeps its check for a NaN or a subnormal, as before the switch ([the lift](#the-lift-switches), below). On by default (unset, `1` or any word but an off one) |
 | `LONGSHOT_WATCH_STORES=1` | (development) Every guest store the lift writes tests the write-watch's range, for the control bridge's `watch` ([reverse engineering](reverse-engineering.md#the-write-watch); `dev.py rt --re` sets it). Off (unset, or anything but `1`), the IR and every key are as without it. Never measured |
 | `RX_MARCH=<level>` | The game's CPU level. Default: this PC's CPU (`-march=native`); `cpu_unknown` when clang cannot say what that is. A release's build (its tools' `BUILD_ORIGIN` `release`) on a CPU without x86-64-v3 (as LLVM defines it: AVX, AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE and v2's) fails with `cpu_too_old`; a build from source (a checkout, `from-source`) on such a CPU is built at native, its third-party code too, without the prebuilt set. `RX_MARCH` is not checked |
 | `RX_VK_PGO=gen\|<file>` | The renderer counts branches for a profile, or builds with this one. Default: `assets/profiles/longshot_vk.profdata.xz` ([recording one](../developing.md#record-the-renderers-play-profile)) |
+| `RX_VK_LTO=0` | The renderer's own files built each on its own, not as ThinLTO bitcode optimised together at its link. Default: ThinLTO on Linux (Market, RTX 3090: +0.7 % fps at 720p, +1.2 % at 4K, the link ~5 s longer on 24 threads); Windows builds file by file |
 | `RX_RELEASE=1` | A release build: no console window, shaders prepared before the title. `build`, play's builds and `dev build` always are; `dev compile` only with it |
 | `LONGSHOT_THIRD_PARTY_OBJECTS=<dir>\|0` | The prebuilt third-party objects. Default: the tools' `third_party_objects/`; `0`: compile them. With `compile --third-party-objects` (the release's set) only a folder named here is read: the objects it holds by their keys are taken into the new set as they are (the release's: the last release's set, `longshot-packager release last-objects`) |
-| `LONGSHOT_CARGO=<file>` | The cargo that compiles the game's Rust when the builder carries none for the tree ([what builds again](#what-builds-again)). Default: the PATH's |
+| `LONGSHOT_CARGO=<file>` | The cargo that compiles the game's Rust when the builder carries none for the tree ([what builds again](#what-builds-again)). Default: the PATH's. Never the cargo `dev.py` builds its own crates with: the Test Farm's is a shim answering only that game build, so it takes `LONGSHOT_DEV_CARGO` instead |
+| `LONGSHOT_DEV_CARGO=<file>` | The cargo `dev.py` runs its own crates with (`gen-shaders`, making the tree's generated shaders, and `build-tools`, installing `tools.lock`'s tools): [what builds again](#what-builds-again). Default: the PATH's cargo (`mise install` puts one there). A ready `LONGSHOT_BUILD` with no cargo here builds the tree as it is, its `gen/shaders` as they are: that is a tester's and the Test Farm's path, and `dev.py` says so on stderr when only `LONGSHOT_CARGO` is named |
 | `LONGSHOT_RUST_STORE_MB=<MB>` | The size the store's game Rust (its libraries and shared cargo target folders) is kept to ([the game's Rust in the store](#the-games-rust-in-the-store)). Default: 30720 |
 | `LONGSHOT_TRACY=1`, `LONGSHOT_TRACY_FIBERS=1` | A Tracy build ([profiling](profiling.md#tracy)); the game's fibers told to Tracy |
 | `LONGSHOT_NGX_SDK=<dir>` (`dev`: `--ngx-sdk`) | NVIDIA's NGX SDK for `--upscaler dlss`, in place of the one the builder downloads; ignored by a build that did not ask for DLSS |
@@ -986,6 +995,12 @@ switch, for finding a function by halves; with the middle path off it is not rea
 and in each hot unit's key, with the entries of the list among that unit's functions (a hot unit whose functions are
 all on the list keeps its key without the option): turning it on or off moves the hot units' keys, and a change of the
 list only those of the hot units whose functions it adds or removes; no other unit's key moves.
+Every float add, subtract, multiply, divide, fused multiply-add and square root is the host's operation alone, without
+its check for a NaN or a subnormal ([floating point](builder.md#floating-point)), and the game threads' MXCSR follows
+FPCR.FZ; `LONGSHOT_FP_NATIVE=0` (or `off`, `no`, `false`, empty) lifts them with their check, as before. The switch is
+in the lift's key and every function's: turning it on or off lifts every unit again. On main (Ryzen 9 3900X, RTX 3080)
+the game's loop is 8 to 9 % shorter in the Market, Hyrule Field and Lake Hylia; the Steam Deck spends 7 to 9 % less CPU
+time a frame (#2235).
 A function of more than 60,000 mid IR instructions is split into pieces of
 about 20,000 for the compiler (`longshot-builder dev lift --split-over N --split-piece N`; `0`: no split), and lifted units are
 compiled with two caps on LLVM's slowest passes (`-mllvm -cgpp-huge-func=1000 -grow-region-complexity-budget=1000`).

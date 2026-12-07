@@ -9,6 +9,9 @@ import argparse
 import subprocess
 import tempfile
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from menu_model_fixture import renderer_text   # noqa: E402
 
 RUN_ALL_ARGS = ["--cxx", "g++"]
 
@@ -100,12 +103,14 @@ int main() {
         CHECK(v.title == "Closing" && v.fraction < 0);
     }
 
-    // a steady 400 a second: nothing said for the first seconds nor before a sixth is done, then the rest at that rate
+    // a steady 400 a second: nothing said for the first seconds nor before a twentieth is done, then the rest at that rate
     ProgressClock c;
     for (int i = 0; i <= 10; i++) c.note(i * 0.25, (size_t)(i * 100), 20000);
     CHECK(c.left() < 0);
-    for (int i = 11; i <= 24; i++) c.note(i * 0.25, (size_t)(i * 100), 20000);
-    CHECK(c.left() < 0);   // (6 s in, 2400 of 20000: under a sixth)
+    for (int i = 11; i <= 11; i++) c.note(i * 0.25, (size_t)(i * 100), 20000);
+    CHECK(c.left() < 0);   // (2.75 s in: under the first 3 s of samples)
+    for (int i = 12; i <= 24; i++) c.note(i * 0.25, (size_t)(i * 100), 20000);
+    CHECK(std::fabs(c.left() - 44) < 1);   // (6 s in, 2400 of 20000: past a twentieth, 17600 to go at 400/s)
     for (int i = 25; i <= 40; i++) c.note(i * 0.25, (size_t)(i * 100), 20000);
     CHECK(std::fabs(c.left() - 40) < 1);   // (10 s in, 4000 done, 16000 to go at 400/s)
     // a resumed run: 30000 of 40000 already on disk go by in two seconds, then 100 a second. The estimate soon follows the
@@ -187,7 +192,7 @@ int main() {
 
 def no_parsing():
     """vk_menu.cpp's startup_text formats a ProgressText's key once: it reads no English back (sscanf, rfind of a unit)"""
-    menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+    menu = renderer_text()
     at = menu.index("std::string startup_text(const ProgressText& t) {")
     body = menu[at:menu.index("\n}\n", at)]
     if "sscanf" in body or "rfind" in body or "fill_format(i18n::engine(t.key.c_str()), t.vars)" not in body:

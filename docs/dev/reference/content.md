@@ -38,9 +38,11 @@ placement's SRTHash is not known: the FNV-1a 32 of its scale, rotation and posit
 PC by a recipe (`skins/`, `romfs/`: `bntx:`, `bwav:`, `zs:`), and `plan.json` last.
 
 **The layers.** Layer 0 is the game's own RomFS; each mod that is on is a layer above it, in the list's order, and a
-path several layers have is served the last layer's copy whole. A file made in `modcache/` (a merged archive, the
-resource size table fitted to the served files) is served in the copies' place. The table is published whole: a game
-open takes it with one short read lock, so it never waits for a rebuild and never sees half of one.
+path several layers have is served the last layer's copy whole, except an archive several mods ship (a `.zs` whose
+game file is a SARC): that is served as one archive, each file inside it from the mod that changed it. A file made in
+`modcache/` (a merged archive, the resource size table fitted to the served files) is served in the copies' place. The
+table is published whole: a game open takes it with one short read lock, so it never waits for a rebuild and never
+sees half of one.
 
 ## New flags in the game's list
 
@@ -158,7 +160,8 @@ and a value's JSON is capped. A file read once (a table, a language's texts) is 
 Built from reading the game's files; the feature tests are its only runs in the game. A first run should confirm:
 
 - A new item and a new actor copied from the game's appear and behave as the copied one; a changed game actor takes its
-  changes.
+  changes. **Seen in a run** (Windows, adult Hyrule Field): `Player_Adult` changed to Dark Link's model (`modelOf`, and
+  its ModelInfo and ActorInfo row set by `components` and `rows`) is drawn with it and runs with Link's animations.
 - An item of a mod in a pause menu slot shows its icon.
 - A placement of a mod's appears in its map, and a changed placement takes its change.
 - New texts show, with the named control tags (`color`, `icon`, `page`) drawn as the game draws its own.

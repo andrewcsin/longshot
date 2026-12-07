@@ -37,6 +37,28 @@
 #include <unistd.h>
 #endif
 
+/* (builder/crates/sem/src/fpfast.rs `native`: a build has it unless LONGSHOT_FP_NATIVE is an off word) The lifted
+   code's float add, subtract, multiply, divide, multiply-add and square root run as the host's operation without their
+   check for a subnormal, so the host thread's MXCSR flushes as FPCR.FZ says: FTZ and DAZ with FZ, neither without (the
+   host's own code that a game thread runs, its host calls, runs under it too). A lift made so calls this after each MSR
+   FPCR with the value written (without the context: it touches no guest state); a guest thread's start and a fiber's
+   call it with the FPCR they start with once a lifted write has (hos_fp_native), so neither runs under its maker's
+   flush (Linux's pthread_create passes the maker's MXCSR on). A lift without it never calls it, and nothing here
+   runs. */
+volatile int hos_fp_native;
+void a64_fpn_mxcsr(uint64_t fpcr);
+void a64_fpn_mxcsr(uint64_t fpcr) {
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(__EMSCRIPTEN__)
+    unsigned m = _mm_getcsr();
+    m = (fpcr >> 24 & 1) ? (m | 0x8040u) : (m & ~0x8040u);   /* (FTZ bit 15, DAZ bit 6) */
+    _mm_setcsr(m);
+#endif
+    if (!hos_fp_native) {
+        hos_fp_native = 1;
+        hos_log("fp: LONGSHOT_FP_NATIVE: the thread's MXCSR follows FPCR.FZ (the first write: FZ %d)", (int)(fpcr >> 24 & 1));
+    }
+}
+
 struct HosThread {
     Ctx ctx;
     uint64_t guest_tt, entry, arg, stack, stack_size, id;
@@ -112,6 +134,12 @@ void hos_thread_name_copy(HosThread *t, char *out, size_t cap) {
     ReleaseSRWLockShared(&thread_name_lock);
 }
 uint64_t *hos_tls_slots(HosThread *t) { return t->tls_slots; }
+/* (game_host.h) The calling guest thread's nn::os TLS slot, as GetTlsValue and SetTlsValue read and write it: for the
+   game side at a hook site, on the game's own thread (0, and no write, off a guest thread or past the slots) */
+uint64_t hos_guest_tls_get(uint32_t slot) { return cur && slot < HOS_TLS_SLOTS ? cur->tls_slots[slot] : 0; }
+void hos_guest_tls_set(uint32_t slot, uint64_t value) {
+    if (cur && slot < HOS_TLS_SLOTS) cur->tls_slots[slot] = value;
+}
 /* The core a thread runs on. Most of TOTK's threads have no ideal core (-2, "use default") and a one-core affinity
    mask, so the mask decides; the engine keys per-core resources (its command memory arenas, for one) on
    GetCurrentCoreNumber, so threads pinned to different cores must report different ones. */
@@ -580,8 +608,10 @@ void hos_thread_wake(HosThread *t) {
 HosThread *hos_thread_of(uint64_t guest_tt) {
     HosThread *r = NULL;
     AcquireSRWLockShared(&threads_lock);
+    /* A ThreadType address can outlive the record that first used it. Registry order is not creation order: a destroy
+       fills its hole with the last entry. The record created last on the address answers, whatever its position. */
     for (int i = 0; i < nthreads; i++)
-        if (threads[i]->guest_tt == guest_tt) { r = threads[i]; break; }
+        if (threads[i]->guest_tt == guest_tt && (!r || threads[i]->id > r->id)) r = threads[i];
     ReleaseSRWLockShared(&threads_lock);
     return r;
 }
@@ -629,6 +659,9 @@ static DWORD WINAPI thread_main(void *p) {
     c->x[0] = t->arg;
     c->x[30] = 0;
     c->x[31] = (t->stack + t->stack_size) & ~15ULL;
+    /* (LONGSHOT_FP_NATIVE: the thread's MXCSR follows its own FPCR from its first instruction, not its maker's, which
+       a thread made on Linux inherits) */
+    if (hos_fp_native) a64_fpn_mxcsr(c->fpcr);
     A64Fn f = hos_game_lookup(t->entry);
     if (!f) hos_fatal(c, "thread %s: entry %#llx is not a function", t->name, (unsigned long long)t->entry);
     hos_vcore_back();   /* (virtual cores: before any guest code) */
@@ -714,16 +747,33 @@ void hos_thread_join(HosThread *t) {
 
 /* (longshot) The frame trace's main-thread columns (RX_VK_FRAME_TRACE, through MkwVkHost thread_times): the thread named name's
    time so far, in ns: [0] waiting for a virtual core, [1] blocked (in a wait, a sleep or a join, the core given up), both counted
-   only while hos_fps_timing is on, and [2] its CPU time (the system's, GetThreadTimes). 0 when no thread has that name */
+   only while hos_fps_timing is on, and [2] its CPU time. 0 when no thread has that name. On Windows the CPU time is the
+   thread's cycle count (as hos_thread_cpu_ns), not GetThreadTimes: those step by the scheduler's 15.6 ms tick, so a frame's
+   difference read 0 or 15.6 ms and only a long run's mean meant anything */
+#ifdef _WIN32
+static double thread_cycle_ns(void);
+#endif
 int hos_thread_times_of(const char *name, int64_t out[3]) {
     int found = 0;
     out[0] = out[1] = out[2] = 0;
+#ifdef _WIN32
+    /* (one clock for the run: the cycles when the system keeps a count that goes with the timestamp counter; asked before
+       the lock, the first ask measuring for 1 ms) */
+    const double per = thread_cycle_ns();
+#endif
     AcquireSRWLockShared(&threads_lock);
     for (int i = 0; i < nthreads && !found; i++) {
         HosThread *t = threads[i];
         if (strcmp(t->name, name)) continue;
         found = 1;
         out[0] = t->vc_wait_total, out[1] = t->blocked_total;
+#ifdef _WIN32
+        unsigned long long cycles;
+        if (per > 0) {
+            if (t->handle && QueryThreadCycleTime(t->handle, &cycles)) out[2] = (int64_t)((double)cycles * per);
+            continue;
+        }
+#endif
         FILETIME c, e, k, u;
         if (t->handle && GetThreadTimes(t->handle, &c, &e, &k, &u))
             out[2] = (int64_t)(((uint64_t)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((uint64_t)u.dwHighDateTime << 32 | u.dwLowDateTime)) * 100;
@@ -1920,6 +1970,16 @@ static HosFiber *fiber_of_ctx(Ctx *c) {
     ReleaseSRWLockShared(&fibers_lock);
     return f;
 }
+/* The guest stack a context runs on, for a walk of its frames: an nn::os fiber's context runs on the stack
+   InitializeFiber gave it (its frame pointer points there, not into the thread's stack), any other on the calling
+   thread's; 0, 0 with no guest thread */
+void hos_ctx_stack(Ctx *c, uint64_t *addr, uint64_t *size) {
+    HosFiber *f = fiber_of_ctx(c);
+    HosThread *t = hos_self();
+    *addr = 0, *size = 0;
+    if (f) *addr = f->stack, *size = f->size;
+    else if (t) hos_thread_stack(t, addr, size);
+}
 static void fiber_switch(Ctx *from, HosFiber *to);
 
 static void WINAPI fiber_main(void *p) {
@@ -1928,6 +1988,9 @@ static void WINAPI fiber_main(void *p) {
     c->x[0] = f->arg;
     c->x[30] = 0;
     c->x[31] = (f->stack + f->size) & ~15ULL;
+    /* (LONGSHOT_FP_NATIVE: a fiber has a float state of its own (FIBER_FLAG_FLOAT_SWITCH) and its creator's FPCR
+       (fiber_switch): its MXCSR follows that FPCR's FZ from its first instruction) */
+    if (hos_fp_native) a64_fpn_mxcsr(c->fpcr);
     hos_game_icall(c, f->fn);   /* FiberType* (*)(void*) */
     const uint64_t next = c->x[0];
     f->done = 1;

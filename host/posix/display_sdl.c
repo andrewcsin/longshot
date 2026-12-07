@@ -126,7 +126,9 @@ static void pointer_update(uint32_t pressed, int wheel) {
     hos_sdl_mouse_position(&x, &y);
     pointer_publish_at(x, y, pressed, wheel);
 }
-static uint32_t sdl_button_bit(int b) { return b == 1 ? HOS_MOUSE_LEFT : b == 3 ? HOS_MOUSE_RIGHT : b == 2 ? HOS_MOUSE_MIDDLE : 0; }
+static uint32_t sdl_button_bit(int b) {   /* (SDL's 4 and 5 are the side buttons, Mouse 4 and 5: #3226) */
+    return b == 1 ? HOS_MOUSE_LEFT : b == 3 ? HOS_MOUSE_RIGHT : b == 2 ? HOS_MOUSE_MIDDLE : b == 4 ? HOS_MOUSE_X1 : b == 5 ? HOS_MOUSE_X2 : 0;
+}
 
 /* ---- (longshot) the cursor over the window, as host/display.c's on Windows (gm_cursor_shown): shown until the pads or the keys
    are used (nn_hid.c: hos_player_input_ns), and again once the mouse is (moved, or a button pressed). Before, it was hidden
@@ -282,6 +284,7 @@ static void keys_update(void) {
         v[VK_MENU] = v[VK_LMENU] || v[VK_RMENU];
         const uint32_t b = hos_sdl_mouse_buttons();
         v[VK_LBUTTON] = (b & 1) != 0, v[VK_MBUTTON] = (b & 2) != 0, v[VK_RBUTTON] = (b & 4) != 0;
+        v[VK_XBUTTON1] = (b & 8) != 0, v[VK_XBUTTON2] = (b & 16) != 0;   /* (SDL's X1 and X2: Mouse 4 and 5) */
     }
     const DWORD now = GetTickCount();
     int bridge = 0;
@@ -293,7 +296,7 @@ static void keys_update(void) {
     }
     v[VK_CONTROL] |= v[VK_LCONTROL] || v[VK_RCONTROL];
     v[VK_SHIFT] |= v[VK_LSHIFT] || v[VK_RSHIFT];
-    for (int i = 0; i < 256; i++) hos_posix_keys[i] = v[i];
+    for (int i = 0; i < 256; i++) __atomic_store_n(&hos_posix_keys[i], v[i], __ATOMIC_RELAXED);
     __atomic_store_n(&hos_posix_bridge_held, bridge, __ATOMIC_RELEASE);
 }
 /* a key pressed, for the renderer's single presses (host/rx_backend.c hos_vk_note_key_press, MkwVkHost.take_key_press),
@@ -379,7 +382,7 @@ int hos_display_pointer(int action, int x, int y, uint32_t button) {
     hos_pointer_size(&pointer, &sample.width, &sample.height);
     if (sample.width <= 0 || sample.height <= 0) return 0;
     uint32_t held = __atomic_load_n(&bridge_ptr_held, __ATOMIC_RELAXED);
-    button &= HOS_MOUSE_LEFT | HOS_MOUSE_RIGHT | HOS_MOUSE_MIDDLE;
+    button &= HOS_MOUSE_LEFT | HOS_MOUSE_RIGHT | HOS_MOUSE_MIDDLE | HOS_MOUSE_X1 | HOS_MOUSE_X2;
     if (action == 1) held |= button, sample.pressed = button;
     if (action == 2) held &= ~button;
     __atomic_store_n(&bridge_ptr_held, held, __ATOMIC_RELAXED);
@@ -470,7 +473,8 @@ static DWORD WINAPI renderer_main(void *p) {
 }
 
 /* (longshot) host/display.c's: the game's first work for the GPU waits for the renderer (nvn_native.c), so nothing it submits while
-   the shaders are prepared is lost. Without a window the renderer starts on the game's own thread, before this is asked */
+   the shaders are prepared is lost. Without a window the renderer has started before this is asked: the game's thread waited
+   for it (headless_renderer_start) */
 void hos_renderer_wait(void) {
     if (env_on("HOS_NO_RENDERER_WAIT")) return;
     if (renderer_up) WaitForSingleObject(renderer_up, INFINITE);
@@ -493,6 +497,22 @@ __attribute__((visibility("default"))) void hos_posix_post_message(uint32_t msg,
     }
     if (msg == WM_APP + 9) __atomic_store_n(&restart_asked, 1, __ATOMIC_RELEASE);
     if (msg == WM_CLOSE) __atomic_store_n(&close_asked, 1, __ATOMIC_RELEASE);
+}
+/* (host/game_host.h) the Insert menu's Restart now and Quit: a headless run's restart too
+   (hos_display_wait_windowless), a Quit with a window alone, as host/display.c's */
+/* (game_host.h: the output sizes the game offers; SDL lists no display modes here) */
+int hos_screen_primary(int *width, int *height) {
+    return hos_monitor_screen_size(width, height) || hos_sdl_desktop_size(width, height);
+}
+int hos_screen_mode(int index, int *width, int *height) { (void)index; (void)width; (void)height; return 0; }
+int hos_window_menu_mouse(int free, int esc_opened) {
+    if (!window) return 0;
+    hos_posix_post_message(WM_APP + 8, free != 0, free && esc_opened);
+    return 1;
+}
+void hos_window_restart(void) { hos_posix_post_message(WM_APP + 9, 0, 0); }
+void hos_window_quit(void) {
+    if (window) hos_posix_post_message(WM_CLOSE, 0, 0);
 }
 /* the menu opened: the mouse let go (its capture kept for later); closed: the capture back, if the window still has the focus */
 static int captured_before_menu;
@@ -580,10 +600,38 @@ int hos_display_init(void) {
     return 1;
 }
 
+/* (longshot) Without a window the renderer starts on a thread of its own, as renderer_main does with one, and the game's thread
+   waits for it. Started on the game's thread, the renderer's module (longshot_vk.so, which has its own copy of win32_posix.c)
+   took that thread's affinity for the process's when it was loaded, and hos_thread_pin had kept the game's thread off the
+   reserved core: usable_cpus and usable_cores counted the process without it ("CPUs 8 (6 usable, 3 cores)" on a Steam Deck
+   started headless, "8 usable, 4 cores" when it prepares or starts with a window) and Threaded rendering's Auto counted 3
+   cores, and the module's threads were kept to that mask. A thread made by CreateThread starts with the process's affinity
+   (win32_posix.c thread_entry), so the module now sees what a windowed start sees. Named mkw_vk_start, so that the all-thread
+   sampler (host/posix/prof.c: guest threads and mkw_vk*) still sees the renderer's start, as it did on the game's thread: once
+   named, the thread asks the sampler to take its thread list again at its next sweep (hos_prof_relist), not up to 5 s later,
+   when a short start would be over */
+void hos_prof_relist(void);   /* (host/posix/prof.c) */
+static DWORD WINAPI headless_renderer_main(void *p) {
+    (void)p;
+    SetThreadDescription(GetCurrentThread(), L"mkw_vk_start");   /* (itself, before the start: its pthread id is its own) */
+    hos_prof_relist();   /* (named: the all-thread sampler, if one runs, lists it at its next sweep) */
+    rx_start(NULL);
+    return 0;
+}
+static void headless_renderer_start(void) {
+    HANDLE t = CreateThread(NULL, 0, headless_renderer_main, NULL, 0, NULL);
+    if (!t) {   /* (no thread: on this one, as before) */
+        rx_start(NULL);
+        return;
+    }
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+}
+
 /* the game's thread, when NVN is up (hos_main.c): the window is made on the main thread, which waits for this */
 void hos_display_start(void) {
     if (env_on("HOS_HEADLESS") || !sdl_ready) {   /* no window: the renderer still draws, offscreen (screenshots) */
-        rx_start(NULL);
+        headless_renderer_start();
         return;
     }
     renderer_up = CreateEventA(NULL, TRUE, FALSE, NULL);

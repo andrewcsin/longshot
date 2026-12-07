@@ -101,9 +101,9 @@ built (the `gen-shaders` crate), and the system mods' trust hash covers them ([s
   in its image, and its upscale reads them so (seen in runs with the game's own upscaler at Auto, 100%, 75%, 67% and 50%,
   DLSS and FSR 3.1 at 67%, and Off at 75%): the renderer reads those bits for your shader and packs them again after it,
   so you see the same linear colour, and an effect that returns what it samples leaves the picture as it was. Your
-  shader's picture there is in full floats where the GPU has them (RGBA32F; half floats elsewhere, which can lose the
-  darkest values). Where the renderer cannot write that input back (a GPU that lacks the formats), `info()` says
-  `unsupported` with the reason.
+  shader's picture there is in full floats (RGBA32F). Where the renderer cannot keep them so, or cannot write that input
+  back (a GPU that lacks the formats), it does not draw on that input, since half floats would lose its darkest values:
+  `info()` says `unsupported` with the reason.
 - **Where `beforeUpscale` is not reached at all**: on a GPU whose upscale network does not translate (the renderer's
   own stand-in then draws the upscale), and with Native HDR's PsychoV35 scene and the game's own upscaler. The effect
   is never offered the picture there, so `info()` says `waiting`, with no reason, as on a menu; it runs when the path

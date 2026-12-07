@@ -67,6 +67,7 @@ enum : int {
     VK_FORMAT_UNDEFINED = 0,
     VK_FORMAT_R16G16B16A16_SFLOAT = 97,
     VK_FORMAT_R32_UINT = 98,
+    VK_FORMAT_R32G32B32A32_SFLOAT = 109,
     VK_FORMAT_B10G11R11_UFLOAT_PACK32 = 122,
     VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 = 123,
     VK_IMAGE_TYPE_2D = 1,
@@ -88,6 +89,7 @@ struct Texture {
 struct State {
     int e5 = 1;
     const char* e5_why = nullptr;
+    VkFormat before = VK_FORMAT_R32G32B32A32_SFLOAT;   // (the images before the upscale: full floats here)
 };
 struct nvn_texdesc {
     unsigned swizzle_r = NVN_TEXTURE_SWIZZLE_R, swizzle_g = NVN_TEXTURE_SWIZZLE_G, swizzle_b = NVN_TEXTURE_SWIZZLE_B,
@@ -211,6 +213,12 @@ int main(int argc, char** argv) {
         drawn(false, "a GPU whose RGB9E5 store could not be made does not take the packed input", none, t,
               VK_FORMAT_E5B9G9R9_UFLOAT_PACK32);
         drawn(true, "a GPU whose RGB9E5 store could not be made still takes a picture in its own format", none, t,
+              VK_FORMAT_B10G11R11_UFLOAT_PACK32);
+        State half;
+        half.before = VK_FORMAT_R16G16B16A16_SFLOAT;
+        drawn(false, "with half-float images before the upscale the RGB9E5 input is not drawn on (its darkest values would be lost)",
+              half, t, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32);
+        drawn(true, "with half-float images before the upscale a picture in its own format still is", half, t,
               VK_FORMAT_B10G11R11_UFLOAT_PACK32);
         drawn(false, "an input read in another format than RGB9E5 is still refused", s, t, VK_FORMAT_R32_UINT);
         Texture rgba = t;

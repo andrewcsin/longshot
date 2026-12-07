@@ -138,7 +138,7 @@ struct State {
     Effect::Stamp whole[kRing];
     int whole_at = 0;
     double whole_avg_us = 0;
-    int whole_samples = 0;
+    int whole_samples = 0, whole_new = 0;   // (whole_new: samples since the last line)
     uint64_t whole_logged = 0;
     std::vector<Dead> dead;
     uint32_t budget_us = MKWVK_FX_BUDGET_US;
@@ -595,9 +595,10 @@ void read_times(State& s) {
         s.whole[r].used = false;
         const double us = (double)((q[2] - q[0]) & s.ts_mask) * period / 1000.0;
         s.whole_avg_us = s.whole_samples++ ? s.whole_avg_us * 0.9 + us * 0.1 : us;
+        s.whole_new++;
     }
-    if (s.whole_samples && now - s.whole_logged >= 600) {
-        s.whole_logged = now;
+    if (s.whole_new && now - s.whole_logged >= 600) {
+        s.whole_logged = now, s.whole_new = 0;
         logf("vk: screen effects: before the upscale: %.3f ms of the GPU a frame in all (the copy in, the effects, the copy "
              "out and the barriers between; each effect's own pass: info().gpuMs)", s.whole_avg_us / 1000.0);
     }
@@ -701,6 +702,9 @@ const char* not_drawable(const State& s, const Texture* t, VkFormat view_format,
     if (t->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && t->format != VK_FORMAT_R16G16B16A16_SFLOAT)
         return "the picture is in a format the effects do not write";
     if (packed_e5(t, view_format)) {
+        if (s.before != VK_FORMAT_R32G32B32A32_SFLOAT)
+            return "this GPU keeps the effects' images before the upscale in half floats, through which its RGB9E5 input "
+                   "would lose its darkest values";
         if (s.e5 < 0) return s.e5_why;
         if (!(t->create_flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT))
             return "the upscale's input cannot be viewed as its RGB9E5 bits on this path";
@@ -817,7 +821,7 @@ namespace {
 bool run_effects(State& s, VkCommandBuffer cmd, int point, const std::vector<Effect*>& run, Texture* target,
                  VkFormat view_format, bool swizzled) {
     if (run.empty() || !s.made) return false;
-    if (point == MKWVK_FX_BEFORE_UPSCALE && packed_e5(target, view_format)) e5_ready(s);
+    if (point == MKWVK_FX_BEFORE_UPSCALE && packed_e5(target, view_format) && s.before == VK_FORMAT_R32G32B32A32_SFLOAT) e5_ready(s);
     const char* why = not_drawable(s, target, view_format, swizzled);
     // (the upscale's input as RGB9E5 bits, before the upscale only: read through an RGB9E5 view, written back packed
     // through an R32UI one, each the texture's own for that use alone (texture_level0_view: kept with it, and made again on
@@ -835,7 +839,8 @@ bool run_effects(State& s, VkCommandBuffer cmd, int point, const std::vector<Eff
         // (before the upscale in State::before's format; the scratch said in the log when it is made, so a capture can tell it
         // from the upscalers' own memory)
         const VkFormat format = c == 0 ? s.before : VK_FORMAT_R16G16B16A16_SFLOAT;
-        const bool fresh = s.img[c][0].w != w || s.img[c][0].h != h || s.img[c][0].format != format;
+        const auto stale = [&](const Img& im) { return im.w != w || im.h != h || im.format != format; };
+        const bool fresh = stale(s.img[c][0]) || stale(s.img[c][1]);
         if (!make_image(cmd, s, s.img[c][0], w, h, format) || !make_image(cmd, s, s.img[c][1], w, h, format))
             why = "no room for its images";
         else if (fresh)

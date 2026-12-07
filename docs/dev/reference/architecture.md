@@ -821,7 +821,9 @@ them (`gpu/vk/fx_list.h`), checks them against the template (`gpu/vk/fx_spirv.h`
    image of the effects' own (one pair per size: render, output; RGBA16F, but before the upscale RGBA32F where the GPU
    samples it with a linear filter, stores and draws into it (`State::before`), so the square-root scene squared keeps
    its darkest values and an effect that passes it through gives it back as it was; the effects' pipelines there are made
-   in that format; the log says the images' size when they are made), each effect draws one full-screen triangle from
+   in that format; with half floats there the RGB9E5 input is not taken (`unsupported`: 2^-13 squared is 0 in them), the
+   other inputs are; the log says the images' size when they are made, and they are kept until the game closes), each
+   effect draws one full-screen triangle from
    one into the other (dynamic rendering, push descriptors, the params as push constants), and `fx_store.comp` writes the
    last back in the picture's format, finite and not below 0. Full barriers around them, `texture_written` after, and the
    draw path's binds made again (`bound().reset()`, `descriptors_disturbed`).

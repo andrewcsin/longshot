@@ -63,7 +63,7 @@ def check_wiring(problems):
           "an effect before the upscale is not drawn in the format of that point's images")
     run = block(fx, "bool run_effects(State& s, VkCommandBuffer cmd, int point, const std::vector<Effect*>& run, Texture* target,\n"
                     "                 VkFormat view_format, bool swizzled) {")
-    check("if (point == MKWVK_FX_BEFORE_UPSCALE && packed_e5(target, view_format)) e5_ready(s);" in run,
+    check("if (point == MKWVK_FX_BEFORE_UPSCALE && packed_e5(target, view_format) && s.before == VK_FORMAT_R32G32B32A32_SFLOAT) e5_ready(s);" in run,
           "run_effects does not make the RGB9E5 store before it judges the input")
     check("const bool e5 = !why && point == MKWVK_FX_BEFORE_UPSCALE && packed_e5(target, view_format);" in run,
           "run_effects takes the packed input at another point than before the upscale")

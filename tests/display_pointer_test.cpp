@@ -257,6 +257,9 @@ static void request_menu(bool open, bool escape) {
 /* ACTUAL_DOWN */
 /* ACTUAL_UP */
 /* ACTUAL_SDL_WHEEL */
+[[maybe_unused]] static void gm_focus_changed(int) {}
+[[maybe_unused]] static void hos_background_focus_changed() {}
+/* ACTUAL_SDL_FOCUS_LOST */
 }
 
 namespace vkui {   // (the renderer's side, gpu/vk/vk_ui.cpp: where a click is the UI's, handed to the host)
@@ -696,7 +699,6 @@ int main() {
     CHECK(sdl::mouse_captured);
     sdl::ptr_held=0;sdl::down(40,50);   // (the camera has it: the camera's)
     CHECK(!sdl::hos_mouse_pointer(&out) || !out.pressed);
-#ifdef HAS_GAME_SCREEN
     {   // (Linux's game screens (pause, items): no pointing of the game's, but a mouse the camera holds is let go as one
         //  opens, so a mod window there takes its clicks, and given back as the screens close; a click elsewhere on one
         //  is its control (hos_mouse_screen_buttons), never the camera's capture)
@@ -739,9 +741,31 @@ int main() {
         sdl::mouse_capture(1);sdl::hos_mouse_game_menu();sdl::game_menu_take();sdl::menu_mouse(1);   // (a screen, the Insert menu over it, the menu gone first)
         sdl::menu_mouse(0);CHECK(!sdl::mouse_captured);
         sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();CHECK(sdl::mouse_captured);
+        // (a screen's opening told by the game while the window's thread waited, a press its first event: the screen
+        //  open before the press is routed, so it is the screen's, not the camera's)
+        sdl::hos_mouse_game_menu();sdl::down(400,300);
+        CHECK(!sdl::mouse_captured && sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_LEFT);
+        sdl::up(400,300);sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();sdl::ptr_held=0;
+        CHECK(sdl::mouse_captured);
+        // (a press held from play as a screen opens, the right button for the ocarina's song sheet: the game's, named for
+        //  the screen till its up)
+        sdl::down(400,300,3);   // (the camera has the mouse: the camera's)
+        sdl::hos_mouse_game_menu();sdl::game_menu_take();
+        CHECK(!sdl::mouse_captured && sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_RIGHT);
+        sdl::up(400,300,3);
+        CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        // (the window losing the focus while a screen's press is held: dropped, its up may never come here; only a new
+        //  down in this window names one again)
+        sdl::down(400,300);
+        CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_LEFT);
+        sdl::focus_lost();
+        CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==0);
+        sdl::hos_posix_window[0]=1;
+        sdl::down(400,300);
+        CHECK(sdl::hos_mouse_screen_buttons(&sdown) && sdown==HOS_MOUSE_LEFT);
+        sdl::up(400,300);sdl::hos_mouse_game_menu_gone();sdl::game_menu_take();
         hos_pointer_reset(&sdl::pointer);
     }
-#endif
     sdl::mouse_capture(0);sdl::hos_display_ui_hits(UI_HITS_ARGS(nullptr,0,1280,720,0));sdl::menu_open=1;sdl::ptr_held=0;
     // Concurrent resize/scale samples are never torn. All button edges and wheel steps are drained once.
     HosPointer state = HOS_POINTER_INIT;

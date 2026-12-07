@@ -639,6 +639,9 @@ static void game_menu_mouse(int open) {
             captured_before_menu = __atomic_load_n(&mouse_captured, __ATOMIC_RELAXED);
             mouse_capture(0);
             gm_shown = 0;   /* (hidden till the mouse is used, at once, as on Windows: a pad's player sees no cursor) */
+            /* (a press held from play is the game's: named for the screen till its up, so it goes on counting, as the
+               ocarina's song sheet needs of ZL; one the UI took is not) */
+            screen_down = ptr_held & ~ui_held;
         } else {
             if (captured_before_menu && hos_posix_window[0]) mouse_capture(1);
             captured_before_menu = 0;
@@ -1259,6 +1262,9 @@ void hos_display_loop(void) {
                     esc_had_capture = 0;
                     mouse_capture(0);
                     ptr_in = 0, ptr_held = 0;
+                    /* (a game screen's presses dropped with the focus: their up may come to another window, or none
+                       at all; only a down in this window names one again) */
+                    screen_down = 0, screen_buttons_tell();
                     break;
                 case HOS_SDL_EV_MOUSE_LEAVE:
                     /* (Wayland: turning the relative mode on sends a leave in the same millisecond (Mutter), and
@@ -1290,6 +1296,7 @@ void hos_display_loop(void) {
                     break;
                 }
                 case HOS_SDL_EV_MOUSE_DOWN: {
+                    game_menu_take();   /* (a screen opened or closed since the last turn: before this press is routed) */
                     const uint32_t bit = sdl_button_bit(e.button);
                     ptr_ev_x = e.x, ptr_ev_y = e.y;
                     ptr_in = 1;
@@ -1310,6 +1317,7 @@ void hos_display_loop(void) {
                     break;
                 }
                 case HOS_SDL_EV_MOUSE_UP: {
+                    game_menu_take();
                     const uint32_t bit = sdl_button_bit(e.button);
                     ptr_ev_x = e.x, ptr_ev_y = e.y;
                     ptr_held &= ~bit;
@@ -1321,6 +1329,7 @@ void hos_display_loop(void) {
                 }
                 case HOS_SDL_EV_MOUSE_WHEEL:   /* (the UI's over one of its windows, at the point it turned: the event's
                                                     own where the SDL gives it, else the one the events had reached) */
+                    game_menu_take();
                     if (e.at) ptr_ev_x = e.x, ptr_ev_y = e.y;
                     if (ui_owns(ptr_ev_x, ptr_ev_y, NULL)) pointer_publish_at(ptr_ev_x, ptr_ev_y, 0, (int)(e.wheel * 120));
                     break;

@@ -31,7 +31,9 @@
 //! The float status, as the cloth's ([`gate_open`]): the kernels run with flush to zero as the guest thread has it
 //! (FPCR.FZ), behind the float-mode gate (FPCR at its default but FZ). The lift raises none of FPSR's cumulative
 //! flags, so a kernel is told every one of them is set already ([`ffi::FLAGS_SET`]), nothing it reports goes into
-//! FPSR, and FPSR is left as it was; check mode compares it against the lifted code's (both left as they were).
+//! FPSR, and FPSR is left as it was; check mode compares it against the lifted code's (both left as they were). The
+//! trigger kernels run inside `native_hook::fp::at_default`: MXCSR at its default word, the one their offline proofs
+//! entered them at, whatever the game thread's (FTZ and DAZ under FZ since #2235); the reverb's sets its own.
 //!
 //! The log: an `fx` line at most every 10 s while calls come, and at the close with an `fx declines` line a piece
 //! ([`stats`]); in check mode the first mismatch's detail.

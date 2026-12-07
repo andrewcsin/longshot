@@ -178,7 +178,9 @@ fn emitter_answer(kernel: EmitterKernel, x: &[u64; 32], fpcr: u64) -> Result<Emi
     if mtx != dest[0].0 && overlaps(mtx, MATRIX_BYTES, early, EMITTER_EARLY_BYTES) {
         return Err(Reason::Overlap);
     }
-    let out = kernel(&m, crate::fz(fpcr)).ok_or_else(|| why_declined(&m[..48]))?;
+    // (at the float control the kernel's proof had: native_hook::fp)
+    let fz = crate::fz(fpcr);
+    let out = native_hook::fp::at_default(|| kernel(&m, fz)).ok_or_else(|| why_declined(&m[..48]))?;
     Ok(EmitterAnswer { matrix: m, axes: out, dest: targets })
 }
 
@@ -237,7 +239,8 @@ fn angle_answer(kernel: AngleKernel, x: &[u64; 32], v: &[[u64; 2]; 32], fpcr: u6
     if call.axis > 2 || call.side_axis > 2 {
         return Err(Reason::Axis);
     }
-    let bits = kernel(&call).ok_or_else(|| {
+    // (at the float control the kernel's proof had: native_hook::fp)
+    let bits = native_hook::fp::at_default(|| kernel(&call)).ok_or_else(|| {
         // SAFETY: the point's 12 bytes and the frame's 48, resolved above.
         let (p, m) = unsafe { (core::slice::from_raw_parts(p, 12), core::slice::from_raw_parts(m, 48)) };
         let mut floats = [p, m].concat();

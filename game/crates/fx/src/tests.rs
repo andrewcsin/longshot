@@ -1168,3 +1168,89 @@ fn end_counts_live_and_finished_workers_once() {
     );
     assert_eq!(with("MISMATCHES in all 1"), 2);
 }
+
+// ---- the float control ----
+
+thread_local! {
+    /// The MXCSR the last planted kernel below was entered at.
+    static SEEN_WORD: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+/// The test thread's MXCSR at a word until dropped; its own put back then (after a failed assert too).
+#[cfg(target_arch = "x86_64")]
+struct AtWord(u32);
+
+#[cfg(target_arch = "x86_64")]
+impl AtWord {
+    fn set(word: u32) -> Self {
+        let own = native_hook::fp::mxcsr();
+        // SAFETY: a valid word; the thread's own is put back on drop.
+        unsafe { native_hook::fp::set_mxcsr(word) };
+        Self(own)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Drop for AtWord {
+    fn drop(&mut self) {
+        // SAFETY: the word this thread had.
+        unsafe { native_hook::fp::set_mxcsr(self.0) };
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn on_a_game_threads_float_control_both_kernels_run_at_their_proofs_and_the_callers_comes_back() {
+    use native_hook::fp::{DEFAULT, mxcsr};
+    // a game thread under FZ since #2235: FTZ and DAZ, with a flag (precision) raised
+    const GAME: u32 = 0x9FC0 | 0x20;
+    let _g = test_start(Mode::On);
+    triggers::KERNELS.set(triggers::Kernels {
+        emitter: |m, fz| {
+            SEEN_WORD.set(native_hook::fp::mxcsr());
+            triggers::emitter_kernel(m, fz)
+        },
+        angle: |call| {
+            SEEN_WORD.set(native_hook::fp::mxcsr());
+            triggers::angle_kernel(call)
+        },
+    });
+    for (site, call) in [("fx.emitterAxes", emitter as fn() -> Ctx), ("fx.angle", || angle(0, 1, 0.5))] {
+        let mut got = Vec::new();
+        for word in [DEFAULT, GAME] {
+            let mut c = call();
+            c.fpcr = 1 << 24; // (FZ, as the game runs)
+            fake::write(LINK, &[0u8; 0x300]);
+            SEEN_WORD.set(0);
+            let at = AtWord::set(word);
+            let answered = run(site, &mut c);
+            let after = mxcsr();
+            drop(at);
+            assert_eq!((answered, after), (1, word), "{site}: answered, the caller's word back");
+            assert_eq!(SEEN_WORD.get(), DEFAULT | (word & 0x3f), "{site}: the kernel entered at the default");
+            got.push((snap(&c), fake::read(LINK, 0x300)));
+        }
+        assert!(got[0] == got[1], "{site}: the same answer and bytes at {GAME:#x} as at {DEFAULT:#x}");
+    }
+    // check mode: the kernel at the default, the lifted routine at the thread's word, the two equal
+    crate::MODE.store(Mode::Check as u8, Relaxed);
+    let want = emitter_want();
+    let lifted_at = std::rc::Rc::new(core::cell::Cell::new(0));
+    let l = lifted_at.clone();
+    fake::add_function(EMITTER_FN, move |_| {
+        l.set(mxcsr());
+        fake::write(LINK + 0x70, &want.0);
+        fake::write(LINK + 0x270, &want.1);
+        CallResult { x0: LINK, s0: 0.0, s1: 0.0 }
+    });
+    let mut c = emitter();
+    c.fpcr = 1 << 24;
+    fake::write(LINK, &[0u8; 0x300]);
+    SEEN_WORD.set(0);
+    let at = AtWord::set(GAME);
+    assert_eq!(run("fx.emitterAxes", &mut c), 1);
+    let after = mxcsr();
+    drop(at);
+    assert_eq!((after, SEEN_WORD.get(), lifted_at.get()), (GAME, DEFAULT | 0x20, GAME));
+    assert_eq!((stats::total(Piece::Emitter, S::Checked), stats::total(Piece::Emitter, S::Mismatch)), (1, 0));
+}

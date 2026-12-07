@@ -84,8 +84,10 @@ boundary; a part that cannot be read declines the call before any guest write.
 
 `build.rs` builds the kernels by native-build's rule (`game/crates/native-build`): always with clang (the compiler
 cargo is given for the target when it is clang, else the clang the game's build needs; MSVC is refused), whatever
-compiler the rest of the build is given. The kernels set the x86 float environment (flush-to-zero, denormals-are-zero,
-and the exception flags they read back) around their float operations and were proven exact as clang builds them.
+compiler the rest of the build is given. The reverb's kernel sets the whole x86 float control word (round to nearest,
+every exception masked, flush-to-zero and denormals-are-zero as FZ says) around its float operations and reads back the
+exception flags it raises; the trigger kernels only save and restore it, and their hooks enter them at its default word
+(below). Each was proven exact as clang builds it.
 
 The trigger kernels are built at the game's level (`-Ctarget-cpu`'s; the target's baseline when cargo is run without
 one) and have plain x86-64 forms beside their AVX and FMA ones: they answer at every level. The reverb's kernel works
@@ -99,6 +101,14 @@ guest thread has it, behind the float-mode gate (FPCR at its default but FZ). Th
 none of FPSR's cumulative flags raised (`builder/crates/sem/src/fp.rs`), so the reverb's kernel is told every one of
 them is set already (it reports none), the trigger kernels' report of what they raise is not used, and FPSR is left as
 it was. Check mode compares FPSR and FPCR against the lifted code's: both leave them as they were.
+
+Each trigger hook calls its kernel inside `native_hook::fp::at_default`: MXCSR at its default word (`0x1F80`, the
+caller's flags kept) for the call, the caller's whole word put back after. Since `LONGSHOT_FP_NATIVE` (#2235) a game
+thread's MXCSR follows FPCR.FZ, `0x9FC0` (FTZ and DAZ) while the game runs with FZ, and the trigger kernels only save
+and restore it, so without the guard they would compute under a word their offline proofs never entered them at. The
+guard is one a hook call, around the kernel alone, in on and check mode alike; check mode's lifted run stays outside it,
+at the thread's word. A test runs both hooks at `0x9FC0` and at `0x1F80` and finds the same answer and bytes, the kernel
+entered at the default, and the caller's word back. The reverb's kernel sets its own whole word.
 
 ## Code mods (ExeFS patches)
 

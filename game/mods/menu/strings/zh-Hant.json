@@ -1045,5 +1045,14 @@
  "Up to 1 GB by the PC's memory: none under 12 GB, 256 MB at 12 GB, 512 MB at 16 GB, 1 GB from 24 GB; none on integrated graphics.": "依電腦記憶體最多 1 GB：低於 12 GB 時不使用，12 GB 時 256 MB，16 GB 時 512 MB，24 GB 以上 1 GB；內建顯示晶片不使用。",
  "1 GB, whatever the PC's memory.": "1 GB，不論電腦記憶體多少。",
  "Nothing kept: a texture is decoded again when it comes back.": "不保留任何內容：紋理回來時會重新解碼。",
- "Frame generation keeps Reflex on: Off is On here.": "畫格生成會保持 Reflex 開啟：此處「關閉」即為「開啟」。"
+ "Frame generation keeps Reflex on: Off is On here.": "畫格生成會保持 Reflex 開啟：此處「關閉」即為「開啟」。",
+ "Save and Quit": "儲存並結束",
+ "Save and Restart": "儲存並重新啟動",
+ "Quit without saving": "不儲存直接結束",
+ "Restart without saving": "不儲存直接重新啟動",
+ "Saving…": "儲存中…",
+ "Game saved.": "遊戲已儲存。",
+ "The game couldn't be saved now.": "目前無法儲存遊戲。",
+ "OK": "確定",
+ "Saves your progress now, as an autosave.": "立即將進度儲存為自動存檔。"
 }

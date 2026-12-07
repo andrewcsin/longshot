@@ -1045,5 +1045,14 @@
  "Up to 1 GB by the PC's memory: none under 12 GB, 256 MB at 12 GB, 512 MB at 16 GB, 1 GB from 24 GB; none on integrated graphics.": "根据电脑内存最多 1 GB：低于 12 GB 时不使用，12 GB 时 256 MB，16 GB 时 512 MB，24 GB 及以上 1 GB；集成显卡不使用。",
  "1 GB, whatever the PC's memory.": "1 GB，不论电脑内存多少。",
  "Nothing kept: a texture is decoded again when it comes back.": "不保留任何内容：纹理回来时会重新解码。",
- "Frame generation keeps Reflex on: Off is On here.": "帧生成会保持 Reflex 开启：此处“关闭”即为“开启”。"
+ "Frame generation keeps Reflex on: Off is On here.": "帧生成会保持 Reflex 开启：此处“关闭”即为“开启”。",
+ "Save and Quit": "保存并退出",
+ "Save and Restart": "保存并重新启动",
+ "Quit without saving": "不保存并退出",
+ "Restart without saving": "不保存并重新启动",
+ "Saving…": "正在保存…",
+ "Game saved.": "游戏已保存。",
+ "The game couldn't be saved now.": "现在无法保存游戏。",
+ "OK": "确定",
+ "Saves your progress now, as an autosave.": "立即将进度保存为自动存档。"
 }

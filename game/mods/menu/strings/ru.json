@@ -1049,5 +1049,14 @@
  "Up to 1 GB by the PC's memory: none under 12 GB, 256 MB at 12 GB, 512 MB at 16 GB, 1 GB from 24 GB; none on integrated graphics.": "До 1 ГБ в зависимости от памяти ПК: ничего при менее 12 ГБ, 256 МБ при 12 ГБ, 512 МБ при 16 ГБ, 1 ГБ от 24 ГБ; ничего на встроенной графике.",
  "1 GB, whatever the PC's memory.": "1 ГБ, независимо от памяти ПК.",
  "Nothing kept: a texture is decoded again when it comes back.": "Ничего не сохраняется: текстура декодируется заново, когда возвращается.",
- "Frame generation keeps Reflex on: Off is On here.": "Генерация кадров держит Reflex включённым: здесь «Выкл.» означает «Вкл.»."
+ "Frame generation keeps Reflex on: Off is On here.": "Генерация кадров держит Reflex включённым: здесь «Выкл.» означает «Вкл.».",
+ "Save and Quit": "Сохранить и выйти",
+ "Save and Restart": "Сохранить и перезапустить",
+ "Quit without saving": "Выйти без сохранения",
+ "Restart without saving": "Перезапустить без сохранения",
+ "Saving…": "Сохранение…",
+ "Game saved.": "Игра сохранена.",
+ "The game couldn't be saved now.": "Сейчас не удаётся сохранить игру.",
+ "OK": "ОК",
+ "Saves your progress now, as an autosave.": "Сохраняет ваш прогресс сейчас в автосохранение."
 }

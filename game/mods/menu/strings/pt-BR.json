@@ -1035,5 +1035,14 @@
  "Up to 1 GB by the PC's memory: none under 12 GB, 256 MB at 12 GB, 512 MB at 16 GB, 1 GB from 24 GB; none on integrated graphics.": "Até 1 GB conforme a memória do PC: nada abaixo de 12 GB, 256 MB com 12 GB, 512 MB com 16 GB, 1 GB a partir de 24 GB; nada com gráficos integrados.",
  "1 GB, whatever the PC's memory.": "1 GB, qualquer que seja a memória do PC.",
  "Nothing kept: a texture is decoded again when it comes back.": "Nada é guardado: uma textura é decodificada de novo quando volta.",
- "Frame generation keeps Reflex on: Off is On here.": "A geração de quadros mantém o Reflex ligado: aqui Desligado é Ligado."
+ "Frame generation keeps Reflex on: Off is On here.": "A geração de quadros mantém o Reflex ligado: aqui Desligado é Ligado.",
+ "Save and Quit": "Salvar e sair",
+ "Save and Restart": "Salvar e reiniciar",
+ "Quit without saving": "Sair sem salvar",
+ "Restart without saving": "Reiniciar sem salvar",
+ "Saving…": "Salvando…",
+ "Game saved.": "Jogo salvo.",
+ "The game couldn't be saved now.": "Não foi possível salvar o jogo agora.",
+ "OK": "OK",
+ "Saves your progress now, as an autosave.": "Salva seu progresso agora, como salvamento automático."
 }

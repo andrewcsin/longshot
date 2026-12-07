@@ -1035,5 +1035,14 @@
  "Up to 1 GB by the PC's memory: none under 12 GB, 256 MB at 12 GB, 512 MB at 16 GB, 1 GB from 24 GB; none on integrated graphics.": "Do 1 GB zależnie od pamięci komputera: nic poniżej 12 GB, 256 MB przy 12 GB, 512 MB przy 16 GB, 1 GB od 24 GB; nic przy zintegrowanej grafice.",
  "1 GB, whatever the PC's memory.": "1 GB, niezależnie od pamięci komputera.",
  "Nothing kept: a texture is decoded again when it comes back.": "Nic nie jest zachowywane: tekstura jest dekodowana ponownie, gdy wraca.",
- "Frame generation keeps Reflex on: Off is On here.": "Generowanie klatek utrzymuje Reflex włączony: tutaj Wyłączone oznacza Włączone."
+ "Frame generation keeps Reflex on: Off is On here.": "Generowanie klatek utrzymuje Reflex włączony: tutaj Wyłączone oznacza Włączone.",
+ "Save and Quit": "Zapisz i wyjdź",
+ "Save and Restart": "Zapisz i uruchom ponownie",
+ "Quit without saving": "Wyjdź bez zapisywania",
+ "Restart without saving": "Uruchom ponownie bez zapisywania",
+ "Saving…": "Zapisywanie…",
+ "Game saved.": "Zapisano grę.",
+ "The game couldn't be saved now.": "Nie można teraz zapisać gry.",
+ "OK": "OK",
+ "Saves your progress now, as an autosave.": "Zapisuje teraz postępy jako zapis automatyczny."
 }

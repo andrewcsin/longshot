@@ -1045,5 +1045,14 @@
  "Up to 1 GB by the PC's memory: none under 12 GB, 256 MB at 12 GB, 512 MB at 16 GB, 1 GB from 24 GB; none on integrated graphics.": "PCのメモリに応じて最大1 GB：12 GB未満はなし、12 GBで256 MB、16 GBで512 MB、24 GB以上で1 GB。内蔵グラフィックスではなし。",
  "1 GB, whatever the PC's memory.": "PCのメモリに関係なく1 GB。",
  "Nothing kept: a texture is decoded again when it comes back.": "何も保持しません：テクスチャは戻ってきたときに再びデコードされます。",
- "Frame generation keeps Reflex on: Off is On here.": "フレーム生成中はReflexがオンのままです。ここでは「オフ」も「オン」になります。"
+ "Frame generation keeps Reflex on: Off is On here.": "フレーム生成中はReflexがオンのままです。ここでは「オフ」も「オン」になります。",
+ "Save and Quit": "セーブして終了",
+ "Save and Restart": "セーブして再起動",
+ "Quit without saving": "セーブせずに終了",
+ "Restart without saving": "セーブせずに再起動",
+ "Saving…": "セーブ中…",
+ "Game saved.": "ゲームをセーブしました。",
+ "The game couldn't be saved now.": "今はセーブできません。",
+ "OK": "OK",
+ "Saves your progress now, as an autosave.": "今の進行状況をオートセーブとして保存します。"
 }

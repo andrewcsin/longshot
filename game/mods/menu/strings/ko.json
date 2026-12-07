@@ -1048,5 +1048,14 @@
  "Up to 1 GB by the PC's memory: none under 12 GB, 256 MB at 12 GB, 512 MB at 16 GB, 1 GB from 24 GB; none on integrated graphics.": "PC 메모리에 따라 최대 1 GB: 12 GB 미만은 없음, 12 GB에서 256 MB, 16 GB에서 512 MB, 24 GB 이상에서 1 GB. 내장 그래픽에서는 없음.",
  "1 GB, whatever the PC's memory.": "PC 메모리와 관계없이 1 GB.",
  "Nothing kept: a texture is decoded again when it comes back.": "아무것도 보관하지 않음: 텍스처가 돌아오면 다시 디코딩됩니다.",
- "Frame generation keeps Reflex on: Off is On here.": "프레임 생성은 Reflex를 켠 상태로 유지합니다: 여기서는 끔이 켬입니다."
+ "Frame generation keeps Reflex on: Off is On here.": "프레임 생성은 Reflex를 켠 상태로 유지합니다: 여기서는 끔이 켬입니다.",
+ "Save and Quit": "저장 후 종료",
+ "Save and Restart": "저장 후 다시 시작",
+ "Quit without saving": "저장하지 않고 종료",
+ "Restart without saving": "저장하지 않고 다시 시작",
+ "Saving…": "저장 중…",
+ "Game saved.": "게임을 저장했습니다.",
+ "The game couldn't be saved now.": "지금은 게임을 저장할 수 없습니다.",
+ "OK": "확인",
+ "Saves your progress now, as an autosave.": "지금 진행 상황을 자동 저장으로 저장합니다."
 }

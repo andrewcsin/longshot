@@ -1028,5 +1028,14 @@
  "Up to 1 GB by the PC's memory: none under 12 GB, 256 MB at 12 GB, 512 MB at 16 GB, 1 GB from 24 GB; none on integrated graphics.": "Tot 1 GB naar het geheugen van de pc: niets onder 12 GB, 256 MB bij 12 GB, 512 MB bij 16 GB, 1 GB vanaf 24 GB; niets bij geïntegreerde graphics.",
  "1 GB, whatever the PC's memory.": "1 GB, ongeacht het geheugen van de pc.",
  "Nothing kept: a texture is decoded again when it comes back.": "Niets bewaard: een texture wordt opnieuw gedecodeerd als hij terugkomt.",
- "Frame generation keeps Reflex on: Off is On here.": "Framegeneratie houdt Reflex aan: Uit is hier Aan."
+ "Frame generation keeps Reflex on: Off is On here.": "Framegeneratie houdt Reflex aan: Uit is hier Aan.",
+ "Save and Quit": "Opslaan en afsluiten",
+ "Save and Restart": "Opslaan en herstarten",
+ "Quit without saving": "Afsluiten zonder opslaan",
+ "Restart without saving": "Herstarten zonder opslaan",
+ "Saving…": "Opslaan…",
+ "Game saved.": "Spel opgeslagen.",
+ "The game couldn't be saved now.": "Het spel kan nu niet worden opgeslagen.",
+ "OK": "OK",
+ "Saves your progress now, as an autosave.": "Slaat je voortgang nu op, als automatische opslag."
 }

@@ -463,7 +463,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     let _game_lock = build_core::lock::GameLock::take(&p.out)?;
     fsx::write_if_changed(&p.work.dir.join(layout::GAME_NOTE), p.out.display().to_string().as_bytes())?;
     // (`dev runtime`: its caches seeded before anything reads them, the early preparation's choice among them)
-    let seeded = o.runtime.as_ref().map(|rt| rt.seed(&p.out, &p.root, r));
+    let seeded = o.runtime.as_ref().map(|rt| rt.seed(&p.out, &p.root, o.profile.as_deref(), r));
     let language = language(o, &p.out)?;
     // (the language an older game's menu may have chosen, read now: the install below can move a flat folder's layout)
     let menu_language = folder::menu_language(&p.out);
@@ -967,7 +967,7 @@ pub fn build(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Result<
     if prepared && let Some(s) = &seeded {
         crate::dev_runtime::prepared(&p.out, s.stamp.as_ref());
         if let Some(shared) = &s.shared {
-            crate::dev_runtime::publish(&p.out.join("cache"), shared, r);
+            crate::dev_runtime::publish(&p.out, o.profile.as_deref(), shared, r);
         }
     }
     if prepared && shader_start.elapsed().as_secs_f64() >= 1.0 {

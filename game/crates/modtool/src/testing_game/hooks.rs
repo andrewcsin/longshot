@@ -404,6 +404,9 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                     g.world.set_number(flag, n as i64);
                 }
             }
+            // (his update seen again after his fields: what it samples (his air peak) is theirs at the first read,
+            //  before a frame passes; the call above put him there first, so a position given in part keeps the rest)
+            g.world.set_link(true);
             // (his tokens and pieces of heart, as the game counts them every 2 s: counted at once here; a count not
             //  given is kept, and null is not counted)
             if a.get("skulltulas").is_some() || a.get("heartPieces").is_some() {

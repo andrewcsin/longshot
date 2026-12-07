@@ -103,7 +103,9 @@ changed.on("try", () => log.info(`reset: ${player.resetAirPeak()}`));
         "test/t.test.js",
         r#"export default {
   "the peak, then a reset": async (game, assert) => {
-    game.enterMap("test-field").setPlayer({ position: { x: 1, y: 2, z: 3 } });
+    game.enterMap("test-field").setPlayer({ position: { x: 1, y: 2, z: 3 }, airPeakY: 5.5 });
+    assert.equal(game.player().airPeakY, 5.5, "the first read, before a frame: the peak given");
+    game.setPlayer({ position: { x: 1, y: 2, z: 3 } });
     await game.frames(1);
     assert.equal(game.player().airPeakY, 2, "standing: his y");
     game.setPlayer({ airPeakY: 5.5 });

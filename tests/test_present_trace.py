@@ -83,7 +83,7 @@ static void hos_vcore_back(void) { clock_now += back_work; }
 static int64_t hos_now_ns(void) { ++reads; return clock_now; }
 static void hos_sleep_ns(int64_t ns) { (void)ns; ++sleeps; }
 static void scan_dt(long long frame) { (void)frame; ++scans; }
-static void realtime_step(int64_t now) { (void)now; ++steps; }
+static void realtime_step(int64_t now, int cap) { (void)now; (void)cap; ++steps; }
 static void fps_refresh(void) {}
 static int env_on(const char *name) { (void)name; return 0; }
 static int env_on_or(const char *name, int fallback) { (void)name; return fallback; }

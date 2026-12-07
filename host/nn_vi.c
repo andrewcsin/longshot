@@ -267,10 +267,12 @@ static void fps_refresh(void) {
     const int was_menu = __atomic_exchange_n(&menu_mhz, menu, __ATOMIC_RELAXED);
     const int was_title = __atomic_exchange_n(&title_up, title, __ATOMIC_RELAXED);
     const int was = __atomic_load_n(&fps_now, __ATOMIC_RELAXED);
-    if (v == was) return;
+    if (v == was && movie == was_movie && menu == was_menu && title == was_title) return;
     __atomic_store_n(&fps_now, v, __ATOMIC_RELAXED);
-    if (menu) hos_log("vi: a menu is up: the game goes at %d, presents at %d mHz (the cap, 60 at least, the display's refresh at most; HOS_MENU_CAP=0: the refresh)", v, menu);
-    else if (title && !movie) hos_log("vi: the title screen is up: the game goes at 60, presents at 60 (HOS_MENU_CAP=0: the display's refresh)");
+    /* (a line at each change of the game's rate or of what is up: a menu or the title over a movie changes the presents
+       while the game stays at the movie's 240) */
+    if (menu) hos_log("vi: a menu is up: presents at %d mHz, the game at %d (the cap, 60 at least, the display's refresh at most; HOS_MENU_CAP=0: the refresh)", menu, v);
+    else if (title) hos_log("vi: the title screen is up: presents at 60, the game at %d%s (HOS_MENU_CAP=0: the display's refresh)", v, movie ? ", for its movie" : "");
     else if (movie) hos_log("vi: a movie is playing: the game's limiter goes to %d for it, presents are 60 a second (HOS_MOVIE_PACE=0 leaves the cap)", FPS_MOVIE);
     else if (was_movie) hos_log("vi: the movie is over: back to the game's frame rate cap %d", row);
     else if (was_menu || was_title) hos_log("vi: the menu is gone: back to the game's frame rate cap %d", row);
@@ -420,8 +422,9 @@ volatile uint64_t hos_step_probe = 0;   /* (f_80706be0's object, set by the lift
 volatile uint32_t hos_frame_seconds_bits = 0;   /* (the frame's seconds as a float's bits for that hook, 0: the game's own step; the
                                                    value frame.seconds the frame.stepDivide and frame.globalStepDivide sites' inline rules read) */
 volatile uint64_t hos_res_module = 0;   /* (f_831f3200's object, whose +0xe5c is the 3D's scale: the site render.fixedScaleFlags) */
-static void realtime_step(int64_t now) {
-    fps_refresh();   /* (the menu's Game frame rate cap, in play: this present and the pacing after it run at it) */
+/* (cap: the rate this present was paced at, from its own fps_refresh: the game's step and limiter take the same decision
+   as the present's schedule, not a second one a moment later) */
+static void realtime_step(int64_t now, int cap) {
     /* (Resolution 100% from the start: the fixed path skipped the dynamic block from the first frame, its fields stayed
        unset and the 3D came out black. The dynamic path runs a few frames first, as when the menu turns it on in game) */
     const LsRendererStatus *st = rx_status();   /* (#2434: the renderer's status; with none, dynamic and SDR) */
@@ -462,7 +465,7 @@ static void realtime_step(int64_t now) {
     game_set_fast_forward(hos_fast_forward_percent());
     /* (the game's part: the Camera and Game speed rows read, the engine's frame limiter, its nominal rate and the frame's
        seconds: game/game.h game_presented, at the cap this present runs at) */
-    game_presented(now, (uint32_t)fps_max());
+    game_presented(now, (uint32_t)cap);
 }
 /* HOS_PRESENT_TRACE=<csv>: native game present-call returns, not GPU completion or display times.
    Uses the existing frame ID/clock; a kill without close work can lose buffered present records. */
@@ -531,10 +534,10 @@ void hos_vi_native_presented(const int64_t phases[4]) {
     }
     const int64_t now = hos_now_ns();
     fps_refresh();   /* (the menu's cap, in play: this present and the pacing after it run at it) */
-    const int movie = __atomic_load_n(&movie_raised, __ATOMIC_RELAXED);
+    const int cap = fps_max(), movie = __atomic_load_n(&movie_raised, __ATOMIC_RELAXED);
     const int menu = __atomic_load_n(&menu_mhz, __ATOMIC_RELAXED),
               title = __atomic_load_n(&title_up, __ATOMIC_RELAXED);
-    const int64_t period = present_period(fps_max(), present_interval, movie || title, menu, game_loading()),
+    const int64_t period = present_period(cap, present_interval, movie || title, menu, game_loading()),
                   slack = present_slack(period, movie);
     /* (behind by more than a frame and the slack: the next one is paced from now, with no burst to catch up) */
     next_frame_at = next_frame_at && now - next_frame_at < period + slack ? next_frame_at + period : now + period;
@@ -553,7 +556,7 @@ void hos_vi_native_presented(const int64_t phases[4]) {
     static int no_pacing = -1, step_shown = -1;
     if (no_pacing < 0) no_pacing = env_on("HOS_NO_PACING");
     if (step_shown < 0) step_shown = env_on_or("HOS_STEP_SHOWN", 1);
-    realtime_step(!no_pacing && hos_ab_value("HOS_STEP_SHOWN", step_shown) ? shown : now);
+    realtime_step(!no_pacing && hos_ab_value("HOS_STEP_SHOWN", step_shown) ? shown : now, cap);
     const int64_t n = InterlockedIncrement64(&presents);
     present_trace(n, now, phases);
     {   /* HOS_MKW_INTERVAL=<0|1|2>: the interval MKW's pacer is held at, through its own override (+0x210, any

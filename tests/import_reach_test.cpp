@@ -107,6 +107,18 @@ static ImportHolds import_holds;   // (ranges the driver refused not long ago; t
 static std::mutex import_holds_mu;
 static std::vector<Pool*> mirror_wanted, sparse_wanted;
 static uint64_t mem_rec_value = 7, mem_completed = 6, mirror_epoch = 10;
+// (bg_drain over a mirror: a recording open, gpu_buffer_bind's lookups; mirror_make made or refused, as over the budget, and
+// counted; the mirrored ranges published. A tree without the drain's mirrors leaves them unused)
+[[maybe_unused]] static bool mirror_upload, drain_may_mirror, mirror_room = true;
+[[maybe_unused]] static int mirrors_made, cap_publishes;
+[[maybe_unused]] static bool mirror_on() { return true; }
+[[maybe_unused]] static bool mirror_make(Pool& p) {
+    ++mirrors_made;
+    p.mstate = mirror_room ? Pool::MIRROR_ON : Pool::MIRROR_NONE;
+    return mirror_room;
+}
+[[maybe_unused]] static void publish_cap_ranges() { ++cap_publishes; }
+[[maybe_unused]] static int64_t st_bg_mirrored, st_bg_mirror_refused, st_bg_later, st_bg_wait_later;
 static int failures;
 [[maybe_unused]] static std::atomic<int64_t> st_imports_made{0}, st_imports_refused{0}, st_imports_held{0};   // (pool_lookup's attempts, #859)
 static thread_local bool import_cooling;
@@ -118,7 +130,8 @@ static void retire_pool(std::map<uint64_t, Pool>::iterator);
 
 static void reset() {
     imported.clear(), retired_pools.clear(), evicted_pools.clear(), bg_ready.clear(), bg_queue.clear(), bg_inflight.clear();
-    allocations.clear(), table_sets.clear();
+    allocations.clear(), table_sets.clear(), mirror_wanted.clear();
+    mirror_upload = drain_may_mirror = false, mirror_room = true, mirrors_made = cap_publishes = 0;
     overlapping_imports = bg_starts = 0;
     span_bytes = 0;
     last_pool = nullptr;
@@ -233,13 +246,14 @@ static void run(const char* only) {
         check(imported.size() == tables && live_allocations() == 2, "a background import inside a live import above 1 GiB was published");
         reach_counts_the_table();
     }
-    if (want("takein") || want("takein-written") || want("takein-mirrored") || want("takein-off")) {
+    if (want("takein") || want("takein-written") || want("takein-off") || want("takein-wanted")) {
         // A grown import drained over two live ones it holds whole (import_in_background grew a binding's chunks over them):
         // both taken in and retired, the table disjoint and its reach counted, the page table at the new import, and it is as
-        // recently bound as they were (not idle at once: imports_give_back) and as written in place. Dropped, both left as they
-        // are: one the GPU wrote through its mirror since the range was sent, one with a mirror since (the drain binds
-        // nothing: the new pool would have none), or RX_VK_ASYNC_GROW=0 (only the import at its own start, as before growth)
-        const bool written = want("takein-written"), mirrored = want("takein-mirrored"), off = want("takein-off");
+        // recently bound as they were (not idle at once: imports_give_back) and as written in place. One whose mirror is wanted
+        // (none made: the table at guest memory already): taken in anywhere, the new pool's wanted in its place. Dropped, both
+        // left as they are: one the GPU wrote through its mirror since the range was sent, or RX_VK_ASYNC_GROW=0 (only the import
+        // at its own start, as before growth)
+        const bool written = want("takein-written"), off = want("takein-off"), wanted = want("takein-wanted");
         if (off) grow_env = 0;
         reset();
         put(base, base + chunk_bytes);
@@ -249,7 +263,11 @@ static void run(const char* only) {
         set_direct_write(imported.find(base + chunk_bytes)->second, 4);
         imported.find(base + chunk_bytes)->second.direct_write_epoch = 9;
         imported.find(base + chunk_bytes)->second.gpu_written = written;
-        if (mirrored) imported.find(base + chunk_bytes)->second.mstate = Pool::MIRROR_WANTED;
+        if (wanted) {
+            Pool& w = imported.find(base + chunk_bytes)->second;
+            w.mstate = Pool::MIRROR_WANTED;
+            mirror_wanted.push_back(&w);
+        }
         Pool b;
         check(import_pool(base, base + 3 * chunk_bytes, b), "fixture background import");
         b.prefetched = true;
@@ -257,13 +275,11 @@ static void run(const char* only) {
         const int64_t dropped = st_prefetch_dropped;
         bg_drain();
         reach_counts_the_table();
-        if (written || mirrored || off) {
+        if (written || off) {
             check(imported.size() == 2 && retired_pools.empty() && live_allocations() == 2 && st_prefetch_dropped == dropped + 1,
                   written ? "a grown import over one the GPU wrote through its mirror was taken in (the copy served meanwhile "
                             "missed its bytes, and its mirror's wait to be inherited may end before the new pool is bound)"
-                  : mirrored ? "a grown import over one with a mirror was taken in: the new pool has none, and the page table "
-                               "points shaders at guest memory the game's threads write meanwhile"
-                             : "with RX_VK_ASYNC_GROW=0 a background import took in one past its own start");
+                          : "with RX_VK_ASYNC_GROW=0 a background import took in one past its own start");
         } else {
             check(imported.size() == 1 && retired_pools.size() == 2, "the grown import did not take in the two it holds");
             const Pool& p = imported.begin()->second;
@@ -274,6 +290,65 @@ static void run(const char* only) {
                                              "(mirror_make would build a mirror from guest memory that write has yet to reach)");
             check(!table_sets.empty() && table_sets.back()[0] == base && table_sets.back()[1] == base + 3 * chunk_bytes &&
                       table_sets.back()[2] == p.address, "the page table does not point at the grown import");
+            check(!mirrors_made, "the drain made a mirror where none was made before");
+            if (wanted)
+                check(p.mstate == Pool::MIRROR_WANTED && mirror_wanted.size() == 1 && mirror_wanted[0] == &p,
+                      "a grown import over one whose mirror was wanted is not wanted in its place: the range stays in system "
+                      "memory where it was to get its mirror at the next submission");
+            else
+                check(p.mstate == Pool::MIRROR_NONE && mirror_wanted.empty(), "a grown import over none mirrored is wanted");
+        }
+    }
+    if (want("takein-mirrored") || want("takein-mirror-refused") || want("takein-mirror-written")) {
+        // The same over one with its mirror made: the page table points shaders at that mirror. Not at a binding (or with no
+        // recording open) the drain cannot make the new pool's: kept for a later drain, both left as they are, nothing freed.
+        // At a binding, in a recording: taken in and its mirror made at once (the old one kept to inherit: retire_pool), the
+        // mirrored ranges published. Refused (over the budget), or this part wrote one in place (mirror_make's guard, as a
+        // binding's): wanted, made at the next submission's start
+        const bool refused = want("takein-mirror-refused"), written_now = want("takein-mirror-written");
+        reset();
+        put(base, base + chunk_bytes);
+        put(base + chunk_bytes, base + 2 * chunk_bytes);
+        Pool& m = imported.find(base + chunk_bytes)->second;
+        m.mstate = Pool::MIRROR_ON;
+        m.direct_write_epoch = written_now ? mirror_epoch : 9;
+        Pool b;
+        check(import_pool(base, base + 3 * chunk_bytes, b), "fixture background import");
+        b.prefetched = true;
+        bg_ready.push_back({b.lo, b});
+        const int64_t dropped = st_prefetch_dropped, later = st_bg_later;
+        // (neither; a binding's lookup with no recording open; a recording open, outside a binding's lookups)
+        const bool at_binding[3] = {false, true, false}, recording[3] = {false, false, true};
+        for (int k = 0; k < 3; k++) {
+            drain_may_mirror = at_binding[k], mirror_upload = recording[k];
+            bg_drain();
+            check(imported.size() == 2 && retired_pools.empty() && live_allocations() == 3 && bg_ready.size() == 1 &&
+                      st_prefetch_dropped == dropped && st_bg_later == later + k + 1 && !mirrors_made,
+                  "a grown import over one with a mirror was taken in, or dropped, where its mirror could not be made: the new "
+                  "pool would have none, and the page table point shaders at guest memory the game's threads write meanwhile");
+        }
+        drain_may_mirror = mirror_upload = true;
+        mirror_room = !refused;
+        bg_drain();
+        reach_counts_the_table();
+        check(imported.size() == 1 && retired_pools.size() == 2 && bg_ready.empty() && live_allocations() == 3,
+              "at a binding, a grown import over one with a mirror was not taken in");
+        const Pool& p = imported.begin()->second;
+        check(p.lo == base && p.hi == base + 3 * chunk_bytes, "the grown import's range");
+        bool inherits = false;
+        for (const auto& nh : retired_pools)
+            if (nh.mapped().lo == base + chunk_bytes) inherits = nh.mapped().inherit_pending && nh.mapped().mstate == Pool::MIRROR_ON;
+        check(inherits, "the mirror the grown import took in is not kept for its new mirror to inherit (retire_pool)");
+        if (refused || written_now) {
+            check(mirrors_made == (written_now ? 0 : 1), written_now
+                      ? "a mirror was made from guest memory over a write in place this part has yet to land (mirror_make's guard)"
+                      : "fixture: the mirror asked for once");
+            check(p.mstate == Pool::MIRROR_WANTED && mirror_wanted.size() == 1 && mirror_wanted[0] == &p && !cap_publishes,
+                  "a grown import over a mirror whose own could not be made now is not wanted: it would stay in system memory");
+        } else {
+            check(mirrors_made == 1 && p.mstate == Pool::MIRROR_ON && mirror_wanted.empty() && cap_publishes == 1,
+                  "at a binding, a grown import over a mirror did not get its own at once (or the mirrored ranges were not "
+                  "published for the submit's capture)");
         }
     }
 #if __has_include("gpu/vk/import_grow.h")
@@ -304,10 +379,13 @@ static void run(const char* only) {
             check(send(one, nothing) && bg_queue.size() == 1 && bg_queue[0].first == base &&
                       bg_queue[0].second == base + 2 * chunk_bytes && bg_inflight.count(base) && st_bg_grow_sent == 1,
                   "a binding across an import's end was not sent grown over it");
-            check(!send(one, [](Pool& p) { p.mstate = Pool::MIRROR_ON; }) && bg_queue.empty() && refused(W::kMirrored) == 1,
-                  "a binding next to an import with a mirror was sent: drained, the new pool would have none");
-            check(!send(one, [](Pool& p) { p.mstate = Pool::MIRROR_WANTED; }) && refused(W::kMirrored) == 2,
-                  "a binding next to an import whose mirror is wanted was sent");
+            // (with a mirror, made or wanted: sent grown, as over one with none. The drain takes it in where it can make the
+            // new pool's mirror: takein-mirrored)
+            check(send(one, [](Pool& p) { p.mstate = Pool::MIRROR_ON; }) && bg_queue.size() == 1 &&
+                      bg_queue[0].second == base + 2 * chunk_bytes,
+                  "a binding next to an import with a mirror was not sent grown over it");
+            check(send(one, [](Pool& p) { p.mstate = Pool::MIRROR_WANTED; }) && bg_queue.size() == 1,
+                  "a binding next to an import whose mirror is wanted was not sent grown over it");
             check(!send(one, [](Pool& p) { set_direct_write(p, mem_rec_value); }) && bg_queue.empty() &&
                       refused(W::kWriting) == 1,
                   "a binding next to an import the GPU writes in place, in a submission not done, was sent: its copy reads guest "

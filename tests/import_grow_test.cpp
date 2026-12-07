@@ -8,6 +8,7 @@
 #define CHECK(c) do { if (!(c)) { std::fprintf(stderr, "CHECK failed line %d: %s\n", __LINE__, #c); std::exit(1); } } while (0)
 
 using import_grow::Import;
+using import_grow::Take;
 using import_grow::Why;
 
 static constexpr uint64_t MB = 1ull << 20, C = 4 * MB, A = 0x1000000000ull;
@@ -69,11 +70,13 @@ int main() {
     imported.clear(), add(A, A + C), add(A + C, A + 2 * C, false, true);
     CHECK(grow(A + C / 2, A + C + C / 2).why == Why::kGpuWritten);
     CHECK(grow(A + 3 * C, A + 4 * C).why == Why::kGrown);   // (one apart from it: as it is)
-    // (with a mirror, on or wanted: the drain would take it in with none, and the page table point at guest memory)
+    // (with a mirror: grown over it, as over one with none. The drain decides when it is taken in: takes_in, below)
     imported.clear(), add(A, A + C, false, false, true);
-    CHECK(grow(A, A + 2 * C).why == Why::kMirrored);
-    imported.clear(), add(A, A + C), add(A + C, A + 2 * C, false, false, true);
-    CHECK(grow(A + C / 2, A + C + C / 2).why == Why::kMirrored);
+    r = grow(A, A + 2 * C);
+    CHECK(r.why == Why::kGrown && r.lo == A && r.hi == A + 2 * C && r.over);
+    imported.clear(), add(A, A + C), add(A + C, A + 3 * C, false, false, true);
+    r = grow(A + C / 2, A + C + C / 2);
+    CHECK(r.why == Why::kGrown && r.lo == A && r.hi == A + 3 * C);
     // (written in place by a submission not done yet: the copy served meanwhile would read guest memory before that write)
     imported.clear(), add(A, A + C, false, false, false, true);
     CHECK(grow(A, A + 2 * C).why == Why::kWriting);
@@ -85,7 +88,7 @@ int main() {
         imported.clear(), add(A, A + 4 * C), add(A + C, A + 2 * C, false, false, k == 0, k == 1);
         asked = 0;
         r = grow(A + 3 * C + C / 2, A + 4 * C + C / 2);
-        CHECK(r.why == (k == 0 ? Why::kMirrored : Why::kWriting) && asked == 2);
+        CHECK(r.why == (k == 0 ? Why::kGrown : Why::kWriting) && asked == 2);   // (a mirror: grown, k == 0)
     }
     // the switch off
     imported.clear(), add(A, A + C);
@@ -117,26 +120,39 @@ int main() {
     CHECK(grow(A, A + C).why == Why::kGrown);
     holds.clear();
 
-    // drained: the imports it holds whole are taken in; one reaching past it, or one the GPU wrote past its copy or that has a
-    // mirror since the range was sent (the synchronous path takes it in, at a binding, and its mirror with it), drops it
-    using import_grow::takes_in;
-    CHECK(takes_in(A, A + 2 * C, {}));
-    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false}}));
-    CHECK(takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, false}}));
-    CHECK(!takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, true, false}}));   // (GPU-only since)
-    CHECK(!takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, true}}));   // (written since)
-    CHECK(!takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, false, true}}));   // (mirrored since)
-    CHECK(!takes_in(A, A + 2 * C, {{A, A + C, true, false}}));   // (the import at its own start too)
-    CHECK(!takes_in(A, A + 2 * C, {{A, A + C, false, false, true}}));
-    CHECK(!takes_in(A, A + 2 * C, {{A + C, A + 3 * C, false, false}}));   // (grown further by a synchronous import meanwhile)
-    CHECK(!takes_in(A + C, A + 2 * C, {{A, A + 2 * C, false, false}}));   // (a chunk imported ahead that an import since covers in part)
+    // drained: the imports it holds whole are taken in; one reaching past it, or one the GPU wrote past its copy since the range
+    // was sent (the synchronous path takes it in, at a binding, and its mirror with it), drops it. One with a mirror made: taken
+    // in where the drain can make the new pool's mirror at once (may_mirror: at a binding), else kept for a later drain
+    // (on and may_mirror as a binding's drain in a recording has them, where a case does not say)
+    const auto takes_in = [](uint64_t lo, uint64_t hi, const std::vector<Import>& o, bool on = true, bool may_mirror = true) {
+        return import_grow::takes_in(lo, hi, o, on, may_mirror);
+    };
+    CHECK(takes_in(A, A + 2 * C, {}) == Take::kIn);
+    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false}}) == Take::kIn);
+    CHECK(takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, false}}) == Take::kIn);
+    CHECK(takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, true, false}}) == Take::kDrop);   // (GPU-only since)
+    CHECK(takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, true}}) == Take::kDrop);   // (written since)
+    CHECK(takes_in(A, A + 2 * C, {{A, A + C, true, false}}) == Take::kDrop);   // (the import at its own start too)
+    CHECK(takes_in(A, A + 2 * C, {{A + C, A + 3 * C, false, false}}) == Take::kDrop);   // (grown further by a synchronous import meanwhile)
+    CHECK(takes_in(A + C, A + 2 * C, {{A, A + 2 * C, false, false}}) == Take::kDrop);   // (a chunk imported ahead that an import since covers in part)
+    // (a mirror made since: in where the drain makes the new one; later where it cannot, the imports left as they are)
+    const std::vector<Import> mirrored{{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, false, true}};
+    CHECK(takes_in(A, A + 4 * C, mirrored) == Take::kIn);
+    CHECK(takes_in(A, A + 4 * C, mirrored, true, true) == Take::kIn);
+    CHECK(takes_in(A, A + 4 * C, mirrored, true, false) == Take::kLater);
+    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false, true}}, true, false) == Take::kLater);   // (at its own start too)
+    CHECK(takes_in(A, A + 4 * C, {{A, A + C, false, false}}, true, false) == Take::kIn);   // (none mirrored: in, anywhere)
+    // (one it would drop all the same, with a mirrored one beside it: dropped, not kept)
+    CHECK(takes_in(A, A + 4 * C, {{A, A + C, false, false, true}, {A + 2 * C, A + 4 * C, false, true}}, true, false) == Take::kDrop);
+    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false, true}, {A + C, A + 3 * C, false, false}}, true, false) == Take::kDrop);
     // (in place now is no reason to drop it: guest memory is the import's, and the write lands in both)
-    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false, false, true}}));
+    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false, false, true}}) == Take::kIn);
     // the switch off: only the import at its own start, as before growth
-    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false}}, false));
-    CHECK(!takes_in(A, A + 2 * C, {{A + C, A + 2 * C, false, false}}, false));
-    CHECK(!takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, false}}, false));
-    CHECK(takes_in(A, A + 2 * C, {}, false));
+    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false}}, false) == Take::kIn);
+    CHECK(takes_in(A, A + 2 * C, {{A + C, A + 2 * C, false, false}}, false) == Take::kDrop);
+    CHECK(takes_in(A, A + 4 * C, {{A, A + C, false, false}, {A + 2 * C, A + 4 * C, false, false}}, false) == Take::kDrop);
+    CHECK(takes_in(A, A + 2 * C, {}, false) == Take::kIn);
+    CHECK(takes_in(A, A + 2 * C, {{A, A + C, false, false, true}}, false, false) == Take::kLater);   // (a mirror at its start)
 
     // a lookup waits for an import under way that will hold its range: its own, a chunk of it imported ahead, or one grown
     // while it is being made (one queued behind others: the lookup imports its own range)

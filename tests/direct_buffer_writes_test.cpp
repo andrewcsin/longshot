@@ -28,6 +28,7 @@ static std::atomic<uint64_t> pools_gen{1};
 static thread_local TlPool tl_pools[1024];
 static uint64_t mirror_epoch = 7, mem_rec_value = 21;
 static bool mirrors = true, mirror_upload = true, have_pool = true, mapping_valid = true;
+[[maybe_unused]] static bool drain_may_mirror;   // (gpu_buffer_bind's lookups: bg_drain may make a mirror, vk_memory.cpp)
 static std::vector<Pool*> mirror_wanted;
 static std::vector<WriteBack> writebacks;
 static std::unordered_map<uint64_t, std::pair<int64_t, int>> direct_by_pool;

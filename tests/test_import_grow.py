@@ -7,8 +7,10 @@ Hyrule Field <-> Market twice left 51 such imports there, 588 ms, the most of wh
 the imports it overlaps, as pool_lookup's plan grows a synchronous one, and sent too; when it is in, bg_drain takes in the imports
 it holds whole (retired, what is known of them carried, as pool_lookup's merge does) and drops it when one reaches past it.
 Not grown, nor taken in when drained: over an import the GPU wrote past what is copied back (gpu_only) or through its mirror
-(gpu_written: a write-back can be left out), or one with a mirror (the drain binds nothing: the new pool would have none). Not
-grown over one the GPU writes in place in a submission not done yet (Pool::direct_write_value past mem_completed, noted by
+(gpu_written: a write-back can be left out). Over one with a mirror made, grown; drained only at gpu_buffer_bind's lookups in a
+recording (drain_may_mirror, mirror_upload), where the new pool's mirror is made at once as a binding makes one, inheriting the
+old (else kept for a later drain: the table would point shaders at guest memory meanwhile); wanted when it cannot be made now,
+and wanted in place of one whose mirror was wanted. Not grown over one the GPU writes in place in a submission not done yet (Pool::direct_write_value past mem_completed, noted by
 note_direct_write and by a storage texel buffer's gpu_buffer, carried by both merges and the mirrors' trim): the copy served
 meanwhile reads guest memory before that write. Not grown past 64 MB (the thread holds the import gate for the whole import),
 or with RX_VK_ASYNC_GROW=0, which also has the drain take in only the import at its own start, as before (and so does
@@ -46,7 +48,7 @@ def in_order(where, text, needles):
         at = i
 
 
-MIRRORED = "q.mstate == Pool::MIRROR_ON || q.mstate == Pool::MIRROR_WANTED"
+MIRRORED = "q.mstate == Pool::MIRROR_ON"
 
 
 def source_checks(src):
@@ -111,7 +113,10 @@ def source_checks(src):
         "if (imp != imported.end() && imp->second.hi >= p.hi) {",
         "over.push_back(o), spans.push_back({q.lo, q.hi, q.gpu_only, q.gpu_written,",
         MIRRORED + "});",
-        "if (!import_grow::takes_in(p.lo, p.hi, spans, async_grow_on())) {",
+        "const import_grow::Take take = import_grow::takes_in(p.lo, p.hi, spans, async_grow_on(), may_mirror);",
+        "if (take == import_grow::Take::kLater) {",
+        "later.emplace_back(lo, std::move(p));",
+        "if (take == import_grow::Take::kDrop) {",
         "const bool at_start = imp != imported.end();",
         "for (auto o : over)",
         "p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written, p.trims = std::max(p.trims, o->second.trims),",
@@ -119,9 +124,29 @@ def source_checks(src):
         "p.direct_write_value = std::max(p.direct_write_value, o->second.direct_write_value),",
         "p.direct_write_epoch = std::max(p.direct_write_epoch, o->second.direct_write_epoch), retire_pool(o);",
         "if (over.size() > (at_start ? 1u : 0u)) st_bg_grown++;",
-        "imported_add(p);",
-        "guest_pages_set(p.lo, p.hi, p.address);",
+        "Pool& n = imported_add(p)->second;",
+        "guest_pages_set(n.lo, n.hi, n.address);",
+        "if (mirrored && n.direct_write_epoch != mirror_epoch && mirror_make(n)) made = true, st_bg_mirrored++;",
+        "if ((mirrored || wanted) && n.mstate == Pool::MIRROR_NONE) {",
+        "mirror_wanted.push_back(&n);",
+        "if (made) publish_cap_ranges();",
+        "for (auto& r : later) bg_ready.push_back(std::move(r));",
     ])
+    # (the drain may make a mirror only at a binding's lookups, in a recording: elsewhere the upload command buffer is not this
+    # thread's open one, or there is none)
+    if "const bool may_mirror = drain_may_mirror && mirror_on() && mirror_upload;" not in drain:
+        raise SystemExit("FAIL: bg_drain makes a mirror outside a binding's lookups in a recording")
+    bind = block(memory, "BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {")
+    in_order("vk_memory.cpp: gpu_buffer_bind()", bind, [
+        "std::lock_guard lk(pools_mu);",
+        "MayMirror() { drain_may_mirror = true; }",
+        "~MayMirror() { drain_may_mirror = false; }",
+        "} may_mirror;",
+        "import_in_background(guest, size)",
+        "Pool* p = pool_of(guest, size);",
+    ])
+    if memory.count("drain_may_mirror = true") != 1:
+        raise SystemExit("FAIL: drain_may_mirror is set outside gpu_buffer_bind's lookups")
     if "retire_pool(imp)" in drain:
         raise SystemExit("FAIL: bg_drain retires the import at the same start apart from the others it takes in")
     # (pool_lookup's merge carries the same flags: the two must stay alike)

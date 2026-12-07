@@ -7,9 +7,10 @@ import: the same bytes were imported twice. tests/import_reach_test.cpp records 
 game) and checks that every scan finds the large import, and that import_reach.h's bound counts exactly the live imports.
 The source check: the table has no way in or out but imported_add and imported_take, which keep that count, and no scan
 keeps the 1 GiB stop. Where the tree has gpu/vk/import_grow.h, the same fixture runs import_in_background's range grown over
-an import and bg_drain's take-in: what each refuses (a mirror, a write in place not done, GPU-only bytes, past 64 MB), a held
-range served its copy with nothing sent, and RX_VK_ASYNC_GROW=0; and pool_lookup's merge keeping the writes in place of the
-pools it takes in (merge-epoch).
+an import and bg_drain's take-in: what each refuses (a write in place not done, GPU-only bytes, past 64 MB), a held range
+served its copy with nothing sent, and RX_VK_ASYNC_GROW=0; one with a mirror made taken in only at a binding in a recording,
+its mirror made at once (kept for a later drain elsewhere; wanted when it cannot be made now), one with a mirror wanted taken
+in anywhere, wanted in its place; and pool_lookup's merge keeping the writes in place of the pools it takes in (merge-epoch).
 
 python -I -B tests/test_import_reach.py --headers <Vulkan headers> [--cxx clang++] [--source <tree>]
 """
@@ -26,7 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))   # (python -I leaves the check's own folder off the path)
 from area_settings import SETTINGS_CXX  # noqa: E402
 # (tests/import_reach_test.cpp: one case each, each in a process of its own; "header" only where import_reach.h exists)
-CASES = ["span", "lookup", "query", "note", "drain", "takein", "takein-written", "takein-mirrored", "takein-off",
+CASES = ["span", "lookup", "query", "note", "drain", "takein", "takein-written", "takein-wanted", "takein-mirrored",
+         "takein-mirror-refused", "takein-mirror-written", "takein-off",
          "takein-off-start", "grow", "grow-off", "merge-epoch", "background", "prefetch", "retire"]
 ADD = "std::map<uint64_t, Pool>::iterator imported_add("
 TAKE = "std::map<uint64_t, Pool>::node_type imported_take("

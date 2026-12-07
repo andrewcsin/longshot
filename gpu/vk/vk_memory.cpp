@@ -4430,6 +4430,8 @@ bool memory_capture_now(uint64_t value, uint64_t completed) {
     return c && take_capture(std::move(c), value, completed);
 }
 
+bool mirror_make(Pool& pool);   // (below: bg_drain makes one over a mirror it takes in)
+void publish_cap_ranges();   // (below)
 namespace {
 
 /// The imported pool holding [guest, guest + size) (imported now if it was not yet); null outside the pools.
@@ -4463,6 +4465,16 @@ std::map<uint64_t, uint64_t> bg_inflight;   // [lo, hi) queued or being imported
 std::vector<std::pair<uint64_t, Pool>> bg_ready;
 int64_t st_bg_imports, st_bg_waits, st_prefetch_sent, st_prefetch_used, st_prefetch_dropped;
 int64_t st_bg_grow_sent, st_bg_grown;   // (import_grow.h: sent grown over an import, and drained taking one in)
+// (a take-in over a mirror: the new pool's made at once, or refused (wanted); a drain that kept one for a binding's, and a
+// lookup that had waited for an import that drain kept: it imports its own range)
+int64_t st_bg_mirrored, st_bg_mirror_refused, st_bg_later, st_bg_wait_later;
+/// (pools_mu's) gpu_buffer_bind's lookups: the drain may make a mirror there, in the recording's uploads, as the binding does
+/// (import_grow.h takes_in's may_mirror). Not pool_of's other callers: a shader's pointer search, a texel view, the table's
+/// cover check, some on another thread or outside a recording
+bool drain_may_mirror;
+extern bool mirror_upload;   // (below: a submission is being recorded)
+extern uint64_t mirror_epoch;   // (below)
+extern std::vector<Pool*> mirror_wanted;   // (below)
 int64_t st_bg_grow_refused[import_grow::kWhys];   // (by import_grow.h's Why: bindings next to an import left to the replay)
 uint64_t bg_current = UINT64_MAX;   // (the start of the import the thread is making, under bg_mu; none: UINT64_MAX)
 /// (RX_VK_ASYNC_GROW, import_grow.h: read once. Off under RX_VK_FOLLOW_STORES=1 too: a shader's store through the page table
@@ -4510,12 +4522,14 @@ void bg_main() {
 
 /// The imports the thread made, into the table (pools_mu held); one already there makes the new one redundant
 void bg_drain() {
-    std::vector<std::pair<uint64_t, Pool>> ready;
+    std::vector<std::pair<uint64_t, Pool>> ready, later;
     {
         std::lock_guard lk(bg_mu);
         if (bg_ready.empty()) return;
         ready.swap(bg_ready);
     }
+    const bool may_mirror = drain_may_mirror && mirror_on() && mirror_upload;
+    bool made = false;
     for (auto& [lo, p] : ready) {
         auto imp = imported.find(lo);
         if (imp != imported.end() && imp->second.hi >= p.hi) {
@@ -4524,12 +4538,14 @@ void bg_drain() {
             for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);
             continue;
         }
-        // (the imports it overlaps: taken in when it holds each whole and none has a mirror or bytes the GPU wrote, as
-        // pool_lookup's merge takes them in (one grown over them, import_in_background); else it is dropped and the pools stay as
-        // they are (amd-fix: a chunk imported ahead that an import made since covers in part). With RX_VK_ASYNC_GROW=0 only the
-        // one at its start, as before growth. import_grow.h takes_in)
+        // (the imports it overlaps: taken in when it holds each whole and none has bytes the GPU wrote, as pool_lookup's merge
+        // takes them in (one grown over them, import_in_background); else it is dropped and the pools stay as they are (amd-fix:
+        // a chunk imported ahead that an import made since covers in part). One with a mirror made: taken in only where the new
+        // pool's mirror can be made at once, below; else kept for a drain at a binding. With RX_VK_ASYNC_GROW=0 only the one at
+        // its start, as before growth. import_grow.h takes_in)
         std::vector<std::map<uint64_t, Pool>::iterator> over;
         std::vector<import_grow::Import> spans;
+        bool mirrored = false, wanted = false;   // (taken in: one with its mirror made; one whose mirror was wanted)
         for (auto o = imported.lower_bound(p.hi); o != imported.begin();) {
             --o;
             if (o->second.hi <= p.lo) {
@@ -4537,10 +4553,16 @@ void bg_drain() {
                 continue;
             }
             const Pool& q = o->second;
-            over.push_back(o), spans.push_back({q.lo, q.hi, q.gpu_only, q.gpu_written,
-                                                q.mstate == Pool::MIRROR_ON || q.mstate == Pool::MIRROR_WANTED});
+            over.push_back(o), spans.push_back({q.lo, q.hi, q.gpu_only, q.gpu_written, q.mstate == Pool::MIRROR_ON});
+            mirrored |= q.mstate == Pool::MIRROR_ON, wanted |= q.mstate == Pool::MIRROR_WANTED;
         }
-        if (!import_grow::takes_in(p.lo, p.hi, spans, async_grow_on())) {
+        const import_grow::Take take = import_grow::takes_in(p.lo, p.hi, spans, async_grow_on(), may_mirror);
+        if (take == import_grow::Take::kLater) {
+            st_bg_later++;
+            later.emplace_back(lo, std::move(p));
+            continue;
+        }
+        if (take == import_grow::Take::kDrop) {
             st_prefetch_dropped++;
             destroy_import_buffer(p.buffer);
             vkFreeMemory(dev.device, p.memory, nullptr);
@@ -4558,8 +4580,23 @@ void bg_drain() {
                 p.direct_write_value = std::max(p.direct_write_value, o->second.direct_write_value),
                 p.direct_write_epoch = std::max(p.direct_write_epoch, o->second.direct_write_epoch), retire_pool(o);
         if (over.size() > (at_start ? 1u : 0u)) st_bg_grown++;
-        imported_add(p);
-        guest_pages_set(p.lo, p.hi, p.address);
+        Pool& n = imported_add(p)->second;
+        guest_pages_set(n.lo, n.hi, n.address);
+        // (over a mirror: the new pool's made now, as gpu_buffer_bind makes one at a first binding, with the GPU's contents of the
+        // mirrors it took in (retire_pool keeps them to inherit); the page table then points at it. Not when this part wrote one in
+        // place (mirror_make's guard, as the binding's), nor over the budget: then wanted, made at the next submission's start, as
+        // one wanted that it took in)
+        if (mirrored && n.direct_write_epoch != mirror_epoch && mirror_make(n)) made = true, st_bg_mirrored++;
+        else if (mirrored) st_bg_mirror_refused++;
+        if ((mirrored || wanted) && n.mstate == Pool::MIRROR_NONE) {
+            n.mstate = Pool::MIRROR_WANTED;
+            mirror_wanted.push_back(&n);
+        }
+    }
+    if (made) publish_cap_ranges();
+    if (!later.empty()) {   // (behind any the thread made meanwhile)
+        std::lock_guard lk(bg_mu);
+        for (auto& r : later) bg_ready.push_back(std::move(r));
     }
 }
 
@@ -4689,7 +4726,9 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
             }
         }
         if (waited) {
+            const int64_t later = st_bg_later;
             bg_drain();
+            if (st_bg_later != later) st_bg_wait_later++;   // (not at a binding: kept, and this range imported below)
             imp = chunk ? covering() : imported.find(range.lo);
             if (chunk && imp == imported.end()) imp = imported.find(want_lo);
         }
@@ -4897,7 +4936,7 @@ bool import_in_background(uint64_t guest, uint64_t size) {
                 if (import_reach::beyond(live_reach, q.lo, a)) break;
                 continue;
             }
-            over.push_back({q.lo, q.hi, q.gpu_only, q.gpu_written, q.mstate == Pool::MIRROR_ON || q.mstate == Pool::MIRROR_WANTED,
+            over.push_back({q.lo, q.hi, q.gpu_only, q.gpu_written, q.mstate == Pool::MIRROR_ON,
                             q.direct_write_value > mem_completed});
         }
         return over;
@@ -4937,13 +4976,16 @@ bool import_in_background(uint64_t guest, uint64_t size) {
         logf("vk: imports in the background: %lld sent, %lld bindings served from a copy meanwhile (%lld MB; %lld more took a "
              "copy made before in their recording), %lld left to the replay thread (%lld for a page the GPU had yet to write back "
              "or a late capture copy, nothing sent; %lld unreadable, after it was sent or held); %lld sent over an import, %lld "
-             "drained taking one in; bindings next to one left to the replay thread: %lld the GPU wrote past its copy, %lld it "
-             "wrote through its mirror, %lld it was writing in place, %lld with a mirror, %lld past %llu MB, %lld RX_VK_ASYNC_GROW=0; "
+             "drained taking one in; over a mirror, %lld made at once and %lld refused (wanted), %lld drains kept one for a "
+             "binding (%lld after a lookup had waited for it); bindings next to "
+             "one left to the replay thread: %lld the GPU wrote past its copy, %lld it wrote through its mirror, %lld it was "
+             "writing in place, %lld past %llu MB, %lld RX_VK_ASYNC_GROW=0; "
              "%lld held after a refused import, nothing sent (served a copy where it could be read)",
              (long long)st_async_sent, (long long)st_async_copies, (long long)(st_async_bytes >> 20), (long long)st_async_reused,
              (long long)(st_async_late + st_async_unread), (long long)st_async_late, (long long)st_async_unread,
-             (long long)st_bg_grow_sent, (long long)st_bg_grown, refused(W::kGpuOnly), refused(W::kGpuWritten),
-             refused(W::kWriting), refused(W::kMirrored), refused(W::kTooLarge),
+             (long long)st_bg_grow_sent, (long long)st_bg_grown, (long long)st_bg_mirrored, (long long)st_bg_mirror_refused,
+             (long long)st_bg_later, (long long)st_bg_wait_later,
+             refused(W::kGpuOnly), refused(W::kGpuWritten), refused(W::kWriting), refused(W::kTooLarge),
              (unsigned long long)(import_grow::kMost >> 20), refused(W::kOff), refused(W::kHeld));
     }
     return true;
@@ -6487,6 +6529,11 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         }
     }
     std::lock_guard lk(pools_mu);
+    // (its lookups' drain may make a mirror, as this binding may below: bg_drain. Cleared before the lock is let go)
+    struct MayMirror {
+        MayMirror() { drain_may_mirror = true; }
+        ~MayMirror() { drain_may_mirror = false; }
+    } may_mirror;
     {   // (longshot, smoothness: import_in_background above. Reads up to 4 MB, as submitted: async_copy_binding)
         static const bool async_import = [] { const char* e = getenv("RX_VK_ASYNC_IMPORT"); return e && atoi(e) != 0; }();
         if (async_import && !written && size <= (4u << 20) && guest < (1ull << 40) &&

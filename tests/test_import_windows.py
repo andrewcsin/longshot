@@ -71,6 +71,7 @@ std::atomic<int64_t> st_imports_made{0},st_imports_refused{0},st_imports_held{0}
 struct { bool external_memory_host=true; } dev;
 std::mutex bg_mu;std::condition_variable bg_done_cv,bg_cv;std::map<uint64_t,uint64_t> bg_inflight;
 uint64_t bg_current=UINT64_MAX; bool async_grow_on() { return true; } // (no background import being made; RX_VK_ASYNC_GROW's default)
+int64_t st_bg_later=0,st_bg_wait_later=0; // (bg_drain's kept imports: none here, its drain is empty)
 std::deque<std::pair<uint64_t,uint64_t>> bg_queue;
 void bg_start() { bg_starts++; } // Recording spy: no thread or GPU import is started.
 void logf(const char*,...){} void bg_drain(){}

@@ -212,6 +212,7 @@ using mkwvk::PageMarks;
 static std::atomic<uint64_t> pools_gen{1};
 static uint64_t mirror_epoch = 1, mem_rec_value = 10;
 static bool g_mirrors = true, mirror_upload = true;
+[[maybe_unused]] static bool drain_may_mirror;   // (gpu_buffer_bind's lookups: bg_drain may make a mirror)
 static thread_local TlPool tl_pools[1024];
 static Pool* last_pool = nullptr;
 static std::mutex pools_mu;

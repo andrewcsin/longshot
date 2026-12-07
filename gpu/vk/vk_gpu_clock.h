@@ -3,15 +3,46 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <mutex>
+
+#include "gpu_clock.h"
 
 namespace mkwvk {
 
 /// (RX_VK_GPU_CLOCK=adaptive: gpu_clock.h Adapt) on while the state follows the game's waits: they are timed only then
 extern std::atomic<bool> gpu_clock_adapting;
-/// (the same) the game's waits for the GPU so far, ns (vk_replay.cpp game_wait, game_skip_tail_wait)
+/// (the same) the time the game has waited for the GPU so far, ns, overlapping waits once (gpu_clock.h WaitSpan): set under
+/// gpu_clock_wait_mu by the game's threads as they wait, read by the rule's thread
 extern std::atomic<int64_t> gpu_clock_wait_ns;
-inline void gpu_clock_waited(int64_t ns) { gpu_clock_wait_ns.fetch_add(ns, std::memory_order_relaxed); }
+inline std::mutex gpu_clock_wait_mu;
+inline gpu_clock::WaitSpan gpu_clock_waits;
+inline int64_t gpu_clock_now() {
+    return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+inline void gpu_clock_wait_begin() {
+    std::lock_guard lk(gpu_clock_wait_mu);
+    gpu_clock_waits.begin(gpu_clock_now());
+    gpu_clock_wait_ns.store(gpu_clock_waits.total, std::memory_order_relaxed);
+}
+inline void gpu_clock_wait_end() {
+    std::lock_guard lk(gpu_clock_wait_mu);
+    gpu_clock_waits.end(gpu_clock_now());
+    gpu_clock_wait_ns.store(gpu_clock_waits.total, std::memory_order_relaxed);
+}
+/// One of the game's waits for the GPU (vk_replay.cpp game_wait: nvnSyncWait's; game_skip_tail_wait: the frame limiter's),
+/// timed while the clock follows them, whatever it answers: the frame limiter's -1 after a part of a wait too (no part to
+/// stop at after all, or out of time: the host then makes the game's own wait, game_wait, for what is left, which counts
+/// its own time). A poll (no timeout) is not a wait. Otherwise one relaxed load
+template <class Wait>
+int gpu_clock_timed(uint64_t timeout_ns, Wait&& wait) {
+    if (!timeout_ns || !gpu_clock_adapting.load(std::memory_order_relaxed)) return wait();
+    gpu_clock_wait_begin();
+    const int r = wait();
+    gpu_clock_wait_end();
+    return r;
+}
 
 /// Once, after the device is made: when RX_VK_GPU_CLOCK asks for it, read the device's power level and, where gpu_clock::choose
 /// says so, hold amdgpu's stable power state until the game ends (Linux; elsewhere nothing); adaptive: the state then follows

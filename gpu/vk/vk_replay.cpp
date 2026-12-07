@@ -10100,23 +10100,13 @@ int jitter_option(int id) {
     return (int)(d ? d : fsr3_inputs::jitter_size(axis));
 }
 
-// (longshot, RX_VK_GPU_CLOCK=adaptive: vk_gpu_clock.h) The game's waits for the GPU as the host makes them (nvnSyncWait, the
-// frame limiter's), timed while the GPU clock follows them; as the host's "GPU waits in 5 s" line counts them (host/
-// nvn_native.c wait_note: the frame limiter's only when it answered, >= 0; the wait the host makes after a -1 is counted
-// there as an nvnSyncWait). A poll (no timeout) is not a wait. Otherwise one relaxed load
+// (longshot, Auto on the Deck and RX_VK_GPU_CLOCK=adaptive: vk_gpu_clock.h gpu_clock_timed) The game's waits for the GPU as
+// the host makes them (nvnSyncWait, the frame limiter's), timed while the GPU clock follows them, whatever they answer
 int game_wait(uint64_t f, uint64_t timeout_ns) {
-    if (!timeout_ns || !gpu_clock_adapting.load(std::memory_order_relaxed)) return wait(f, timeout_ns);
-    const int64_t t0 = gf_now();
-    const int r = wait(f, timeout_ns);
-    gpu_clock_waited(gf_now() - t0);
-    return r;
+    return gpu_clock_timed(timeout_ns, [&] { return wait(f, timeout_ns); });
 }
 int game_skip_tail_wait(uint64_t f, uint64_t timeout_ns) {
-    if (!timeout_ns || !gpu_clock_adapting.load(std::memory_order_relaxed)) return skip_tail_wait(f, timeout_ns);
-    const int64_t t0 = gf_now();
-    const int r = skip_tail_wait(f, timeout_ns);
-    if (r >= 0) gpu_clock_waited(gf_now() - t0);
-    return r;
+    return gpu_clock_timed(timeout_ns, [&] { return skip_tail_wait(f, timeout_ns); });
 }
 
 void fill_replay_table(MkwVkRenderer& t) {

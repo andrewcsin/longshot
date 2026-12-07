@@ -142,8 +142,8 @@ def check_source():
     for entry, inner in (("int game_wait(uint64_t f, uint64_t timeout_ns) {", "wait(f, timeout_ns)"),
                          ("int game_skip_tail_wait(uint64_t f, uint64_t timeout_ns) {", "skip_tail_wait(f, timeout_ns)")):
         timed = code_only(body(replay, entry))
-        need(entry, timed, ["if (!timeout_ns || !gpu_clock_adapting.load(std::memory_order_relaxed)) return " + inner + ";",
-                            "const int r = " + inner + ";"])
+        if timed != entry + " return gpu_clock_timed(timeout_ns, [&] { return " + inner + "; }); }":
+            raise SystemExit(entry + " is no longer its wait through gpu_clock_timed alone")
 
 
 STABLE_PSTATE_DEFINE = re.compile(r"^#define\s+AMDGPU_CTX_(?:OP_(?:GET|SET)_STABLE_PSTATE|STABLE_PSTATE_\w+)\b.*$",

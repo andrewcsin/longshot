@@ -80,10 +80,6 @@ bool read_line(const char* path, char* out, size_t n) {
     return ok;
 }
 
-int64_t steady_ns() {
-    return (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
 // (Adapt's rule: gpu_clock.h Worker) The device as the rule's thread asks it: the level from sysfs, the state on the
 // start's context
 struct DrmIo {
@@ -91,7 +87,7 @@ struct DrmIo {
     uint32_t id;
     std::array<char, 96> path;   // (the level's path, by value: the thread outlives the start's buffer)
     int err = 0;                 // (the refused ioctl's errno, for the log)
-    static int64_t now() { return steady_ns(); }
+    static int64_t now() { return gpu_clock_now(); }
     static int64_t waited() { return gpu_clock_wait_ns.load(std::memory_order_relaxed); }
     bool level(char* out, size_t n) const { return read_line(path.data(), out, n); }
     bool set(unsigned state) {

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <initializer_list>
 #include <thread>
 #include <vector>
@@ -210,16 +211,96 @@ int main() {
 
     expect(!strcmp(name(PEAK), "peak") && !strcmp(name(STANDARD), "standard"), "the names for the log");
 
-    {   // (the waits add up, from threads at once: 4 threads of 200,000 waits of 1,000 to 1,003 ns lose none of them)
-        mkwvk::gpu_clock_wait_ns = 0;
+    {   // (the game's waits as one span: overlapping waits once)
+        const auto span = [](std::initializer_list<std::pair<int, int64_t>> events) {   // (+1 begin, -1 end, at a time)
+            WaitSpan w;
+            for (auto& [e, at] : events) e > 0 ? w.begin(at) : w.end(at);
+            return w;
+        };
+        expect(span({{1, 0}, {-1, 30}}).total == 30, "waits: one wait, its time");
+        expect(span({{1, 0}, {1, 0}, {-1, 30}, {-1, 30}}).total == 30, "waits: two threads over the same 30 ms: 30, not 60");
+        expect(span({{1, 0}, {1, 20}, {-1, 30}, {-1, 50}}).total == 50, "waits: two that overlap: the time either waits");
+        expect(span({{1, 0}, {1, 10}, {-1, 20}, {-1, 100}}).total == 100, "waits: one within another: the outer one's time");
+        expect(span({{1, 0}, {-1, 10}, {1, 20}, {-1, 30}}).total == 20, "waits: two apart: both, not the time between");
+        const WaitSpan odd = span({{-1, 5}, {1, 10}, {1, 8}, {-1, 20}, {-1, 25}});
+        expect(odd.total == 15 && odd.n == 0, "waits: an end with no begin, or a time read late, counts nothing more");
+        const WaitSpan open = span({{1, 0}, {1, 10}, {-1, 40}});
+        expect(open.total == 40 && open.n == 1, "waits: counted up to the last begin or end while one is still under way");
+    }
+    {   // (the review's case: two threads each wait over the same 30 ms of every half-second tick, 6 % of the time: summed,
+        // 12 %, the peak in 4.5 s; as one span, the standard stays)
+        Adapt one, summed;
+        WaitSpan w;
+        int64_t sum = 0;
+        for (int64_t k = 1; k <= 120; k++) {
+            const int64_t t0 = k * 500'000'000 - 100'000'000;
+            w.begin(t0), w.begin(t0), w.end(t0 + 30'000'000), w.end(t0 + 30'000'000);
+            sum += 2 * 30'000'000;
+            one.step(k * 500'000'000, w.total);
+            summed.step(k * 500'000'000, sum);
+        }
+        expect(one.state == STANDARD && summed.state == PEAK,
+               "waits: two threads over the same 30 ms a tick: 6 % of the time as one span (the standard), not 12 % (the peak)");
+    }
+    {   // (gpu_clock_timed, as the renderer's entries time the game's waits: while adapting, whatever the wait answers)
+        mkwvk::gpu_clock_adapting = true;
+        const int64_t before = mkwvk::gpu_clock_wait_ns.load();
+        const int r = mkwvk::gpu_clock_timed(1'000'000'000, [] {   // (the frame limiter's: 30 ms waited, then no part: -1)
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            return -1;
+        });
+        const int64_t after_skip = mkwvk::gpu_clock_wait_ns.load();
+        const int done = mkwvk::gpu_clock_timed(1'000'000'000, [] { return 1; });   // (the host's wait then: its fence done)
+        const int64_t after_done = mkwvk::gpu_clock_wait_ns.load();
+        expect(r == -1 && done == 1 && after_skip - before >= 30'000'000 && after_done - after_skip < 30'000'000,
+               "waits: the frame limiter's wait that hands back -1 after 30 ms counts its 30 ms; the done fence after it, its own");
+        const int64_t at = mkwvk::gpu_clock_wait_ns.load();
+        mkwvk::gpu_clock_timed(0, [] {   // (a poll: no timeout)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return 0;
+        });
+        expect(mkwvk::gpu_clock_wait_ns.load() == at, "waits: a poll is not a wait");
+        mkwvk::gpu_clock_adapting = false;
+        mkwvk::gpu_clock_timed(1'000'000'000, [] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return 1;
+        });
+        expect(mkwvk::gpu_clock_wait_ns.load() == at, "waits: not timed while the clock does not follow them");
+    }
+    {   // (two threads' waits through gpu_clock_timed, one within the other: 60 ms of waiting, not 80)
+        mkwvk::gpu_clock_adapting = true;
+        const int64_t before = mkwvk::gpu_clock_wait_ns.load();
+        std::atomic<bool> outer_in{false};
+        std::thread outer([&] {
+            mkwvk::gpu_clock_timed(1'000'000'000, [&] {
+                outer_in = true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                return 1;
+            });
+        });
+        while (!outer_in) std::this_thread::yield();
+        mkwvk::gpu_clock_timed(1'000'000'000, [] {   // (within the outer one's 60 ms)
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return 1;
+        });
+        outer.join();
+        const int64_t spent = mkwvk::gpu_clock_wait_ns.load() - before;
+        expect(spent >= 60'000'000 && spent < 75'000'000, "waits: a wait within another's, on two threads: counted once (60 ms, not 80)");
+        mkwvk::gpu_clock_adapting = false;
+    }
+    {   // (the span from threads at once: 4 threads of 100,000 waits; after them none under way, and never more than the time)
+        mkwvk::gpu_clock_adapting = true;
+        const int64_t t0 = mkwvk::gpu_clock_now(), before = mkwvk::gpu_clock_wait_ns.load();
         std::vector<std::thread> threads;
         for (int k = 0; k < 4; k++)
-            threads.emplace_back([k] {
-                for (int i = 0; i < 200'000; i++) mkwvk::gpu_clock_waited(1'000 + k);
+            threads.emplace_back([] {
+                for (int i = 0; i < 100'000; i++) mkwvk::gpu_clock_timed(1, [] { return 1; });
             });
         for (auto& th : threads) th.join();
-        expect(mkwvk::gpu_clock_wait_ns.load() == 200'000LL * (1'000 + 1'001 + 1'002 + 1'003),
-               "adaptive: the game's waits add up in the running total, their nanoseconds, from threads at once");
+        const int64_t spent = mkwvk::gpu_clock_wait_ns.load() - before, wall = mkwvk::gpu_clock_now() - t0;
+        expect(mkwvk::gpu_clock_waits.n == 0 && spent > 0 && spent <= wall,
+               "waits: from threads at once, every begin ended and the span no longer than the time it took");
+        mkwvk::gpu_clock_adapting = false;
     }
 
     // (RX_VK_GPU_CLOCK=adaptive: asked by name on an AMD GPU whose level is auto; from the standard. The default stays the peak)

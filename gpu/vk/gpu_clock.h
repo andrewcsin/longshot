@@ -108,12 +108,12 @@ inline bool looked_at(const Facts& f) {
 
 /// (the Deck's default; RX_VK_GPU_CLOCK=adaptive) The standard state while the frame waits for the CPU, the peak while it
 /// waits for the GPU. At the Deck's 15 W the CPU and the GPU share one budget: the standard state's 1100 MHz leaves the CPU
-/// more of it where the
-/// GPU is not what the frame waits for (Hyrule Field +5.2 %, Market +1.2 % against the peak), and costs where it is (Kokiri
-/// Forest -5.8 %; Deck OLED, 15 W, 3 pairs each, 2026-12-05). The sign is the game's own waits for the GPU (nvnSyncWait and
-/// the frame limiter's, as the host's "GPU waits in 5 s" line counts them; with the recorder thread, the Deck's Auto, they
-/// hold its waits for work not yet recorded too, as they did when measured), as a share of the time: at the standard state
-/// Kokiri Forest's were 14.4-15.4 %, Hyrule Field's 6.3-7.1 % and Market's 5.5-5.9 %. At the peak the scenes overlap
+/// more of it where the GPU is not what the frame waits for (Hyrule Field +5.2 %, Market +1.2 % against the peak), and costs where it is (Kokiri
+/// Forest -5.8 %; Deck OLED, 15 W, 3 pairs each, 2026-12-05). The sign is the time the game waits for the GPU (WaitSpan:
+/// nvnSyncWait's and the frame limiter's waits, overlapping waits once, and the frame limiter's that hands the wait back
+/// after a part of it too; with the recorder thread, the Deck's Auto, they hold its waits for work not yet recorded too, as
+/// they did when measured), as a share of the time (measured as the host's "GPU waits in 5 s" line sums them: at the standard state
+/// Kokiri Forest's were 14.4-15.4 %, Hyrule Field's 6.3-7.1 % and Market's 5.5-5.9 %; RECHECK). At the peak the scenes overlap
 /// (Kokiri 7.4-8.0 %, Hyrule 5.5-8.0 %), so the peak cannot tell when the standard would do: it is left now and then for a
 /// try of the standard, held longer after each try that came straight back. A tick about every half second (step), the
 /// times in ns from any one clock, and the waits' running total. Each tick counts alike in its look, however late it came,
@@ -181,6 +181,31 @@ struct Adapt {
         if (ups < kUpLooks) return state;
         hold = trying && now - since <= kTryNs ? std::min(hold * 2, kHoldMaxNs) : kHoldNs;
         return change(PEAK, now);
+    }
+};
+
+/// The time the game waits for the GPU, as Adapt reads it: the time at least one of its threads waits, overlapping waits
+/// counted once. nvnSyncWait may be called from any of the game's threads, and the frame limiter waits at its own site: two
+/// threads that wait over the same 30 ms are 30 ms of the game's time, not 60 (summed, a scene that waits for the CPU could
+/// look like one that waits for the GPU). begin and end at each wait's start and end, as they happen (vk_gpu_clock.h: under
+/// one lock, the time read there); total: the time counted so far, up to the last begin or end, so that a wait alone counts
+/// whole in the tick it ends in, as Adapt says. A time before the last one (another thread's clock read late) counts nothing
+struct WaitSpan {
+    int n = 0;            // (waits under way)
+    int64_t since = 0;    // (the last begin or end, while one is under way)
+    int64_t total = 0;
+    void add(int64_t t) {
+        if (t > since) total += t - since, since = t;
+    }
+    void begin(int64_t t) {
+        if (n > 0) add(t);
+        else since = t;
+        n++;
+    }
+    void end(int64_t t) {
+        if (n <= 0) return;   // (an end with no begin: nothing under way)
+        add(t);
+        n--;
     }
 };
 

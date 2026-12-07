@@ -803,6 +803,9 @@ declare module "longshot/testing" {
     /** game.pause and hideGameHud there (the default) or not (false: a game build without them). */
     allowPause(on?: boolean): this;
     allowHideHud(on?: boolean): this;
+    /** The action ring takes a mod's prompt (showActionPrompt) there (the default) or not (false: a game build without
+     *  the ring's sites, where showActionPrompt throws NotAvailableError). */
+    allowActionPrompt(on?: boolean): this;
     /** The game's own pause (its pause menu, or the game over screen) held or let go: game.paused tells it at the next
      *  frame. state().mode is the test's to set (setState). */
     setGamePaused(on?: boolean): this;

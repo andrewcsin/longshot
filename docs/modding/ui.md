@@ -812,8 +812,25 @@ const filter = pad.intercept((draft) => {
 });
 ```
 
+**A game build without it.** The ring takes a prompt only in the game builds Longshot places its hooks in. On another,
+`showActionPrompt` throws `NotAvailableError`: catch it, and leave the button to the game there, since the player sees no
+prompt for your press:
+
+```ts
+import { NotAvailableError } from "longshot";
+
+try {
+  prompt = showActionPrompt("Y", "MyMod_Read");
+} catch (err) {
+  if (!(err instanceof NotAvailableError))
+    throw err;
+  // no prompt: no filter on Y either
+}
+```
+
 The example [quick-note](examples/quick-note) shows "Read" on Y in play and reads a note when it is pressed. In a mod's
-tests, the fake game's `game.actionPrompt` is the prompt shown (`{ button, command }`, null for none).
+tests, the fake game's `game.actionPrompt` is the prompt shown (`{ button, command }`, null for none), and
+`game.allowActionPrompt(false)` is a build whose ring cannot show one.
 
 ### The player's HUD layout
 

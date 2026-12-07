@@ -32,4 +32,15 @@ export default {
     await game.frames(1);
     assert.equal(game.input.gameReads.buttons.y, true);
   },
+
+  "a game build without the ring's prompt: no prompt, and Y is the game's": async (game, assert) => {
+    game.allowActionPrompt(false);
+    game.enterMap("test-room");
+    await game.frames(2);
+    assert.equal(game.actionPrompt, null);
+    game.input.setPad({ buttons: { y: true } });
+    await game.frames(1);
+    assert.equal(game.input.gameReads.buttons.y, true);
+    assert.ok(game.logs.some((l) => l.text.includes("cannot show the note's prompt")));
+  },
 } satisfies Tests;

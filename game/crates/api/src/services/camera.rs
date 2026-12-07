@@ -710,6 +710,11 @@ impl Services {
     /// what the game asks, while the handle is held; the newest held prompt shows. The handle goes back with
     /// [`Services::action_prompt_clear`].
     pub fn action_prompt_show(&self, main: &MainThread, id: &ModId, button: &str, command: &str) -> ApiResult<Handle> {
+        // (a build without the ring's sites never shows it: refused, so a mod does not take a press for a prompt the
+        // player cannot see)
+        if !game_core::action_prompt::available() {
+            return Err(ApiError::not_available("ui.showActionPrompt"));
+        }
         if !command.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Err(ApiError::argument(format!(
                 "longshot/ui showActionPrompt(): a command is a label of {} (letters, digits and _), not {command:?}",
@@ -717,7 +722,11 @@ impl Services {
             )));
         }
         game_core::action_prompt::show(button, command).map_err(|e| match e {
+            game_core::action_prompt::PromptError::NotAvailable => ApiError::not_available("ui.showActionPrompt"),
             game_core::action_prompt::PromptError::NoMemory => ApiError::context(e.to_string()),
+            game_core::action_prompt::PromptError::TooManyNames => {
+                ApiError::limit(format!("longshot/ui showActionPrompt(): {e}"))
+            }
             _ => ApiError::argument(format!("longshot/ui showActionPrompt(): {e}")),
         })?;
         let mut c = self.camera.borrow_mut();

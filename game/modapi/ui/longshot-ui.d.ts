@@ -518,7 +518,8 @@ declare module "longshot/ui" {
    *  at most 63); one the file does not have sets no text (the label keeps its last). Where the game shows no ring, it
    *  opens for the prompt. Only the picture changes: take the press yourself with longshot/input's `pad.intercept`.
    *  The newest prompt held, of all mods, shows; releasing it gives the ring back to the one before, or to the game.
-   *  A mod's go when it stops. Throws ArgumentError for another button or such a name. */
+   *  A mod's go when it stops. Throws ArgumentError for another button or such a name, and NotAvailableError on a
+   *  game build whose ring cannot show one (leave the button to the game there). */
   export function showActionPrompt(button: ActionButton, command: string): Handle;
   export function project(position: WorldPoint): Projected | null;
   /** The game's picture as the UI last laid it out: its width and height in pixels, and `scale`, its pixels a virtual

@@ -828,6 +828,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             }
             Ok(J::Null)
         }
+        "allowActionPrompt" => {
+            game_core::action_prompt::lack_for_tests(a.as_bool() == Some(false));
+            Ok(J::Null)
+        }
         "audio" => {
             // (the mod's sounds and voices as the mixer holds them; a placed voice's actor by the test's key)
             let (Some(s), Some(main)) = (services, main) else {

@@ -3694,6 +3694,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "native-build"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "native-hook"
 version = "0.1.0"
 dependencies = [

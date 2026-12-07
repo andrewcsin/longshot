@@ -71,6 +71,17 @@ class Plan(unittest.TestCase):
             f.write('int a = hos_ab_value("HOS_ONE", v); int b = getenv("HOS_TWO");')
         self.assertEqual(ab.wired_switches(d), {"HOS_ONE"})
 
+    def test_wired_renderer_readers(self):
+        """The renderer's readers ask through the host's table (MkwVkHost.ab_value), as tests/test_hos_ab.py counts them:
+        dev.py ab flips them within one run too, not in separate runs"""
+        self.assertIn("RX_VK_MESH_CONV", ab.wired_switches())
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "gpu", "vk"))
+        with open(os.path.join(d, "gpu", "vk", "x.cpp"), "w") as f:
+            f.write('const int v = host && host->ab_value ? host->ab_value("RX_VK_ONE", e) : e; getenv("RX_VK_TWO");')
+        self.assertEqual(ab.wired_switches(d), {"RX_VK_ONE"})
+
     def test_order_interleaved(self):
         self.assertEqual(ab.order(3, "separate"), [("A", 1), ("B", 1), ("A", 2), ("B", 2), ("A", 3), ("B", 3)])
         self.assertEqual(ab.order(2, "in-run"), [("AB", 1), ("AB", 2)])

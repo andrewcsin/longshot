@@ -20,7 +20,8 @@
 //!   and stored the greater of it and his y after the store). A write of its own, as a hit is: never merged with
 //!   another field, so it never waits on one's success and never joins an entry a table published before it holds.
 //!
-//! A write its actor's update has not taken within [`WRITE_FRAMES`] frames (the actor frozen, or gone) is dropped.
+//! A write its actor's update has not taken within [`WRITE_FRAMES`] frames (the actor frozen, or gone) is dropped,
+//! counted from the latest write that joined it.
 //! Each is taken at most once, by one thread: a ticket per pending write, compare-and-swapped. A ticket is
 //! `(epoch << 2) | state`: a site takes a waiting ticket of its own table's epoch, so a site still holding an older
 //! table (whose epoch the ticket no longer has) never takes a write the main thread handed on or dropped, and two sites
@@ -309,7 +310,7 @@ impl WriteTable {
 struct Pending {
     e: WriteEntry,
     used: bool,
-    /// The tables it was in without being taken (-1: new, not armed yet).
+    /// The tables it was in without being taken since its latest write (-1: new, not armed yet).
     age: i32,
     /// A hit's [`ActorWrite::tag`] (the main thread's only: the sites never see it).
     tag: u32,
@@ -529,9 +530,11 @@ impl WriteQueue {
                 continue;
             }
             if self.pending[i].age < 0 || self.pending[i].withdrawn {
-                // (new, or taken back from its table: no site holds a table with this ticket in this epoch)
+                // (new, or taken back from its table: no site holds a table with this ticket in this epoch. Its frames
+                // count from now: a write joined in this frame waits as long as a hit of this frame does, so the hit is
+                // never made without it)
                 let p = &mut self.pending[i];
-                p.age = p.age.max(0);
+                p.age = 0;
                 p.withdrawn = false;
                 ticket.store((self.epoch << 2) | T_WAITING, Ordering::Release);
             } else if let Err(now) = ticket.compare_exchange(

@@ -3,8 +3,10 @@
 // The probe: a 32 MB buffer in system memory (host-cached where the device has such memory, as the captures' buffers the
 // mirrors' syncs read are) and one in VRAM, copied into each other kRounds times in one command buffer, each copy between
 // two timestamps with a barrier before the second, and the fastest round kept each way: a GPU at rest has its link at its
-// lowest speed and raises it once it has work, so the first rounds can be slow. About 30 ms on a PCIe 3.0 x4 link, a few on
-// x16. Raw Vulkan, as the allocator is made later (replay_start), and everything freed after. Then the OS's link, by the
+// lowest speed and raises it once it has work, so the first rounds can be slow. It moves 384 MB in all, at every start: 19 ms
+// measured on PCIe 4.0 x16 and 75 ms on 3.0 x8, so about 130 ms on 3.0 x4 and 170 ms on a Thunderbolt 3 eGPU, the line's
+// "ms" saying how long it took. It does not stop once two rounds agree: two slow rounds of a GPU still at rest agree too.
+// Raw Vulkan, as the allocator is made later (replay_start), and everything freed after. Then the OS's link, by the
 // device's PCI address (VK_EXT_pci_bus_info): Linux's sysfs (current_ and max_link_speed and _width of each PCI device
 // from the GPU's up to its root port), or on Windows the PCI bus driver's DEVPKEY_PciDevice_ properties of the GPU's device
 // node, the only one on the path that has them (cfgmgr32, loaded here: the renderer's DLL does not link it).

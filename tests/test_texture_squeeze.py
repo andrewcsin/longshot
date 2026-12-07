@@ -38,7 +38,7 @@ def main():
                          "then 7.5 of 7.0 GB at Hyrule Castle)")
     refused = tex[tex.index("st_driver_out_of_memory.load("):]
     refused = refused[:refused.index("refusals_seen = refusals;")]
-    if ("vram_compact::short_excess(used, count_line)" not in refused or "known && !kept_only)" not in refused
+    if ("vram_compact::short_excess(used, count_line)" not in refused or "known && !kept_only && !load_pass)" not in refused
             or "rule_budget = std::min(rule_budget" not in refused):
         raise SystemExit("the textures do not give memory up when the driver refuses a pipeline for want of it (UHD Graphics: "
                          "six refused, then a fault in igvk64.dll)")

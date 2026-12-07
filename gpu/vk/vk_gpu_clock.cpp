@@ -81,10 +81,17 @@ bool read_line(const char* path, char* out, size_t n) {
 
 // (Adapt's rule: gpu_clock.h Worker) The device as the rule's thread asks it: the level from sysfs, the state on the
 // start's context
+// (the level's path, /sys/dev/char/<major>:<minor>/device/power_dpm_force_performance_level, and the render node's,
+// /dev/dri/renderD<minor>: room for any device numbers, 32 bits each; a path cut short would read no level, ever)
+constexpr size_t kLevelPath = 96, kNodePath = 48;
+static_assert(kLevelPath >= sizeof "/sys/dev/char/4294967295:4294967295/device/power_dpm_force_performance_level" &&
+                  kNodePath >= sizeof "/dev/dri/renderD4294967295",
+              "the paths have room for any render node's numbers");
+
 struct DrmIo {
     int fd;
     uint32_t id;
-    std::array<char, 96> path;   // (the level's path, by value: the thread outlives the start's buffer)
+    std::array<char, kLevelPath> path;   // (the level's path, by value: the thread outlives the start's buffer)
     int err = 0;                 // (the refused ioctl's errno, for the log)
     static int64_t now() { return gpu_clock_now(); }
     static int64_t waited() { return gpu_clock_waits.total.load(std::memory_order_relaxed); }
@@ -161,7 +168,7 @@ void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {
 struct DrmStart {
     bool drm;   // (VK_EXT_physical_device_drm enabled on the device)
     VkPhysicalDeviceDrmPropertiesEXT props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
-    char path[96] = "", node_path[48] = "";
+    char path[kLevelPath] = "", node_path[kNodePath] = "";
     bool node() {
         if (drm) {
             VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};

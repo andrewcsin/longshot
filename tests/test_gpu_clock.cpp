@@ -859,6 +859,11 @@ int main() {
         start(held_standard, standard);
         expect(held_standard.calls == "nlrfcsh" && held_standard.asked == STANDARD && held_standard.adapted == NONE,
                "start, RX_VK_GPU_CLOCK=standard: the standard held, no rule's thread to raise it");
+        FakeStart standard_unread;
+        standard_unread.lvl = nullptr;
+        start(standard_unread, standard);
+        expect(standard_unread.calls == "nlrfcsh" && standard_unread.asked == STANDARD,
+               "start, RX_VK_GPU_CLOCK=standard with the level unread: the standard asked all the same");
         Facts off = deck;
         off.env = "0";
         FakeStart deck_off;

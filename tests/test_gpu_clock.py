@@ -182,7 +182,7 @@ def check_source():
     system = """struct DrmStart {
         bool drm;
         VkPhysicalDeviceDrmPropertiesEXT props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
-        char path[96] = "", node_path[48] = "";
+        char path[kLevelPath] = "", node_path[kNodePath] = "";
         bool node() {
             if (drm) {
                 VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
@@ -245,7 +245,11 @@ def check_source():
              "} catch (const std::exception& e) {", "gpu_clock_adapting.store(false, std::memory_order_relaxed);",
              "switch (gpu_clock::no_worker(io, start)) {")
     io = body(clock, "struct DrmIo {")
-    need("DrmIo", io, ["return gpu_clock_waits.total.load(std::memory_order_relaxed);", "return read_line(path.data(), out, n);",
+    # (the paths' room, for any render node's numbers: a level's path cut short in the thread's copy reads no level, ever)
+    need("vk_gpu_clock.cpp", clock, ["constexpr size_t kLevelPath = 96, kNodePath = 48;",
+                                     'static_assert(kLevelPath >= sizeof "/sys/dev/char/4294967295:4294967295/device/'
+                                     'power_dpm_force_performance_level" && kNodePath >= sizeof "/dev/dri/renderD4294967295",'])
+    need("DrmIo", io, ["std::array<char, kLevelPath> path;","return gpu_clock_waits.total.load(std::memory_order_relaxed);", "return read_line(path.data(), out, n);",
                        "q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;",
                        "if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0) return true; err = errno; return false;"])
 

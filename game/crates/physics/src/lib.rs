@@ -143,11 +143,7 @@ pub fn callbacks() -> Vec<(&'static str, SiteFn)> {
 }
 
 /// The installed hooks, each backed by an entry site.
-const ENGINE: &[(&str, SiteFn)] = &[
-    ("physics.vertexBox", vbox::on_vbox),
-    ("physics.worldBox", worldbox::on_worldbox),
-    ("physics.epaBox", epabox::on_epabox),
-];
+const ENGINE: &[(&str, SiteFn)] = &[("physics.vertexBox", vbox::on_vbox), ("physics.epaBox", epabox::on_epabox)];
 
 /// The pieces whose hooks are kept for tests. Their site rows are absent so the lift adds no flag check. A piece moved
 /// to [`ENGINE`] names its code first (its `Whole::stock`).
@@ -161,6 +157,11 @@ pub(crate) const UNWIRED: &[(&str, SiteFn, &str)] = &[
         "physics.triangle",
         triangle::on_triangle,
         "slower (41.07 against 20.72 ns a call, the kernel alone), left unwired",
+    ),
+    (
+        "physics.worldBox",
+        worldbox::on_worldbox,
+        "slower (51.30 against 43.00 ns a call, the production hook), left unwired",
     ),
 ];
 
@@ -333,7 +334,7 @@ pub(crate) fn probe32<const CHECK: bool, const FRAMED: bool>(a: u64) -> Option<u
 
 /// The wired pieces' code, for the tests (`forget` between cases).
 #[cfg(test)]
-pub(crate) static WIRED_STOCK: [&native_hook::Stock; 3] = [&vbox::STOCK, &worldbox::STOCK, &epabox::STOCK];
+pub(crate) static WIRED_STOCK: [&native_hook::Stock; 2] = [&vbox::STOCK, &epabox::STOCK];
 
 /// Serialises the tests that use the crate's shared state (the mode, the totals).
 #[cfg(test)]

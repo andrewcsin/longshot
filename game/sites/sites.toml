@@ -761,7 +761,7 @@ thread = "worker"
 builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c }   # (the way on)
 
 # The physics boxes on host kernels with HOS_NATIVE_PHYSICS (game/crates/physics).
-# A kernel gives the game's exact results or declines and lets the lifted code run. Three whole-function entry sites.
+# A kernel gives the game's exact results or declines and lets the lifted code run. Two whole-function entry sites.
 
 [[site]]
 name = "physics.vertexBox"
@@ -779,24 +779,6 @@ guards = [
     { offset = 0x0, signature = "90000008/9f00001f 91274108" },   # (the initial bound's address)
 ]
 builds.e0f3ccfa = { fn = "f_81746440" }
-
-[[site]]
-name = "physics.worldBox"
-engine = "hos_site_physics_world_box"
-doc = "An oriented box shape's world box is about to be computed (x0 the shape, x1 the transform, x2 the box); a callback that answers non-zero has done it"
-can_return = true
-shape = "data"
-thread = "worker"
-args = ["x0:ptr:shape", "x1:ptr:transform", "x2:ptr:box"]
-# e0f3ccfa: the oriented box's world box, f_81a040bc (the shape registry's box slot and two collision adapters). The
-# signature is its read of the physics constants' cell, which the hook reads too (the address's low 12 bits); the
-# guard, the cell's page formed and every word from there to that read (none of them writes the register).
-signature_offset = 0x40
-signature = "f9434108 3dc00be4"   # (the constants' cell read; the composed transform read)
-guards = [
-    { offset = 0x28, signature = "90000008/9f00001f 3dc02a82 52a20009 ad440680 b2648fea 0e1c0421" },   # (the cell's page, up to its read)
-]
-builds.e0f3ccfa = { fn = "f_81a040bc" }
 
 [[site]]
 name = "physics.epaBox"

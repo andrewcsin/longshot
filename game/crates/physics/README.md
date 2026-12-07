@@ -1,7 +1,6 @@
 # physics
 
-The convex vertex set's box, the oriented box's world box and the EPA points' box run on host kernels with
-`HOS_NATIVE_PHYSICS` (on by default). The lift runs any call a hook declines.
+The convex vertex set's box and the EPA points' box run on host kernels with `HOS_NATIVE_PHYSICS` (on by default). The lift runs any call a hook declines.
 See [Native physics](../../../docs/dev/reference/native-physics/README.md) for the kernels' specs and proofs.
 
 ## Main parts
@@ -70,7 +69,7 @@ from the preceding hook-cost round.
 | relXf | 65.92 | 64.49 | 53.91 | wired until main's #2235; slower since (the table below), left unwired |
 | triangle | 36.10 | 34.26 | 92.62 | slower (92.62 against 36.10), left unwired; the kernel alone too since #2235 (below) |
 | vertexBox | 158.09 | 157.97 | 71.12 | wired |
-| worldBox | 76.29 | 78.53 | 53.69 | wired |
+| worldBox | 76.29 | 78.53 | 53.69 | wired until main's #2235; slower since through the production hook (below), left unwired |
 | support | 39.25 | 39.01 | 77.04 | slower (77.04 against 39.25), left unwired; the kernel alone too since #2235 (below) |
 
 Since `main`'s #2235 (`LONGSHOT_FP_NATIVE`: the lifted float code without its per-operation NaN checks, two to five
@@ -83,6 +82,15 @@ pieces slower than main's lift. Each is left unwired: its kernel, its hook and t
 | relXf | 35.02 | 25.27 | slower (35.02 against 25.27 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
 | triangle | 41.07 | 20.72 | slower (41.07 against 20.72 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
 | support | 20.07 | 19.74 | slower (20.07 against 19.74 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline bench), left unwired |
+
+The production-hook timing against `main` @ `fe0f4577d` (main's object, the release callback built from the branch's
+head with the float-control guard, every arm at the game thread's MXCSR for the case's FZ; three interleaved trials of
+28 rounds, the same sign in every trial; ns per answered call, medians) finds the world box slower too, hook and guard
+counted. It is left unwired: its kernel, its hook (with its guard) and the tests that call them stay.
+
+| Piece | Hook (on) | `main` @ `fe0f4577d` | Verdict |
+|---|---:|---:|---|
+| worldBox | 51.30 | 43.00 | slower (51.30 against 43.00 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left unwired |
 
 The wired pieces have entry rows in `game/sites/sites.toml` and `builder/crates/sites/tests/site_owners.txt`.
 An unwired piece has neither row, so its lifted routine has no site flag to check.
@@ -140,8 +148,8 @@ lifted code's.
 
 The host's float control (MXCSR): since `main`'s #2235 a game thread's MXCSR has FTZ and DAZ set while the guest runs
 with FZ (`0x9FC0`), where the offline proofs entered the kernels at the default word, `0x1F80`. The vertex box (it keeps
-the caller's rounding), the world box (it leaves MXCSR alone) and the relative placement (it ORs FTZ and DAZ into the
-caller's word; unwired, its hook keeps the guard) are each called inside `native_hook::fp::at_default`: the kernel runs at `0x1F80`, the word its proof had,
+the caller's rounding), the world box (it leaves MXCSR alone; unwired, its hook keeps the guard) and the relative
+placement (it ORs FTZ and DAZ into the caller's word; unwired, its hook keeps the guard) are each called inside `native_hook::fp::at_default`: the kernel runs at `0x1F80`, the word its proof had,
 and the caller's whole word is put back after, on the plain path and in check mode; check mode's lifted run stays
 outside it. Without it the world box answered calls in its flush boundary class that its spec says it declines (a
 product whose exact value lies just below the smallest normal flushes to zero under FTZ instead of rounding up to it,
@@ -173,8 +181,8 @@ patch mods"), and at run time (native-hook's README, "Patched code runs translat
   entry of each of the routines), or that makes a signature match a second place, is refused whole: the build
   leaves that patch file out (the Mods tab says "cannot be applied"), whatever `HOS_NATIVE_PHYSICS` is.
 - A patch that writes any other byte of a wired piece's code goes in, and that piece stands aside: each wired piece
-  names its code (`layout.rs`'s `*_CODE`: the routine, and for the world box the transform composition `f_8170341c`
-  its kernel absorbs; the lengths are the lift's function table's) and asks once, on its first call, whether a patch
+  names its code (`layout.rs`'s `*_CODE`: the routine and any routine its kernel absorbs; the lengths are the lift's
+  function table's) and asks once, on its first call, whether a patch
   of the build may write a byte of it (native-hook's `Stock`). Patched, or a build without `exefs_ranges.txt` (the
   host cannot tell), every call of that piece runs translated, in check mode too, counted as declined ("patched or
   unknown code"), before the hook reads any guest memory.
@@ -198,7 +206,7 @@ On the stand-in host, game-free: which callbacks the switch installs, what each 
 kernel on the same bytes (guest memory at 64 GB and just below 2^39), each hook's decline of an input outside the window
 with nothing written, an output in the game's image declined before any store, the float-mode gate, `HOS_AB`, flush to
 zero, a game thread's float control (each wired piece's answer and bytes at MXCSR `0x9FC0` as at `0x1F80`, the caller's
-word back, the world box's flush boundary class declined), a NaN the vertex box's or the relative placement's arithmetic
+word back, the unwired world box's flush boundary class declined by its hook), a NaN the vertex box's or the relative placement's arithmetic
 makes declined with nothing written (a NaN the vertex box carries through, and an infinity the placement makes,
 answered), the body box's QC and its frame, the frames' alignment and reach, the body box's unreadable block and its
 lookup over its writes, each wired piece over patched or unknown code (a patch of the last byte of its code, no ranges;

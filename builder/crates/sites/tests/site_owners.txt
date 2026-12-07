@@ -73,7 +73,6 @@ cloth.bonesEnd	core
 occ.raster	core
 occ.rasterEnd	core
 physics.vertexBox	core
-physics.worldBox	core
 physics.epaBox	core
 movie.frameCount	core
 render.sceneFormat	core

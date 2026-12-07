@@ -1,8 +1,8 @@
 # Native physics: routines of the narrow phase, the solver and the broadphase boxes
 
-Three routines of the game's physics run on host kernels behind `HOS_NATIVE_PHYSICS`: the box of a convex vertex set,
-an oriented box's world box and the box of the EPA's points. Five more kernels remain available for offline checks. Each kernel was written from a behavioural spec, and each hook answers
-a whole function and hands back only what a caller can see. The kernels are in `game/crates/physics/kernels/`.
+Two routines of the game's physics run on host kernels behind `HOS_NATIVE_PHYSICS`: the box of a convex vertex set and
+the box of the EPA's points. Six more kernels remain available for offline checks. Each kernel was written from a
+behavioural spec, and each hook answers a whole function and hands back only what a caller can see. The kernels are in `game/crates/physics/kernels/`.
 The crate's `build.rs` compiles them into the game's Rust. The hooks are in `game/crates/physics/src/`.
 
 ## The pieces
@@ -10,7 +10,7 @@ The crate's `build.rs` compiles them into the game's Rust. The hooks are in `gam
 | Piece (folder) | Game routine | Site | What the hook hands back |
 |---|---|---|---|
 | Vertex box (`vbox`) | f_81746440, whole | `physics.vertexBox` | the box (two corners of four singles) |
-| World box (`worldbox`) | f_81a040bc with the transform composition f_8170341c it calls, whole | `physics.worldBox` | the box |
+| World box (`worldbox`) | f_81a040bc with the transform composition f_8170341c it calls, whole | Unwired | the box |
 | Body box (`bodybox`) | f_817d9d80 with what it calls for the three common shape kinds, whole | Unwired | the body's 192 bytes as the routine leaves them, the stream records it appends and their blocks' headers, QC in FPSR when it saturates |
 | Contact (`contact`) | f_81779980, whole | Unwired | the solver record, the pair cache's rows, on one path the property record's flag byte |
 | EPA box (`epabox`) | f_8170a4e0, whole | `physics.epaBox` | the box |
@@ -30,6 +30,13 @@ interleaved rounds, medians, before the hook's own cost):
   bench), left unwired;
 - support: slower (20.07 against 19.74 ns a call, the kernel alone against `main` @ `fe0f4577d`'s lift, offline
   bench), left unwired.
+
+The production-hook timing against `main` @ `fe0f4577d` (main's object, the release callback with the float-control
+guard, every arm at the game thread's MXCSR for the case's FZ; three interleaved trials of 28 rounds, the same sign in
+every trial; medians) finds one more piece slower, the hook's own cost and the guard counted:
+
+- world box: slower (51.30 against 43.00 ns a call, the production hook against `main` @ `fe0f4577d`'s lift), left
+  unwired.
 
 Each piece has its own kernel and Rust module. The installed pieces also have rows in `lib.rs`'s `ENGINE` and
 `game/sites/sites.toml`. The tolerance test of three vectors (f_803be11c) was given a kit too; it measured slower
@@ -79,13 +86,10 @@ commit a page, and a word they cannot copy declines the call (the crate's README
 
 ## The hooks are hook sites
 
-[hooks.md](../hooks.md) defines the forms. The three native physics entry rows of `game/sites/sites.toml` say what each is
-and where it is in the supported build. Each signature is the routine's first reads of its arguments or of a cell the
-hook reads too (at most four words, each found once in the image). The vertex box's and the EPA box's guard is the
-initial bound's address being formed (two words: the page's, its page bits masked, and the low bits'). The world box's
-signature holds its read of the constants' cell (the address's low 12 bits); its guard is the cell's page being formed
-(its page bits masked) and the five words from there to that read, none of which writes the address's register. An
-ExeFS patch that changes any of those words is refused by the clash check, as for the other rows.
+[hooks.md](../hooks.md) defines the forms. The two native physics entry rows of `game/sites/sites.toml` say what each is
+and where it is in the supported build. Each signature is the routine's first reads of its arguments (at most four
+words, each found once in the image). The vertex box's and the EPA box's guard is the initial bound's address being
+formed (two words: the page's, its page bits masked, and the low bits'). An unwired piece has no row. An ExeFS patch that changes any of those words is refused by the clash check, as for the other rows.
 The callbacks in `src/layout.rs` name addresses from the supported build, and only that build installs them.
 With `HOS_NATIVE_PHYSICS=0`, the sites run lifted and each site still checks its flag.
 
@@ -194,7 +198,8 @@ either wording).
    583,126, all of their calls; Kakariko the same pattern. The contact set-up, still installed in that build, answered
    none of its calls, and its site was removed (see
    [Contact in play](../../../../game/crates/physics/README.md#contact-in-play)); the body box was off. The relative
-   placement was unwired after `main`'s #2235 (slower as a bare kernel, above).
+   placement was unwired after `main`'s #2235 (slower as a bare kernel, above), and the world box too (slower
+   through the production hook, above).
 4. **CPU in the game**: the merged build with `HOS_AB` flipping `HOS_NATIVE_PHYSICS` within one run, the frame rate
    capped at 60, the game process's CPU time split by A/B side, the child Market: **−0.17 %** with the switch on (mean
    of three runs, before `main`'s #2235), within what this method resolves (an A/A run varies by about ±1 %). Offline,

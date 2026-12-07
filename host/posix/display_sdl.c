@@ -1230,8 +1230,9 @@ void hos_display_loop(void) {
                     ui_held &= ~bit;
                     break;
                 }
-                case HOS_SDL_EV_MOUSE_WHEEL:   /* (the UI's over one of its windows, at the point the events had reached
-                                                    as it turned, not the cursor's now) */
+                case HOS_SDL_EV_MOUSE_WHEEL:   /* (the UI's over one of its windows, at the point it turned: the event's
+                                                    own where the SDL gives it, else the one the events had reached) */
+                    if (e.at) ptr_ev_x = e.x, ptr_ev_y = e.y;
                     if (ui_owns(ptr_ev_x, ptr_ev_y)) pointer_publish_at(ptr_ev_x, ptr_ev_y, 0, (int)(e.wheel * 120));
                     break;
                 case HOS_SDL_EV_MOUSE_MOTION:

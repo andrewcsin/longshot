@@ -89,7 +89,10 @@ def main():
     template = template.replace("/* ACTUAL_UP */", "void up(float x, float y, int button = 1) { HosSdlEvent e{};e.x=x;e.y=y;e.button=button; switch((int)HOS_SDL_EV_MOUSE_UP) {" + sdl[start:end] + "} }")
     start = end
     end = sdl.index("                case HOS_SDL_EV_MOUSE_MOTION:", start)
-    template = template.replace("/* ACTUAL_SDL_WHEEL */", "void wheel_ev(float notches) { HosSdlEvent e{};e.wheel=notches; switch((int)HOS_SDL_EV_MOUSE_WHEEL) {" + sdl[start:end] + "} }")
+    # (wheel_ev: an event with no point of its own (an SDL2 before 2.26); wheel_ev_at: one with it (SDL3))
+    template = template.replace("/* ACTUAL_SDL_WHEEL */", "void wheel_ev_with(HosSdlEvent e) { switch((int)HOS_SDL_EV_MOUSE_WHEEL) {" + sdl[start:end] + "} }\n"
+                                "void wheel_ev(float notches) { HosSdlEvent e{};e.wheel=notches;wheel_ev_with(e); }\n"
+                                "[[maybe_unused]] void wheel_ev_at(float notches, float x, float y) { HosSdlEvent e{};e.wheel=notches;e.x=x;e.y=y;e.at=1;wheel_ev_with(e); }")
     if "static void pointer_update(" not in sdl:
         template = template[:template.index("int main() {")] + "int main() { MkwVkPointer p{}; std::thread t([&] { int w, h; sdl::hos_mouse_pointer(&p); sdl::drawable_size(sdl::window, &w, &h); }); t.join(); }"
     # (#3226: the renderer passes the pointer's buttons on to the UI page masked by MKW_UI_BUTTONS, the side buttons' bits

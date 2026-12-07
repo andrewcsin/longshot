@@ -452,6 +452,11 @@ int main() {
     win::wheel_event_at(win::hwnd,MAKEWPARAM(0,120),MAKELPARAM(40,50));
     CHECK(win::hos_mouse_pointer(&out) && out.wheel==1);
     wheel=0;win::hos_mouse_game_pointer(&gx,&gy,&gw,&gh,&pressed,&wheel);CHECK(!wheel);
+    // (a move published before the read: the notch keeps the point it turned at, where the UI scrolls; the next read the
+    //  pointer's own)
+    win::wheel_event_at(win::hwnd,MAKEWPARAM(0,120),MAKELPARAM(40,50));win::pointer_update(win::hwnd,0,0);
+    CHECK(win::hos_mouse_pointer(&out) && out.wheel==1 && out.x==40 && out.y==50);
+    win::pointer_update(win::hwnd,0,0);CHECK(win::hos_mouse_pointer(&out) && !out.wheel && out.x==400 && out.y==300);
     win::cursor_x=40;win::cursor_y=50;   // (and the other way: turned over the game, the cursor on the window now)
     win::wheel_event_at(win::hwnd,MAKEWPARAM(0,120),MAKELPARAM(400,300));
     CHECK(!win::hos_mouse_pointer(&out) || !out.wheel);
@@ -510,6 +515,12 @@ int main() {
     CHECK(sdl::hos_mouse_pointer(&out) && out.wheel==1);
     sdl::ptr_ev_x=400;sdl::ptr_ev_y=300;sdl::x=40;sdl::y=50;sdl::wheel_ev(1);   // (turned off the window: not the UI's)
     CHECK(!sdl::hos_mouse_pointer(&out) || !out.wheel);
+    // (an event with its own point (SDL3, SDL2 2.26+): that point, the events' one before it and the cursor's now
+    //  elsewhere; and a move published before the read: the notch keeps it)
+    sdl::x=400;sdl::y=300;sdl::wheel_ev_at(1,40,50);
+    CHECK(sdl::ptr_ev_x==40 && sdl::ptr_ev_y==50);
+    sdl::pointer_update(0,0);
+    CHECK(sdl::hos_mouse_pointer(&out) && out.wheel==1 && out.x==40 && out.y==50);
     sdl::down(40,50,4);sdl::up(40,50,4);   // (a side button: its controls', and the camera takes the mouse, as before)
     CHECK(!sdl::hos_mouse_pointer(&out) || !out.pressed);
     CHECK(sdl::mouse_captured);

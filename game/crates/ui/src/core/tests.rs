@@ -1548,6 +1548,38 @@ fn the_output_tells_where_a_click_is_the_uis_its_windows_and_an_open_dropdown_no
 }
 
 #[test]
+fn a_window_holding_the_input_makes_every_click_the_uis_until_a_click_elsewhere_takes_its_focus_away() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W", "x": 100, "y": 100}],
+        ["style", 90, {"size": {"width": 300, "height": 40}}], ["create", 2, "Box", {"style": 90}],
+        ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+    u.tick(&Input::default());
+    let all = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
+    let w = u.core.window_frame((1, 1)).unwrap();
+    assert_eq!(u.core.output().hits, vec![w, all], "its frame and the whole picture while it has the input");
+    // (a click on the scene, away from it: the UI's, which takes the focus away; then only its frame)
+    let away = [w[2] + 200.0, w[3] + 200.0];
+    let at = |pressed: u32, released: u32| Input {
+        pointer: away,
+        pressed,
+        buttons: pressed,
+        released,
+        flags: flag::POINTER_IN,
+        ..Input::default()
+    };
+    u.tick(&at(button::LEFT, 0));
+    u.tick(&at(0, button::LEFT));
+    assert_eq!(u.core.output().hits, vec![w], "the focus gone: the camera's again outside the window");
+    // (a passInput window with the focus leaves the rest of the picture to the game)
+    let mut p = Ui::new();
+    p.commit(
+        json!([["create", 1, "Window", {"title": "P", "passInput": true}], ["mount", 1, "window", {"focus": true}]]),
+    );
+    p.tick(&Input::default());
+    assert_eq!(p.core.output().hits, vec![p.core.window_frame((1, 1)).unwrap()], "passInput: its frame alone");
+}
+
+#[test]
 fn a_tap_whose_press_and_release_come_in_one_tick_presses_a_button_once() {
     let mut u = Ui::new();
     window(&mut u);

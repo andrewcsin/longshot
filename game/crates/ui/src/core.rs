@@ -1799,6 +1799,15 @@ impl Core {
                 hits.push(f);
             }
         }
+        // (a window holding the input (its focus, not passInput): the whole picture, so a click that misses every window
+        //  still reaches the UI, which takes the focus away (left_press), and never the camera's capture; the host
+        //  hears this with the frame that gave the focus, not after the game frees the mouse)
+        if self
+            .window_focus
+            .is_some_and(|k| !self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).is_some_and(|n| n.props.pass_input))
+        {
+            hits.push([f32::MIN, f32::MIN, f32::MAX, f32::MAX]);
+        }
         let popup_root = self.widgets.popup.and_then(|pp| {
             let d = self.mods.get(&pp.key.0)?;
             Some((pp.key.0, d.root_of(pp.key.1)))

@@ -568,6 +568,7 @@ char *hos_clipboard_take(void) {
 }
 
 int nvn_output_preview_request(uint32_t width, uint32_t height);
+int nvn_program_bound(uint64_t serial);   /* (host/nvn_native.c) */
 #ifdef _WIN32
 static uintptr_t host_vulkan_loader_proc(void) {
     HMODULE loader = LoadLibraryExA("vulkan-1.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -673,6 +674,7 @@ static const MkwVkHost vk_host = {
     .game_fog_palette_next = game_fog_palette_next,   /* (version 95: fog palette load notifications, game/game.h) */
     .output_picture = host_output_picture,   /* (version 96, longshot) */
     .page_written = host_page_written,   /* (version 97, longshot: one page's write mark, for a read of a page under repair) */
+    .nvn_program_bound = nvn_program_bound,   /* (version 99, longshot: a released program's code kept while a recording binds it) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

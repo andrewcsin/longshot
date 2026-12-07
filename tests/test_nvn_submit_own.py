@@ -265,7 +265,7 @@ static uint64_t fx_end(nvn_cmd *o) {   /* (EndRecording's END and copy; the live
     put_hdr(cmd_alloc(o, 8), NOP_END, 8);
     o->hw_used -= 8;
     o->recording = 0;
-    return (uint64_t)(uintptr_t)flatten(host_rec.seg, (size_t)(host_rec.cur - host_rec.seg));
+    return (uint64_t)(uintptr_t)flatten(host_rec.seg, (size_t)(host_rec.cur - host_rec.seg), NULL, 0);
 }
 uint64_t fx_recording(void) {   /* (the game's: deferred texture binds of stage 1 and deferred uniform buffers of stage 1, two each) */
     Ctx c;
@@ -426,6 +426,7 @@ static std::mutex replay_mu;
 static int fx_erased;   // (program_released's: the program codes let go)
 static uint64_t fx_erased_serial;
 static void program_released(const nvn_prog *p) { fx_erased++, fx_erased_serial = p->serial; }
+static void program_kept_drop() {}   // (HOS_NVN_PROG_KEEP's kept code: tests/test_nvn_program_keep.py)
 struct State {
     nvn_prog prog{};
     bool has_prog = false;

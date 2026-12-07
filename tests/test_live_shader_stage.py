@@ -56,6 +56,7 @@ Code fake_parse(const uint8_t* ctl, const std::vector<uint8_t>& area) {
 @READERS@
 @LOWERER@
 @CODES@
+bool kept_codes(uint64_t, std::vector<SharedCode>&) { return false; }   // (HOS_NVN_PROG_KEEP's released programs: none here)
 @CODES_OF@
 std::function<void()> pending;
 void jobs_push(std::function<void()> work, bool, std::atomic<bool>*, std::function<void()>) {

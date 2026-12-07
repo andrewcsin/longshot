@@ -1468,7 +1468,7 @@ static void pool_put(void *b, unsigned cls) {
    object (guest memory). The object holds its slot's number; a slot names the object it belongs to, so a slot number
    that is not the object's own is not used: the object gets a new slot, as an object never initialized does. Slots are
    in chunks that are never freed, so a lookup needs no lock (a command buffer records on one thread at a time). */
-typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; } cmd_rec;
+typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; uint64_t *progs; uint32_t nprogs, cap_progs; } cmd_rec;   /* (progs: rec_prog) */
 #define CMD_CHUNK_BITS 10
 #define CMD_CHUNKS 4096u                     /* (4M command buffers at once) */
 static cmd_rec *volatile cmd_chunks[CMD_CHUNKS];
@@ -1505,12 +1505,15 @@ static cmd_rec *cmd_host(nvn_cmd *o) {
     return cmd_adopt(o);
 }
 static volatile LONG64 seg_bytes, seg_count;   /* (the command buffers' segments, for the recordings' log line) */
+static void rec_progs_let_go(cmd_rec *r);
 static void cmd_release(nvn_cmd *o) {   /* the object's slot and recording buffer back */
     cmd_rec *r = cmd_slot(o->slot);
     if (!r || r->owner != h2g(o)) {
         o->slot = 0;
         return;
     }
+    rec_progs_let_go(r);
+    free(r->progs);
     if (r->seg) {
         InterlockedAdd64(&seg_bytes, -(LONG64)(r->end - r->seg));
         InterlockedDecrement64(&seg_count);
@@ -1611,11 +1614,39 @@ static volatile LONG64 copy_bytes;
 /* (cls: its pool class; queued: the latest submission that replays it itself, which the replay must pass, 0 before its first;
    held (HOS_NVN_HOLD), HELD_MARK | the number of the flush that pushes it; from a submission's resolve to its mark, its token
    (SUBMIT_MARK | n): submit_handle, submitted) */
-typedef struct { uint64_t magic, bytes, cls, queued; } copy_prefix;
+typedef struct { uint64_t *progs; uint64_t nprogs, magic, bytes, cls, queued; } copy_prefix;   /* (progs: flatten's) */
 /* released copies wait until the replay passed every submit made before their release (the replay runs behind) */
 typedef struct { copy_prefix *p; uint64_t after; int own; } dead_copy;   /* (own: a copy submit_handle made, no game handle) */
 static dead_copy *dead;
 static size_t ndead, cap_dead;
+/* (longshot) HOS_NVN_PROG_KEEP: the program serials the live recordings bind. A program the game releases (nvnProgramSetShaders,
+   nvnProgramFinalize) while a recording binds it has its code kept by the renderer, read at the release (nvn_program_bound,
+   MkwVkHost's): that recording, replayed after the release, draws with the program's code as it was, not with what the game
+   has written in that memory since. A recording's serials: its command buffer's while it records (counted at the bind), then
+   its copy's, after its records (flatten), let go with the copy once the replay passed it (free_dead_copies). Counted by slot, serial %
+   PROG_SLOTS: serials are made in order, so two share a slot only 65536 serials apart, and then keep each other's code until
+   both are let go (ponytail: no map of serials; one if a run shows slots shared). HOS_NVN_PROG_KEEP=0 (or
+   HOS_NVN_PROG_COPY=0): none counted, no code kept, as before */
+#define PROG_SLOTS 65536u
+static int32_t prog_refs[PROG_SLOTS];
+int nvn_program_bound(uint64_t serial) { return serial && __atomic_load_n(&prog_refs[serial % PROG_SLOTS], __ATOMIC_ACQUIRE) > 0; }
+static void progs_count(const uint64_t *s, size_t n, int32_t d) {
+    for (size_t i = 0; i < n; i++) __atomic_add_fetch(&prog_refs[s[i] % PROG_SLOTS], d, __ATOMIC_ACQ_REL);
+}
+static void rec_prog(cmd_rec *r, uint64_t serial) {   /* (a bind recorded: its serial, once among the recording's last 16) */
+    for (uint32_t i = r->nprogs; i && r->nprogs - i < 16; i--)
+        if (r->progs[i - 1] == serial) return;
+    if (r->nprogs == r->cap_progs) {
+        r->cap_progs = r->cap_progs ? r->cap_progs * 2 : 16;
+        r->progs = (uint64_t *)hos_xrealloc(r->progs, r->cap_progs * sizeof *r->progs, "native NVN: recordings' programs");
+    }
+    r->progs[r->nprogs++] = serial;
+    progs_count(&serial, 1, 1);
+}
+static void rec_progs_let_go(cmd_rec *r) {   /* (a recording begun again before its end, or the command buffer's slot back) */
+    progs_count(r->progs, r->nprogs, -1);
+    r->nprogs = 0;
+}
 /* (longshot) The live handles, a host set (open addressing, copy_lock held): a handle the game passes back is a host
    address, so it is used only when it is in the set, never on what the memory at that address holds. */
 static uint64_t *live_handles;
@@ -1696,7 +1727,8 @@ static void free_dead_copies(int own_only) {   /* (copy_lock held; own_only: sub
         const uint64_t mark = dead[i].own ? 0 : mark_position(__atomic_load_n(&dead[i].p->queued, __ATOMIC_ACQUIRE));
         const uint64_t at = mark > dead[i].after ? mark : dead[i].after;
         if (at <= done && (dead[i].own || !own_only)) {
-            InterlockedAdd64(&copy_bytes, -(LONG64)dead[i].p->bytes);
+            InterlockedAdd64(&copy_bytes, -(LONG64)(dead[i].p->bytes + dead[i].p->nprogs * 8));
+            progs_count(dead[i].p->progs, dead[i].p->nprogs, -1);
             pool_put(dead[i].p, (unsigned)dead[i].p->cls);
             dead[i] = dead[--ndead];
         } else {
@@ -1821,24 +1853,34 @@ NV(nvnCommandBufferBeginRecording) {
     o->recording = 1;
     cmd_rec *r = cmd_host(o);
     r->cur = r->seg;
+    rec_progs_let_go(r);   /* (a recording begun again before its end: its binds' serials) */
     o->rec_start = o->cmd_used;
     uint8_t *p = cmd_alloc(o, 8);
     put_hdr(p, NOP_BEGIN, 8);
     o->hw_used -= 8;   /* BEGIN / END have no hardware equivalent */
     o->hw_start = o->hw_used;
 }
-/* the recording, BEGIN to END, is contiguous in the command buffer's segment: one copy of it */
-static uint8_t *flatten(const uint8_t *p, size_t n) {
+/* the recording, BEGIN to END, is contiguous in the command buffer's segment: one copy of it, and after it the serials of the
+   programs it binds (HOS_NVN_PROG_KEEP; counted by the caller) */
+static uint8_t *flatten(const uint8_t *p, size_t n, const uint64_t *progs, size_t nprogs) {
     unsigned cls;
-    uint8_t *out = (uint8_t *)pool_get(sizeof(copy_prefix) + n, &cls, "native NVN: recording copy");
+    uint8_t *out = (uint8_t *)pool_get(sizeof(copy_prefix) + n + nprogs * 8, &cls, "native NVN: recording copy");
     memcpy(out + sizeof(copy_prefix), p, n);
     copy_prefix *pre = (copy_prefix *)out;
+    pre->progs = (uint64_t *)(out + sizeof(copy_prefix) + n);   /* (n: whole records, 8-byte aligned) */
+    pre->nprogs = nprogs;
+    if (nprogs) memcpy(pre->progs, progs, nprogs * 8);
     pre->cls = cls;
     pre->magic = COPY_MAGIC;
     pre->bytes = sizeof(copy_prefix) + n;
     pre->queued = 0;
-    InterlockedAdd64(&copy_bytes, (LONG64)pre->bytes);
+    InterlockedAdd64(&copy_bytes, (LONG64)(pre->bytes + nprogs * 8));
     return out + sizeof(copy_prefix);
+}
+static uint8_t *recording_copy(cmd_rec *r) {   /* (EndRecording's: its serials, counted at the binds, are the copy's now) */
+    uint8_t *copy = flatten(r->seg, (size_t)(r->cur - r->seg), r->progs, r->nprogs);
+    r->nprogs = 0;
+    return copy;
 }
 /* (the watches below) the guest's call chain, by frame pointers: "lr < caller < ..." */
 static void guest_chain(Ctx *c, char *b, size_t cap) {
@@ -1870,8 +1912,7 @@ NV(nvnCommandBufferEndRecording) {
     put_hdr(p, NOP_END, 8);
     o->hw_used -= 8;
     o->recording = 0;
-    const cmd_rec *r = cmd_host(o);
-    uint8_t *copy = flatten(r->seg, (size_t)(r->cur - r->seg));
+    uint8_t *copy = recording_copy(cmd_host(o));
     /* the copy is tied to the control memory position the console driver's descriptor would take */
     const uint64_t at = o->ctl + (o->ctl_used < o->ctl_size ? o->ctl_used : 0);
     o->ctl_used += 64;
@@ -1948,6 +1989,7 @@ static void inline_recording(nvn_cmd *o, uint64_t h) {
     cmd_rec *r = cmd_host(o);
     cmd_reserve_rec(r, n);
     memcpy(r->cur, (const uint8_t *)(uintptr_t)h + 8, n);
+    for (uint64_t i = 0; i < pre->nprogs; i++) rec_prog(r, pre->progs[i]);   /* (its program binds are the caller's now) */
     size_t hw = n;   /* (longshot) a program bind's record carries the program: charged as its pointer record, as at the bind */
     for (size_t at = 0; at + 8 <= n;) {
         nvn_op_hdr hd;
@@ -2230,6 +2272,10 @@ NV(nvnCommandBufferBindProgram) {
         r->b.stages = I(2);
         memcpy(&r->prog, r->b.prog, sizeof r->prog);
         hw_fix(o, 8 + sizeof(nvn_p_bind_program));
+        static int keep_seen = -1;   /* (HOS_NVN_PROG_KEEP: the serial counted while the recording lives, rec_prog) */
+        int keep_on = __atomic_load_n(&keep_seen, __ATOMIC_RELAXED);
+        if (keep_on < 0) __atomic_store_n(&keep_seen, keep_on = env_on_or("HOS_NVN_PROG_KEEP", 1), __ATOMIC_RELAXED);
+        if (keep_on && r->prog.serial) rec_prog(cmd_host(o), r->prog.serial);
         return;
     }
     nvn_p_bind_program *r = REC(o, NOP_BIND_PROGRAM, nvn_p_bind_program);
@@ -2796,7 +2842,8 @@ static uint64_t submit_resolve(uint64_t h, uint64_t tok, int *made, uint64_t don
         *made = 2;
         return h;
     }
-    uint8_t *copy = flatten(p, (size_t)pre->bytes - sizeof *pre);
+    uint8_t *copy = flatten(p, (size_t)pre->bytes - sizeof *pre, pre->progs, pre->nprogs);
+    progs_count(pre->progs, pre->nprogs, 1);   /* (the copy binds them too: it may outlive its recording) */
     resolve_deferred(copy, 1);
     *made = 1;
     return (uint64_t)(uintptr_t)copy;

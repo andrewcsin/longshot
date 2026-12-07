@@ -1466,6 +1466,7 @@ void release_rebound() {
     for (auto it = rebound.begin(); it != rebound.end();)
         if (bound_now(it->first)) ++it;
         else program_released(&it->second), it = rebound.erase(it);
+    program_kept_drop();   // (and the released programs' code no live recording binds any more: program_keep)
 }
 template <class T>
 T payload(const uint8_t* a, uint32_t bytes) {
@@ -9740,6 +9741,7 @@ void texture_released_of(const nvn_tex* t) {
 }
 void program_released_locked(const nvn_prog* p) {
     if (!p) return;
+    program_keep(p);   // (its code while a live recording binds it, read before the game can write its memory again)
     programs_freed(p);   // (the program's life: the game's call, now; the replay's part follows in order below)
     if (!async_on()) {
         if (sync_waits_on() && blocked_n.load()) {   // (as texture releases, on held_mu)

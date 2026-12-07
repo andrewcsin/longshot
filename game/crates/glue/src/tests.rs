@@ -395,6 +395,104 @@ fn end_counts_live_and_finished_workers_once() {
     assert_eq!(with("matrix-quat: calls 1, answered 0, declined 1"), 1);
 }
 
+/// The float control (MXCSR) the spied quaternion kernel was entered at, and the real kernel it calls.
+#[cfg(target_arch = "x86_64")]
+mod float_control {
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static ENTRY: Cell<Option<u32>> = const { Cell::new(None) };
+        pub(super) static REAL: Cell<Option<crate::leaves::QuatKernel>> = const { Cell::new(None) };
+    }
+
+    pub(super) unsafe extern "C" fn spy(matrix: *const u8, out: *mut u8, fz: i32, fpsr: *mut u32) -> i32 {
+        ENTRY.set(Some(native_hook::fp::mxcsr()));
+        // SAFETY: the hook's own arguments, passed on to the real kernel.
+        unsafe { REAL.get().expect("the real kernel")(matrix, out, fz, fpsr) }
+    }
+}
+
+/// A game thread's MXCSR under FZ since #2235 (FTZ and DAZ), with two sticky flags raised.
+#[cfg(target_arch = "x86_64")]
+const GAME_THREAD: u32 = 0x9FC0 | 0x21;
+
+/// Runs `site` on a fresh `make()` context with the thread's MXCSR at `word`: the answer, the output bytes, the word
+/// the thread had after the hook, and the control word the quaternion kernel was entered at (if it ran).
+#[cfg(target_arch = "x86_64")]
+fn at_word(site: &str, word: u32, make: impl Fn() -> Ctx) -> (i32, Vec<u8>, u32, Option<u32>) {
+    use native_hook::fp::{mxcsr, set_mxcsr};
+    fake::write(OUT, &[0xa5; BOX_BYTES]);
+    let mut ctx = make();
+    float_control::ENTRY.set(None);
+    let start = mxcsr();
+    // SAFETY: valid words; the test thread's own word is put back below.
+    unsafe { set_mxcsr(word) };
+    let answer = run(site, &mut ctx);
+    let after = mxcsr();
+    // SAFETY: the word the test thread had.
+    unsafe { set_mxcsr(start) };
+    (answer, fake::read(OUT, BOX_BYTES), after, float_control::ENTRY.get().map(|w| w & !0x3F))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_game_threads_float_control_gives_the_kernels_answer_at_the_default() {
+    use native_hook::fp::DEFAULT;
+    let _lock = setup("1");
+    map();
+    float_control::REAL.set(Some(leaves::QUAT.get()));
+    let original = leaves::QUAT.replace(float_control::spy);
+    // populated_box_uses_both_pairs_from_the_vector_table's box (FZ on), and the half turn of
+    // both_matrix_entries_and_qs_point_apply_a_half_turn (FZ off, and on)
+    fake::write(HEAP + 0x150, &bytes([0.25, 0.75, 0.375]));
+    fake::write(HEAP + 0x50, &bytes([1.0, 2.0, 4.0]));
+    fake::write(TRANSFORM, &bytes(IDENTITY.into_iter().chain([10.0, 20.0, 30.0, 40.0, 1.0, 2.0, 3.0])));
+    fake::write(INPUT, &bytes([-2.0, -4.0, -6.0, 0.0, 4.0, 8.0, 12.0, 0.0]));
+    let boxed = at_word("glue.boxTransform", DEFAULT, || context([TRANSFORM, INPUT, OUT], true));
+    assert_eq!(boxed.1, bytes([9.0, 14.0, 29.0, 41.0, 14.0, 36.0, 40.0, 45.0]));
+    let game = at_word("glue.boxTransform", GAME_THREAD, || context([TRANSFORM, INPUT, OUT], true));
+    assert_eq!((game.0, &game.1), (boxed.0, &boxed.1), "the box at a game thread's word");
+    assert_eq!(game.2, GAME_THREAD, "the caller's word back after the box");
+
+    fake::write(TRANSFORM, &bytes([-1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
+    for fz in [false, true] {
+        let quat = at_word("glue.matrixQuat", DEFAULT, || context([OUT, TRANSFORM, 0], fz));
+        assert_eq!((quat.0, &quat.1[..VECTOR_BYTES]), (1, &bytes([0.0, 0.0, 1.0, 0.0])[..]));
+        let game = at_word("glue.matrixQuat", GAME_THREAD, || context([OUT, TRANSFORM, 0], fz));
+        assert_eq!((game.0, &game.1), (quat.0, &quat.1), "the quaternion at a game thread's word, FZ {fz}");
+        assert_eq!(game.2, GAME_THREAD, "the caller's word back after the quaternion");
+        assert_eq!(game.3, Some(DEFAULT), "the kernel entered at the default control word");
+    }
+    leaves::QUAT.set(original);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn check_mode_predicts_at_the_default_and_runs_the_lift_at_the_game_threads_word() {
+    use native_hook::fp::{DEFAULT, mxcsr};
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static LIFTED: AtomicU32 = AtomicU32::new(0);
+    let _lock = setup("check");
+    map();
+    float_control::REAL.set(Some(leaves::QUAT.get()));
+    let original = leaves::QUAT.replace(float_control::spy);
+    fake::write(TRANSFORM, &bytes(IDENTITY));
+    fake::add_function(MATRIX_QUAT, |args| {
+        LIFTED.store(mxcsr(), Relaxed);
+        fake::write(args[0], &bytes(UNIT_QUAT));
+        CallResult { x0: args[0], ..CallResult::default() }
+    });
+    let checked = at_word("glue.matrixQuat", GAME_THREAD, || context([OUT, TRANSFORM, 0], true));
+    leaves::QUAT.set(original);
+    assert_eq!((checked.0, &checked.1[..VECTOR_BYTES]), (1, &bytes(UNIT_QUAT)[..]));
+    assert_eq!(checked.3, Some(DEFAULT), "the prediction's kernel entered at the default control word");
+    assert_eq!(LIFTED.load(Relaxed) & !0x3F, GAME_THREAD & !0x3F, "the lifted run at the game thread's word");
+    assert_eq!(checked.2, GAME_THREAD, "the caller's word back");
+    end();
+    let lines = fake::log_lines().into_iter().map(|(_, line)| line).collect::<Vec<_>>().join("\n");
+    assert!(lines.contains("compared 1, mismatches 0"), "{lines}");
+}
+
 mod damping_tests {
     use super::*;
     use crate::{damping, layout::damping::*};

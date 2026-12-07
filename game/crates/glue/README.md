@@ -31,6 +31,13 @@ box is copied without it. The point adapter reads the pointer on each call, as i
 Both decline before writing if the pointer is unavailable. The kernel receives live input and output pointers, preserving
 aliasing and store order. Check mode retains its output scratch and overlap handling.
 
+**Float control.** The hooks answer only with FPCR at its default but FZ, and give the kernel FZ as the guest thread
+has it. The leaves' kernels leave the host's float control (MXCSR) as they find it, and since `main`'s #2235 a game
+thread's MXCSR has FTZ and DAZ set while the guest runs with FZ (`0x9FC0`). So each kernel call, on the plain path and
+in check mode's prediction, runs inside `native_hook::fp::at_default`: at the default word `0x1F80`, the word the
+offline proofs entered the kernels at, with the caller's whole word put back after. Check mode's lifted run stays
+outside it and runs as the game does.
+
 **Reads.** On a call it answers, a hook reads guest memory only on pages the game's routine also reads on that call (or
 in the game image, which is always committed), so it cannot commit memory or fault where the routine would not, and its
 writes match the routine's byte for byte. The geometry hooks keep to the bytes: the re-proof's read audit (2026-12-06,

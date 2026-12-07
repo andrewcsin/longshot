@@ -48,7 +48,7 @@ impl Leaf {
     }
 }
 
-type QuatKernel = unsafe extern "C" fn(*const u8, *mut u8, i32, *mut u32) -> i32;
+pub(crate) type QuatKernel = unsafe extern "C" fn(*const u8, *mut u8, i32, *mut u32) -> i32;
 
 unsafe extern "C" {
     #[link_name = "glue_aabb_80825860"]
@@ -272,9 +272,12 @@ impl Call {
     fn run(&self, out: *mut u8, bounds_copy: Option<*const u8>) -> Result<(), Decline> {
         // The lift leaves the cumulative flags alone. The value for the kernel is separate from guest FPSR.
         let mut fpsr = FPSR_FLAGS;
+        // The kernels leave MXCSR alone, so each runs at the default word its proof entered it at, not the game
+        // thread's (FTZ and DAZ set while the guest has FZ, #2235); the caller's word comes back after. One guard a
+        // call: each entry is one kernel call. Check mode's prediction runs here too; its lifted run does not.
         // SAFETY: all guest pointers were resolved for the sizes in the kernel interface. The check path
         // gives the same sizes in its scratch and preserves box/output aliasing.
-        let done = unsafe {
+        let done = native_hook::fp::at_default(|| unsafe {
             match self.input {
                 Input::Box { transform, bounds, half, bias, .. } => {
                     transform_box(transform, bounds_copy.unwrap_or(bounds), out, half, bias, self.fz, &raw mut fpsr)
@@ -284,7 +287,7 @@ impl Call {
                     transform_point(transform, point, out, half, self.fz, &raw mut fpsr)
                 }
             }
-        };
+        });
         if done == 1 { Ok(()) } else { Err(Decline::Kernel) }
     }
 

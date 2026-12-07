@@ -8,8 +8,12 @@ again; a 16 GB laptop (RTX 3060, CachyOS) ran out of memory before the title on 
 create that wait seconds). Checked here: the lacked marker is not followed where the RAM has no room for start (ram_budget.h: 16 GB, 20 GB, 24 GB
 with no start measured) and is followed with room (32 GB) or where the RAM is not known; the waits' marker (an RX 580 with
 16 GB, where start makes the game playable) is followed once with no start measured, and that start leaves its mark
-(longshot_load_start_cost.txt): one that died is create from then on, one measured is followed where it fits; no marker
-is create; RX_VK_LOAD wins over all of them.
+(longshot_load_start_cost.txt): one that died is create from then on where the RAM has no room for start, one measured is
+followed where it fits; on Windows (the page file, no OOM killer) the waits' marker is followed on any RAM and not braked;
+no marker is create; RX_VK_LOAD wins over all of them; a --prepare-shaders run leaves the marker aside and measures
+nothing. The brake too (programs_start_over, programs_start_brake, programs_start_measure, with the private memory a
+stand-in): past the RAM's room it stays braked, and writes what start would have taken; precompile_run's use of it is
+checked in its source.
 
 Run: python -I tests/test_load_marker_small_ram.py [--cxx g++]
 """
@@ -68,12 +72,12 @@ void logf(const char* fmt, ...) {
 }
 std::atomic<int> load_mode{-1};
 std::atomic<bool> struck_last_session{false};
-static uint32_t start_room_mb = 0;   // (vk_programs.cpp: programs_start_over's room, for a start the marker took)
-static bool start_by_marker = false;
-static std::atomic<bool> start_open{false};   // (vk_programs.cpp: programs_start_closed's)
-static uint32_t start_cost_found = load_default::kCostNone;
+// (the PC: Windows or Linux, and the process's private memory as programs_start_over reads it)
+static bool on_windows = false;
+static uint64_t g_private_mb = 0;
+uint64_t private_mb() { return g_private_mb; }
 bool precompile_wanted() { return true; }
-bool programs_load_at_create() { return true; }
+bool programs_load_at_create() { return load_mode.load() == 1; }
 struct { std::atomic<long long> load_pipes_cold{0}, load_computes_cold{0}; } census;
 """
 
@@ -89,6 +93,7 @@ static bool start_with(const char* marker, uint32_t ram_mb, const char* env, lon
     if (marker && !std::strcmp(marker, "waits")) load_default::marker_write(g_marker, 1300, 2600);
     g_ram_mb = ram_mb;
     g_log.clear();
+    start_by_marker = false, start_room_mb = 0;   // (one decision a process; here one each call)
     if (env) setenv_portable("RX_VK_LOAD", env); else unsetenv_portable("RX_VK_LOAD");
     programs_load_decide(true);
     return load_mode.load() == 1;   // (create)
@@ -136,11 +141,101 @@ int main(int argc, char** argv) {
     // that start died before the title (a 16 GB laptop ran out of memory): the next is create, and says why
     CHECK(start_with("waits", 16384, nullptr, 0), "the waits' marker followed again after a start that died");
     CHECK(g_log.find("did not reach the title") != std::string::npos, "the start that died not logged");
-    CHECK(start_with("waits", 65536, nullptr, 0), "the waits' marker followed after a start that died, on 64 GB");
+    // ... but where the RAM has room for start (kStartMb), a start that died there was not short of memory (a driver's
+    // crash, a power cut): followed again (the review of #3370), as where the RAM is not known
+    CHECK(!start_with("waits", 65536, nullptr, 0), "a start that died on 64 GB: the marker never followed again");
+    CHECK(!start_with("lacked", 32768, nullptr, 0), "a start that died on 32 GB: the lacked marker never followed again");
+    CHECK(!start_with("waits", 0, nullptr, 0), "a start that died, the RAM not known: the marker never followed again");
+    CHECK(start_with("lacked", 24576, nullptr, 0), "a start that died on 24 GB (no room for kStartMb) followed again");
     // measured: where it fits
     CHECK(!start_with("waits", 16384, nullptr, 900), "a small measured start not followed on 16 GB");
     CHECK(start_with("waits", 16384, nullptr, 11700), "an 11.7 GB start followed on 16 GB");
     CHECK(!start_with("waits", 65536, nullptr), "the waits' marker not followed on 64 GB");
+    // Windows (the review of #3370): a start past the RAM spills into the page file, where Linux's OOM killer ends the
+    // process (an RX 6600 with 16 GB held 19 GB of private memory at the title, and played). The waits' marker (an RX 580
+    // with 16 GB, whose loads at create wait seconds) is followed there on any RAM, a cost measured or not, and not braked
+    on_windows = true;
+    CHECK(!start_with("waits", 16279, nullptr, 920), "Windows, 16 GB: the waits' marker not followed after a braked start");
+    CHECK(!start_by_marker, "Windows: a start the waits' marker took is braked at the RAM's room");
+    CHECK(!start_with("waits", 16279, nullptr, 0), "Windows, 16 GB: the waits' marker not followed after a start that died");
+    CHECK(!start_with("waits", 16279, nullptr), "Windows, 16 GB: the waits' marker not followed with no start measured");
+    CHECK(!start_by_marker, "Windows: a first start the waits' marker took is braked");
+    // ... the lacked marker (a settings change; an Arc A750 at 16 GB stayed minutes on its start-up screen) as on Linux
+    CHECK(start_with("lacked", 16279, nullptr), "Windows, 16 GB: the lacked marker followed with no room");
+    CHECK(!start_with("lacked", 32768, nullptr) && start_by_marker && start_room_mb == 17408,
+          "Windows, 32 GB: a start the lacked marker took is not braked at the RAM's room");
+    on_windows = false;
+    CHECK(start_with("waits", 16279, nullptr, 920), "Linux, 16 GB: the waits' marker followed after a braked start");
+    // the brake (programs_start_over, programs_start_brake; precompile_run stops its loads on them): a first start the waits'
+    // marker took on 16 GB, 1024 MB of room
+    CHECK(!start_with("waits", 16384, nullptr) && start_by_marker && start_room_mb == 1024, "the brake not armed");
+    g_private_mb = 2000;
+    programs_start_measure(true);
+    g_private_mb = 3024;
+    CHECK(!programs_start_over(), "braked at the room, not past it");
+    g_private_mb = 3025;
+    CHECK(programs_start_over(), "not braked past the RAM's room");
+    // once past it, past it: memory let go after the stop (a large temporary buffer freed as the loading threads join) must
+    // not make precompile_run take a stopped load for a whole one (the review of #3370)
+    g_private_mb = 2900;
+    CHECK(programs_start_over(), "the brake let go when private memory fell back under the room");
+    programs_start_brake();
+    // (what start would have taken is more than the room: at least room + 1, whatever the private memory says now)
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == 1025, "the brake's cost not room + 1");
+    programs_start_closed();
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == 1025, "a close after the brake undid it");
+    programs_start_measure(false);   // (the title, pipeline_cache_play: the braked start already wrote its cost)
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == 1025, "the title overwrote the brake's cost");
+    // ... a new start begins with nothing past the room
+    CHECK(!start_with("waits", 16384, nullptr), "the brake not armed again");
+    g_private_mb = 2000;
+    programs_start_measure(true);
+    CHECK(!programs_start_over(), "a new start begun past the room");
+    g_private_mb = 9000;
+    CHECK(programs_start_over(), "not braked past the RAM's room");
+    programs_start_brake();
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == 7000, "the brake's cost not what it took");
+    // a start that reaches the title writes what its loads took (at least 1 MB)
+    CHECK(!start_with("waits", 65536, nullptr), "the waits' marker not followed on 64 GB");
+    g_private_mb = 2000;
+    programs_start_measure(true);
+    g_private_mb = 14000;
+    CHECK(!programs_start_over(), "braked inside 50 GB of room");
+    programs_start_measure(false);
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == 12000, "the start's cost not measured");
+    programs_start_closed();
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == 12000, "a close after the title undid it");
+    CHECK(!start_with("waits", 65536, nullptr), "the waits' marker not followed on 64 GB");
+    g_private_mb = 2000;
+    programs_start_measure(true);
+    g_private_mb = 1900;
+    programs_start_measure(false);
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == 1, "a start that let memory go not 1 MB");
+    // create measures nothing
+    CHECK(start_with(nullptr, 16384, nullptr), "no marker: not create");
+    programs_start_measure(true);
+    g_private_mb = 9000;
+    programs_start_measure(false);
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == load_default::kCostNone,
+          "create wrote a start's cost");
+    // a --prepare-shaders run (LONGSHOT_PREPARE_ONLY) with the marker there, which it removes (state_list_prepare): the
+    // marker left aside, as the preparation's own process is in precompile_run. Taken, it braked the preparation's own loads
+    // at the RAM's room and published an unfinished cache (the review of #3370)
+    setenv_portable("LONGSHOT_PREPARE_ONLY", "1");
+    CHECK(start_with("waits", 16384, nullptr), "a preparation took the waits' marker");
+    CHECK(!start_by_marker, "a preparation braked at the RAM's room");
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == load_default::kCostNone,
+          "a preparation marked a start before the title");
+    CHECK(start_with("lacked", 65536, nullptr), "a preparation took the lacked marker");
+    // ... and with RX_VK_LOAD=start, its loads are not a start's: nothing measured
+    CHECK(!start_with(nullptr, 16384, "start"), "RX_VK_LOAD=start lost in a preparation");
+    g_private_mb = 2000;
+    programs_start_measure(true);
+    g_private_mb = 15000;
+    programs_start_measure(false);
+    CHECK(load_default::start_cost_read(load_default::start_cost_path(g_marker)) == load_default::kCostNone,
+          "a preparation's loads measured as a start's cost");
+    unsetenv_portable("LONGSHOT_PREPARE_ONLY");
     // the switch's start leaves no mark of its own
     CHECK(!start_with(nullptr, 16384, "start") &&
               load_default::start_cost_read(load_default::start_cost_path(g_marker)) == load_default::kCostNone,
@@ -192,6 +287,22 @@ def main():
     # (the lacked marker's log line says what the next start does on this PC's RAM, not start mode on every PC)
     note = block(progs, "void programs_frames_note() {")
     closed = block(progs, "void programs_start_closed() {")
+    # (the brake: its state, and what precompile_run asks of it, with private_mb a stand-in)
+    start_state = between(progs, "std::atomic<uint64_t> start_before_mb{0};", "}   // namespace")
+    brake = "\n".join(block(progs, m) for m in ("bool programs_start_over() {", "void programs_start_brake() {",
+                                                "void programs_start_measure(bool begin) {"))
+    run = block((ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8"),
+                "void precompile_run(void (*progress)(size_t done, size_t total)) {")
+    # (precompile_run on the brake: the program read stops on it, no pipeline is taken after it, and a braked start writes
+    # its cost and never says the notes were built whole, which would let create trust an unfinished cache)
+    for need in ["}, plan.all, true, programs_start_over);", "bool braked = programs_start_over();",
+                 "if (next.load() < total) next.store(total);", "if (braked) brake();",
+                 "if (!braked && programs_start_over()) braked = true, brake();", "if (braked) programs_start_brake();",
+                 "if (!gone_on && !braked && !prepare_stopped()) driver_env_note();",
+                 "if (!gone_on && !braked && !prepare_stopped()) precompile_built_write(",
+                 "if (!gone_on && !braked && !prepare_stopped() && (saved || pcache_in_file())) precompile_built_whole();"]:
+        if need not in run:
+            raise SystemExit("precompile_run does not brake a start that outgrew the RAM's room as it did: %r" % need)
     main_src = (ROOT / "gpu/vk/vk_main.cpp").read_text(encoding="utf-8")
     if "programs_start_closed();" not in block(main_src, "void mkwvk_close_asked(void) {"):
         raise SystemExit("mkwvk_close_asked does not tell a start closed before the title from one that died")
@@ -199,7 +310,8 @@ def main():
         raise SystemExit("programs_frames_note tells every PC its next start loads every listed program before the title")
     with tempfile.TemporaryDirectory(prefix="load-marker-ram-") as tmp:
         src = Path(tmp) / "decide.cpp"
-        src.write_text(PRELUDE + PORTABLE_ENV + decide + "\n" + closed + "\n" + state + wait + "\n" + note + "\n" + MAIN, encoding="utf-8")
+        src.write_text(PRELUDE + PORTABLE_ENV + start_state + decide + "\n" + closed + "\n" + brake + "\n" + state + wait + "\n" +
+                       note + "\n" + MAIN, encoding="utf-8")
         exe = Path(tmp) / "decide"
         subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
                         "-D_CRT_SECURE_NO_WARNINGS", "-I", str(ROOT / "gpu/vk"), str(src), "-o", str(exe)], check=True)

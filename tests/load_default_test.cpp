@@ -108,9 +108,11 @@ int main(int argc, char** argv) {
         CHECK(marker_counts(Marker::kWaits, 16384) && marker_counts(Marker::kWaits, 8192) && marker_counts(Marker::kWaits, 0));
         CHECK(!choose(nullptr, false, marker_counts(Marker::kWaits, 16384)).create);
         for (const Marker m : {Marker::kLacked, Marker::kWaits}) {
-            // a start that died before the title (a 16 GB laptop out of memory): never again, on any RAM
-            CHECK(!marker_counts(m, 16384, load_default::kCostDied) && !marker_counts(m, 65536, load_default::kCostDied) &&
-                  !marker_counts(m, 0, load_default::kCostDied));
+            // a start that died before the title (a 16 GB laptop out of memory): never again where the RAM has no room for
+            // kStartMb; where it has (32 GB and up), or is not known, that death was not memory's, and the marker counts
+            CHECK(!marker_counts(m, 16384, load_default::kCostDied) && !marker_counts(m, 24576, load_default::kCostDied));
+            CHECK(marker_counts(m, 32768, load_default::kCostDied) && marker_counts(m, 65536, load_default::kCostDied) &&
+                  marker_counts(m, 0, load_default::kCostDied));
             // measured: where it fits (900 MB on 16 GB; the RTX 5080's 11.7 GB on 32 GB, not 24)
             CHECK(marker_counts(m, 16384, 900) && !marker_counts(m, 15832, 26000));
             CHECK(marker_counts(m, 32768, 11700) && !marker_counts(m, 24576, 11700));

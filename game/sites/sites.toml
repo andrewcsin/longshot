@@ -766,6 +766,56 @@ builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c } 
 # locations' tables below (game/crates/game-core/src/locations.rs). With RX_VK_ENGINE unset no callback is installed
 # on any of them: every site runs the lifted body. E0 ports no function: none yet.
 
+# E1 ("compute"): compute display-list lifecycle and deferred-queue submit (`game_gfx::compute::life`).
+[[site]]
+name = "compute.begin"
+engine = "game_compute_begin"
+doc = "Begin recording a display list on queue 1..5 (F96); engine lists store the F96 CB header and track their slot"
+at = "body"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:dstDl", "x1:ptr:srcDl", "w2:u32:queue", "w3:u32:flags", "w4:i32:sortKey"]
+signature_offset = 0x24
+signature = "b00231e8 aa0003f3 f946b108 f940011a 71000c5f 54003420"
+builds.e0f3ccfa = { fn = "f_806650d0" }
+
+[[site]]
+name = "compute.end"
+engine = "game_compute_end"
+doc = "End recording a display list (F96) and submit immediate queues 3/5 or defer queues 1/2/4 on engine lists"
+at = "body"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:dl"]
+signature_offset = 0x20
+signature = "d12003ff 39460816 f940bc08 aa0003f3 b4001d88 b00241d8"
+builds.e0f3ccfa = { fn = "f_806668b0" }
+
+[[site]]
+name = "compute.endDeferred"
+engine = "game_compute_endDeferred"
+doc = "End a display list on the deferred/sub-framework path and submit immediate queues 3/5 or defer queues 1/2/4 on engine lists"
+at = "entry"
+can_return = true
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:gSub", "x1:ptr:dl", "w2:u32:queue", "w3:i32:slotOff", "w4:u32:immediate"]
+signature_offset = 0x20
+signature = "d12003ff f9412819 2a0403f6 2a0203f5 aa0103f4 aa0003f3"
+builds.e0f3ccfa = { fn = "f_8007de00" }
+
+[[site]]
+name = "compute.submitDeferred"
+engine = "game_compute_submitDeferred"
+doc = "Submit deferred command handles at nvnQueueSubmitCommands; engine-owned tagged handles are submitted via Backend::list_submit"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x0:ptr:queue", "w1:u32:count", "x2:ptr:handles", "x8:ptr:submitFn"]
+signature_offset = 0x3dc
+signature = "912003e2 aa1403e0 2a1503e1 f946e908 f9400108 d63f0100"
+builds.e0f3ccfa = { fn = "f_80527f00", offset = 0x3f0, to = 0x3f4 }
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"
@@ -3722,6 +3772,21 @@ builds.e0f3ccfa = { fn = "f_8353e5d0" }
 [[location]]
 name = "render.storageBlockBind"  # (the storage block's bind: BindStorageBuffer, which f_80296c30 inlines)
 builds.e0f3ccfa = { fn = "f_834bc160" }
+[[location]]
+name = "compute.renderer"         # (renderer singleton holding compute display-list manager at +0xf8)
+builds.e0f3ccfa = { data = 0x84e9fca8 }
+[[location]]
+name = "compute.framework"        # (framework/queue singleton used by f_8007de00 to locate immediate queue)
+builds.e0f3ccfa = { data = 0x84e9f6c8 }
+[[location]]
+name = "compute.queueNames"       # (static table of 6 queue name pointers)
+builds.e0f3ccfa = { data = 0x84c1b000 }
+[[location]]
+name = "compute.lockMutexSlot"    # (.got.plt slot holding nn::os::LockMutex)
+builds.e0f3ccfa = { data = 0x84cdf3f8 }
+[[location]]
+name = "compute.unlockMutexSlot"  # (.got.plt slot holding nn::os::UnlockMutex)
+builds.e0f3ccfa = { data = 0x84cdf400 }
 
 # The values the data rules read (a rule site's `value`): each a C variable of the host's, volatile, defined by the
 # host's feature that owns it (`symbol`, of the C type `type`). game-sites' build.rs declares each; the lift's rule code

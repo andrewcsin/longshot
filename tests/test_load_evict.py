@@ -63,14 +63,18 @@ def main():
         "active_floor, !load_window);",
         # (SIEVE's decay at the 10th presents only)
         "if (!sweep && !evict.empty() && !load_pass) {",
-        # (a load's pass between the 10th presents keeps the last full pass's budget, the hold's targets none of its own, and
-        # leaves a pipeline refused to that pass: cut again from the driver's lagging count at every present, the cache slid)
-        "if (!load_pass) full_budget = budget, full_rule_budget = rule_budget;",
-        "else budget = std::min(size_budget, full_budget), rule_budget = std::min(size_budget, full_rule_budget), evict_to = hold_to = 0;",
+        # (a load's pass between the 10th presents keeps the last full pass's budget and its hold's lines, and leaves a pipeline
+        # refused to that pass: cut again from the driver's lagging count at every present, the cache slid; without the hold's
+        # lines the pass cut to 7/8 of the hold's line)
+        "if (!load_pass) full_budget = budget, full_rule_budget = rule_budget, full_evict_to = evict_to, full_hold_to = hold_to;",
+        "else budget = std::min(size_budget, full_budget), rule_budget = std::min(size_budget, full_rule_budget), evict_to = full_evict_to,\n"
+        "        hold_to = full_hold_to;",
         "if (refusals != refusals_seen && known && !kept_only && !load_pass) {",
         "if (!load_pass) refusals_seen = refusals;",
     ])
-    kept_at = frame.index("if (!load_pass) full_budget = budget, full_rule_budget = rule_budget;")
+    kept_at = frame.index("if (!load_pass) full_budget = budget, full_rule_budget = rule_budget,")
+    if frame.index("if (budget < evict_to) evict_to = hold_to = 0;") < kept_at:
+        raise SystemExit("FAIL: texture_frame(): a load's pass takes the hold's lines after the check that drops them under the budget")
     saw_at = frame.index("release.saw(load_seen, budget);")
     cuts = [i for i in range(saw_at) if frame.startswith(("budget = std::min(budget,", "rule_budget = std::min(rule_budget,",
                                                           "budget = evict_to = "), i)]

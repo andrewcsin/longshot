@@ -123,9 +123,13 @@ struct Release {
     bool last_evicted = false;     // (the last arrival evicted for the budget)
     bool was_active = false;
     uint64_t chosen = 0, chosen_bytes = 0;   // (let go for it in this load: the line at its end)
+    uint32_t learned_n = 0;        // (the load whose textures learned has counted: once a load)
 
     void close(uint64_t made) {
-        learned = std::max(learned, made - std::min(made, made_at_start));
+        // (a load closes twice when its flag stays on past kActMaxMs: once there, once at the end of the arrival that follows
+        // when it falls. The second would count every texture made since the load began, the stuck screen's with them, and
+        // learned only grows: found by the cold review, 2026-12-07. The arrival's own budget and eviction still count)
+        if (learned_n != n) learned = std::max(learned, made - std::min(made, made_at_start)), learned_n = n;
         last_low = window_low, last_evicted = window_evicted > 0;
         window_low = window_evicted = 0;
     }

@@ -326,6 +326,26 @@ int main() {
         step(true, 60000, true);   // (a reload of the same map: never)
         CHECK(r.n == 5 && !r.wanted && r.target(q, 2560 * MB) == 0);
     }
+    {   // (a loading flag stuck past kActMaxMs, as the passes see it: the release closes there, and the arrival that follows once
+        // the flag falls acts again; its close counts its budget, not the stuck screen's textures into learned)
+        load_memory::Phase s;
+        load_memory::Release r;
+        uint64_t made = 1000 * MB, present_no = 0;
+        const auto step = [&](bool flag, int64_t ms) {
+            s.step(flag, ms);
+            r.present(load_memory::acting(s, ms), ++present_no, made, false, false, 0);
+        };
+        step(true, 100);
+        made += 400 * MB;
+        step(true, 100 + load_memory::kActMaxMs);   // (its hand ends: closed, 400 MB learned)
+        CHECK(r.learned == 400 * MB && !r.was_active);
+        made += 3000 * MB;   // (what the stuck screen made after)
+        step(false, 100 + 2 * load_memory::kActMaxMs);   // (the flag falls: the arrival's window, acting)
+        CHECK(r.was_active);
+        r.saw(load_memory::acting(s, 100 + 2 * load_memory::kActMaxMs), 1500 * MB);
+        step(false, 100 + 2 * load_memory::kActMaxMs + load_memory::kSettleMs);
+        CHECK(r.learned == 400 * MB && r.last_low == 1500 * MB && !r.was_active);
+    }
     // (the imports' difference, and a line cut to its buffer)
     load_memory::Imports a, b2;
     b2.n[0] = 3, b2.us[0] = 1500, b2.n[2] = 7, b2.us[2] = 700, b2.wait_n = 1, b2.wait_us = 400;

@@ -331,7 +331,8 @@ int run(int argc, char** argv) {
         // arenas in system RAM (no resizable BAR): VRAM near what the driver allows leaves a burst's arenas kept; the RAM hold
         // does not. Each by its own memory (the map-change proposal 03's step 6). RX_VK_LOAD_KEEP=0: as before, VRAM's pressure
         // stops every arena's keep and the RAM hold none
-        const bool as_before = getenv("RX_VK_LOAD_KEEP") != nullptr;
+        const char* keep = getenv("RX_VK_LOAD_KEEP");   // (env_on_or's off: the value 0)
+        const bool as_before = keep && std::string(keep) == "0";
         arenas_vram = false;
         pool_pressure = 2;
         frame(kLoad);

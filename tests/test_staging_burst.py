@@ -81,7 +81,7 @@ def main():
         cpp.write_text(SETTINGS_CXX + fixture, encoding="utf-8")
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
                         "-I" + str(a.headers), "-I" + str(ROOT / "gpu/vk"), str(cpp), "-o", str(exe)], check=True)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("RX_VK_STAGING_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("RX_VK_STAGING_") and k != "RX_VK_LOAD_KEEP"}
         for case in ("consecutive", "settles", "cap", "big", "keep256", "pressure", "short", "entry", "system", "load", "loadbig",
                      "loadshort", "busy", "hold_ask"):
             for fast in ("0", "1"):

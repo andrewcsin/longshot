@@ -8686,13 +8686,17 @@ void texture_frame(uint64_t completed) {
     // arrival room (load_memory.h Release): in the loading screen's light frames, not the arrival's slow ones. Not the GPU's own
     // (their write-back would want host memory just as RAM runs short) nor the finalized ones the game let go of (the arrival may
     // copy from them rather than decode), and at most half the reaper's cap a present. RX_VK_LOAD_EVICT=0: none
-    // (a load's passes between the 10th presents keep the budget the last 10th present's pass cut, and the compaction's hold is
-    // not theirs: each rule above takes its excess off total_bytes, which drops as soon as a texture goes, while the driver's count
-    // drops only once the dead list, the reaper and the blocks' free space catch up. Cut again from that count at every present,
-    // the same excess came off a present at a time, a slide of the cache by 7/8 a present. Found by the cold review, 2026-12-07)
-    static uint64_t full_budget = UINT64_MAX, full_rule_budget = UINT64_MAX;
-    if (!load_pass) full_budget = budget, full_rule_budget = rule_budget;
-    else budget = std::min(size_budget, full_budget), rule_budget = std::min(size_budget, full_rule_budget), evict_to = hold_to = 0;
+    // (a load's passes between the 10th presents keep the budget the last 10th present's pass cut, and its hold's lines: each rule
+    // above takes its excess off total_bytes, which drops as soon as a texture goes, while the driver's count drops only once the
+    // dead list, the reaper and the blocks' free space catch up. Cut again from that count at every present, the same excess came
+    // off a present at a time, a slide of the cache by 7/8 a present. The hold's lines come with the budget they set: without
+    // them a load's pass took the cache to 7/8 of the hold's line, textures in use with the rest. Found by the cold reviews,
+    // 2026-12-07. A cut that begins between two 10th presents (the commit rule's, the RAM hold's) waits for the next, at most 9
+    // presents; the hold's pool and compaction asks above do not wait)
+    static uint64_t full_budget = UINT64_MAX, full_rule_budget = UINT64_MAX, full_evict_to = 0, full_hold_to = 0;
+    if (!load_pass) full_budget = budget, full_rule_budget = rule_budget, full_evict_to = evict_to, full_hold_to = hold_to;
+    else budget = std::min(size_budget, full_budget), rule_budget = std::min(size_budget, full_rule_budget), evict_to = full_evict_to,
+        hold_to = full_hold_to;
     release.saw(load_seen, budget);
     const uint64_t load_to = load_evict ? release.target(load_seen, budget) : 0;
     if (load_to) release_to_seen = load_to, release_room_seen = load_memory::arrival_room(budget, release.learned);

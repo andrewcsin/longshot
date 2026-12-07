@@ -43,6 +43,7 @@
 #endif
 #include "vk_antilag.h"
 #include "vk_draw.h"
+#include "census.h"   // (longshot, RX_VK_CENSUS: NOP_CENSUS_SITE's path, a window every 300 presents)
 #include "mesh_conv.h"   // (RX_VK_MESH_CONV=2: the indirect mesh draws after a barrier of the game's, scanned there)
 #include "vk_dump.h"
 #include "vk_paths.h"   // (log_path: the frame trace in the game folder's logs/)
@@ -2178,7 +2179,7 @@ void mesh_conv_at_barrier(VkCommandBuffer cmd, const uint8_t* next, const uint8_
                                             NOP_DRAW_IDX, NOP_SET_TEX_POOL, NOP_SET_SAMP_POOL, NOP_COPY_STRIDE, NOP_BLEND_COLOR,
                                             NOP_BIND_IMG, NOP_RESET_COUNTER, NOP_DEPTH_CLAMP, NOP_RENDER_ENABLE,
                                             NOP_RASTER_DISCARD, NOP_RENDER_COND, NOP_PRIMITIVE_RESTART, NOP_BIND_BUFS,
-                                            NOP_DRAW_INDIRECT, NOP_PUSH_CONST};
+                                            NOP_DRAW_INDIRECT, NOP_PUSH_CONST, NOP_CENSUS_SITE};
     // (each op's kind in a table made from the list at compile time: the scan looks an op up, it does not walk the list)
     static_assert(NOP_COUNT_ <= mesh_conv::kOpTable, "mesh_conv.h kOpTable: an op past it would be Stop");
     static constexpr mesh_conv::Ops ops =
@@ -2235,6 +2236,7 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const TurfActor
         switch (h.op) {
         case NOP_END: return;
         case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: break;
+        case NOP_CENSUS_SITE: census_site(s, payload<nvn_p_census_site>(a, avail).site); break;   // (RX_VK_CENSUS: census.h)
         // ---- memory the stream writes: on the GPU timeline ----
         case NOP_SIGNAL_EVENT: {
             const auto e = payload<nvn_p_signal>(a, avail);
@@ -6162,6 +6164,7 @@ void do_present(const nvn_tex* t, const int crop[4], uint64_t native_generation 
         texture_frame(completed());
         full_barrier(r.cmd);
         presents++;
+        census_present();   // (RX_VK_CENSUS: a window every 300)
         presents_now.store(presents, std::memory_order_relaxed);
         rec::note_frame();   // (RX_VK_RECORDER_PARTS: the recorder's stats line, a frame)
         new_refuse_test(presents);

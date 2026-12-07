@@ -341,7 +341,7 @@ def check_source(memory, replay):
         return "memory_begin_submission does not give dead imports back before the idle valve runs"
     valve = block(memory, "void imports_give_back() {")
     for needle in ("import_evict(it, grace);", "imports_table_changed();",
-                   "if (retired_mode() != retired_give_back::Mode::GRACE) import_heap_pressed = retired_give_back::want(used, cap, high, low) > 0;",
+                   "if (retired_mode() != retired_give_back::Mode::GRACE)\n            import_heap_pressed = retired_give_back::want(used, cap, high, low) > 0;",
                    "floor_ms, pressed))", "const bool pressed = imports_pressed();",
                    "used = retired_give_back::settled(used, evicted_going);"):
         if needle not in valve:

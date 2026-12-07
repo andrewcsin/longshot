@@ -31,7 +31,7 @@ def check_source():
                    "static const int cap_mb = settings_start().import_cap_mb > 0 ? settings_start().import_cap_mb - 1 : -1;",
                    "settings_start().import_high_pct > 0 || settings_start().import_low_pct > 0;",
                    "const uint64_t cap = retired_give_back::live_budget(budget, watermark_given, cap_mb);",
-                   "const uint64_t want = retired_give_back::want(used, cap, high, low);",
+                   "want = retired_give_back::want(used, cap, high, low);",
                    "dead_import_bytes += p.hi - p.lo;",
                    "dead_import_bytes -= std::min(dead_import_bytes, dead_imports.front().bytes);"):
         if needle not in src:

@@ -132,7 +132,7 @@ def check_source(mt):
     if order != {"capture spares": 1, "staging": 2, "blocks free": 3, "target pool": 4}:
         fail.append("the pools that give memory back, and their order, are %s" % order)
     for give, trim in (("target pool", "pool_trim();"), ("capture spares", "cap_free_trim(32ull << 20);"),
-                       ("staging", "ram_entered_pressure = true;"), ("blocks free", "compact.next_check = std::min(")):
+                       ("staging", "arenas_flush |= kFlushVram;"), ("blocks free", "compact.next_check = std::min(")):
         text = tex if give != "capture spares" else mem
         inside = block(text, "const bool account_registered = [] {")
         at = inside.index('add({"%s",' % give)

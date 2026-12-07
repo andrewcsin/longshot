@@ -60,11 +60,13 @@ def check_source():
          ["if (!linux_pressure::read_meminfo(&avail, &swap, nullptr, &total, &has_swap)) return false;",
           "*s = ram_pressure::from_meminfo(avail, swap, total, has_swap);",
           "s->avail = m.ullAvailPhys, s->total = m.ullTotalPhys;",
-          "s->has_commit = commit_headroom(&s->commit_free);"])
+          "s->commit_free = commit_room_of(m.ullAvailPageFile, commit_res ? commit_res + ram_pressure::kClearMargin : 0);",
+          "s->has_commit = true;"])
     look = block(tex, "void ram_frame(int64_t now_ms)")
     need("vk_texture.cpp: ram_frame()", look,
          ["if (!ram_pressure::due(sampled, frame_no, last_present, now_ms, last_ms)) return;",
-          "if (test_avail_mb >= 0) s.avail = std::min(s.avail, (uint64_t)test_avail_mb << 20);",   # (RX_VK_TEST_RAM_AVAIL_MB)
+          "const uint64_t v = ram_pressure::test_cap_bytes(e);",   # (RX_VK_TEST_RAM_AVAIL_MB, whole MB)
+          "if (!kWindows) s.commit_free -= std::min(s.commit_free, s.avail - test_cap);",   # (Linux's swap line as it is)
           "sampled = true, last_present = frame_no, last_ms = now_ms;",   # (a sample due again 30 presents or 500 ms on)
           "const uint64_t held_over = ram_pressed ? over : 0;",
           "ram_shortfall_bytes.store(held_over, std::memory_order_relaxed);",
@@ -72,13 +74,17 @@ def check_source():
           "if (held_over) memory_capture_arena_pressure();",
           "ram_held = ram_hold.step(total_bytes, s, avail_res, commit_res, ram_pressure::enter_samples(kWindows));",
           "ram_pressed = ram_hold.active;",
-          "ram_entered_pressure = true;",
+          "arenas_flush |= kFlushRam;",
+          # (VRAM's arenas once commit is short in the hold, at its entry or later: ram_frame_test.cpp's commit and later cases)
+          "const bool commit_short = ram_pressed && kWindows && s.has_commit && commit_res && s.commit_free < commit_res;",
+          "if (commit_short && !ram_commit_short) arenas_flush |= kFlushCommit;",
+          "if (ram_hold.failed()) {",
           "account_ask({mem_account::RAM, over, 1, true}, used, allowed)"])
     # (the order: the hold's state before the step, the step before the valves hear of a shortfall (on Windows a dip of one
     # look gives nothing back), and the entry's work only as the hold begins)
     order = ["const bool was = ram_hold.active;", "ram_held = ram_hold.step(", "ram_pressed = ram_hold.active;",
              "const uint64_t held_over = ram_pressed ? over : 0;", "ram_shortfall_bytes.store(held_over",
-             "if (!ram_pressed || was) return;", "ram_entered_pressure = true;", "account_ask("]
+             "if (!ram_pressed || was) return;", "arenas_flush |= kFlushRam;", "account_ask("]
     if all(o in look for o in order) and [look.index(o) for o in order] != sorted(look.index(o) for o in order):
         raise SystemExit("vk_texture.cpp: ram_frame() no longer steps the hold before the valves hear of it, or its entry's "
                          "work runs outside the hold's start: " + " < ".join(order))
@@ -95,11 +101,13 @@ def check_source():
           "pool_pressure = 2;",
           "compact.pressed = true;",
           "ram_hold_line(cut, budget);",
-          "const int64_t wait_s = ram_pressed && idle_s > 5 ? 5 : idle_s;",   # (idle 5 s while pressed: stale)
-          "|| ram_entered_pressure)) {",   # (every idle arena as the pressure begins)
+          # (idle 5 s at Auto while pressed, for the arenas in the memory it is short of: staging_burst_test.cpp's pressure case)
+          "const bool held_here = ram_pressed && (it->ram || ram_commit_short);",
+          "const int64_t wait_s = held_here && !idle_set && idle_s > 5 ? 5 : idle_s;",
+          "(held_short && kept + it->size > kArena * 2))) {",   # (as the hold begins: its memory's, two kept warm)
           "const bool log_malloc = frame_no % 1800 == 0;",
           "const bool check_malloc = log_malloc || (ram_pressed && frame_no % 600 == 0);"])
-    if frame.index("ram_frame(") > frame.index("const int64_t wait_s = ram_pressed"):
+    if frame.index("ram_frame(") > frame.index("const bool held_here = ram_pressed"):
         raise SystemExit("vk_texture.cpp: the RAM hold's look comes after the staging arenas read it")
     if frame.index("ram_frame(") > frame.index("if (!dead_targets::pass_due(frame_no)) {"):
         raise SystemExit("vk_texture.cpp: the RAM hold looks only in the eviction's pass (every 10th present)")

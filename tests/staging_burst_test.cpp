@@ -50,7 +50,14 @@ enum LogLevel : int { log_error, log_warn, log_info, log_debug, log_trace };
 void logf_at(LogLevel, const char*, ...) {}
 // (texture_frame's: Linux memory pressure is on, and it has just begun; VRAM is near what the driver allows. The cases
 // set them)
-bool ram_pressed = false, ram_entered_pressure = false;
+bool ram_pressed = false;
+// (an arena's memory, as VMA gives it: VRAM behind the BAR unless a case says system RAM)
+bool arenas_vram = true;
+bool allocation_in_vram(VmaAllocation) { return arenas_vram; }
+// (an integrated GPU's device-local heap is system RAM where it is the only heap; beside a host heap, set aside at boot)
+bool host_heap = true;
+bool system_heap_exists() { return host_heap; }
+bool ram_commit_short = false;   // (the RAM hold on, Windows' commit short: ram_frame)
 uint8_t pool_pressure = 0;   // (0 normal, 1 pressed, 2 critical)
 // (staging()'s count of every arena it makes, and their time: the log's "staging ... made so far")
 std::atomic<uint64_t> st_arena_makes{0};
@@ -120,7 +127,21 @@ int run(int argc, char** argv) {
     } else if (test == "pressure") {
         // Linux memory pressure: an idle arena goes after 5 s, not 30 (two stay warm), and when the pressure begins the
         // idle ones go at once, the ones a load used a moment ago too
+        // Each arena by its own memory: one in VRAM on a discrete card waits its 30 s, unless Windows' commit is short too
         keep = 64 * MB;
+        frame({15 * MB, 15 * MB, 15 * MB, 15 * MB});
+        for (int i = 0; i < 70; i++) frame({});
+        require(arenas.size() == 4, "the load over: four arenas kept");
+        ram_pressed = true;
+        for (int i = 0; i < 6; i++) frame({}, 1000);
+        require(arenas.size() == 4, "the RAM hold, arenas in VRAM on a discrete card: their 30 s, not 5");
+        ram_commit_short = true;
+        for (int i = 0; i < 2; i++) frame({}, 1000);
+        require(arenas.size() == 2, "and Windows' commit short: 5 s, two kept warm");
+        ram_commit_short = false, ram_pressed = false;
+        arenas_flush = kFlushAll;
+        frame({});
+        arenas_vram = false;   // (system RAM: no resizable BAR)
         frame({15 * MB, 15 * MB, 15 * MB, 15 * MB});
         for (int i = 0; i < 70; i++) frame({});
         require(arenas.size() == 4, "the load over: four arenas kept");
@@ -130,9 +151,64 @@ int run(int argc, char** argv) {
         ram_pressed = false;
         for (int i = 0; i < 20; i++) frame({1 * MB});
         require(arenas.size() == 2, "two arenas taking turns again");
-        ram_entered_pressure = true;
+        arenas_flush = kFlushAll;
         frame({});
-        require(arenas.empty(), "the pressure begins: the idle arenas go at once");
+        require(arenas.empty(), "a submit refused: the idle arenas go at once");
+    } else if (test == "entry") {
+        // what each pressure's start lets go, by the arenas' memory (BeanBot, #3456 L1): the RAM hold's those in system RAM
+        // (on an integrated GPU every one), or any while Windows' commit is short, two kept warm; VRAM's every one in VRAM;
+        // a refused submit every one
+        keep = 64 * MB;
+        const auto settled = [] {   // (from none: four arenas a load used, idle since)
+            arenas_flush = kFlushAll;
+            frame({});
+            require(arenas.empty(), "a submit refused: every idle arena goes");
+            frame({15 * MB, 15 * MB, 15 * MB, 15 * MB});
+            for (int i = 0; i < 70; i++) frame({});
+            require(arenas.size() == 4, "the load over: four arenas kept");
+        };
+        settled();
+        arenas_flush = kFlushRam;
+        frame({});
+        require(arenas.size() == 4, "the RAM hold begins on a discrete card: its arenas in VRAM stay");
+        arenas_flush = kFlushCommit;
+        frame({});
+        require(arenas.size() == 2, "the RAM hold begins with Windows' commit short: all but two kept warm go, VRAM's too");
+        settled();
+        arenas_flush = kFlushVram;
+        frame({});
+        require(arenas.empty(), "VRAM's pressure begins: every idle arena in VRAM goes");
+        arenas_vram = false;
+        settled();
+        arenas_flush = kFlushVram;
+        frame({});
+        require(arenas.size() == 4, "VRAM's pressure begins: the arenas in system RAM stay");
+        arenas_flush = kFlushRam;
+        frame({});
+        require(arenas.size() == 2, "the RAM hold begins: the arenas in system RAM go, two kept warm");
+        settled();
+        arenas_flush = kFlushCommit;
+        frame({});
+        require(arenas.size() == 2, "Windows' commit short: the arenas in system RAM go as well, two kept warm");
+        settled();
+        arenas_flush = kFlushAll;
+        frame({});
+        require(arenas.empty(), "a submit refused: every idle arena goes");
+        arenas_vram = true, dev.props.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, host_heap = false;
+        settled();
+        arenas_flush = kFlushRam;
+        frame({});
+        require(arenas.size() == 2, "the RAM hold begins on an integrated GPU: its arenas are that RAM, two kept warm");
+        require(arenas_flush == 0, "the flags are taken at the arenas' look");
+        settled();
+        arenas_flush = kFlushRam | kFlushVram;   // (the hold's ask of the arbiter reaches VRAM's on an integrated GPU too)
+        frame({});
+        require(arenas.size() == 2, "the RAM hold and its VRAM ask at once on an integrated GPU: still two kept warm");
+        host_heap = true;   // (an APU's: its device-local heap set aside at boot, beside a host heap)
+        settled();
+        arenas_flush = kFlushRam;
+        frame({});
+        require(arenas.size() == 4, "the RAM hold on an APU: the arenas in its boot carve-out give no RAM back, they stay");
     } else if (test == "short") {
         // VRAM near what the driver allows (over 90% of it, or Linux memory pressure on an integrated GPU): the rule is off,
         // and what stays is what the card keeps between loads, as before the rule. On a card of 6.5 GB or less the arenas are

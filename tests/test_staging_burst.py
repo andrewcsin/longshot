@@ -49,11 +49,20 @@ def main():
         raise SystemExit("texture_frame's memory line no longer says how many staging arenas were made")
     if frame.index("completed_value = completed;") > frame.index(loop):
         raise SystemExit("texture_frame gives arenas back before it notes what the GPU completed: update this test's frame()")
-    actual = block(tex, "struct Arena {") + ";\nstd::vector<Arena> arenas;\n" + arena + "\n"
+    flags = "enum : uint8_t { kFlushAll = 1, kFlushVram = 2, kFlushRam = 4, kFlushCommit = 8 };"
+    if tex.count(flags) != 1:
+        raise SystemExit("vk_texture.cpp's arenas_flush no longer has its four kinds: update this test")
+    actual = flags + "\nuint8_t arenas_flush = 0;\n"
+    actual += block(tex, "struct Arena {") + ";\nstd::vector<Arena> arenas;\n" + arena + "\n"
     actual += block(tex, "struct Staging {") + ";\n" + block(tex, "Staging staging(")
     # (the loop and the clock it reads, once a frame with RX_VK_TEX_BTREE_FAST: the fixture's tex_btree_fast_cur_mode)
     clock = frame[frame.index("const int arena_mode = tex_btree_fast_cur_mode();"):frame.index(loop)]
-    actual += "\nuint64_t give_back(uint64_t completed, uint64_t keep) {\n    uint64_t kept = 0;\n    " + clock + loop + "\n    return kept;\n}\n"
+    # (and the flags a pressure's start set, taken right after the look: else every look after would let go again)
+    taken = "arenas_flush = 0;"
+    if not frame[frame.index(loop) + len(loop):].lstrip().startswith(taken):
+        raise SystemExit("texture_frame no longer takes arenas_flush right after its look at the arenas")
+    actual += ("\nuint64_t give_back(uint64_t completed, uint64_t keep) {\n    uint64_t kept = 0;\n    " + clock + loop + "\n    "
+               + taken + "\n    return kept;\n}\n")
     actual = actual.replace("std::chrono::steady_clock", "Clock")
     fixture = (ROOT / "tests/staging_burst_test.cpp").read_text(encoding="utf-8").replace("/* ACTUAL */", actual)
     with tempfile.TemporaryDirectory(prefix="staging-burst-") as temp:
@@ -62,7 +71,7 @@ def main():
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
                         "-I" + str(a.headers), str(cpp), "-o", str(exe)], check=True)
         env = {k: v for k, v in os.environ.items() if not k.startswith("RX_VK_STAGING_")}
-        for case in ("consecutive", "settles", "cap", "big", "keep256", "pressure", "short"):
+        for case in ("consecutive", "settles", "cap", "big", "keep256", "pressure", "short", "entry"):
             for fast in ("0", "1"):
                 subprocess.run([str(exe), case], check=True, timeout=15, env={**env, "FAST": fast})
         for case in ("consecutive", "cap", "big"):   # (the switch back)

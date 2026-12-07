@@ -440,7 +440,10 @@ The renderer gives memory back before the system runs short, on Linux and on Win
 `SwapFree`; Windows' commit headroom, with what its page files can grow by). Below `avail_reserve_mb` (1536 MB) of RAM
 or `commit_reserve_mb` (2560 MB) of commit, for one look on Linux and two in a row on Windows, the hold begins:
 
-- the idle staging arenas go at once, and after that any idle for 5 s, not 30;
+- the idle staging arenas in system RAM go at once (an integrated GPU's are, unless its device-local heap is memory set
+  aside at boot beside a host heap; on Windows, once its commit is short, those in VRAM too, every block being charged to
+  it), all but two kept warm for the next upload; after that their Auto idle time is 5 s, not 30, two still kept warm
+  (`staging_idle_seconds` set: its own time, the hold or not);
 - the capture spares are trimmed to 32 MB, and the capture arena's empty blocks are returned;
 - idle imports are given back where that valve is on (Linux, and Windows on NVIDIA);
 - the arbiter's pools are asked once for what they keep: the reaper's queue, and on an integrated GPU the VRAM's pools;

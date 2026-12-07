@@ -6960,29 +6960,36 @@ void imports_give_back() {   // (pools_mu held)
     static uint64_t calls = 0;
     if (high <= 0 || ++calls % 16) return;   // (the driver asked every 16 submissions)
     uint64_t used = 0, budget = 0;
-    if (!system_heap_usage(&used, &budget)) return;
-    const uint64_t cap = retired_give_back::live_budget(budget, watermark_given, cap_mb);
-    static const bool logged_cfg = [&] {
-        if (!cap)
-            logf("vk: imports given back past %d%% of a %llu MB system heap budget: off (RX_VK_IMPORT_CAP_MB=0)", high,
-                 (unsigned long long)(budget >> 20));
-        else if (cap < budget)
-            logf("vk: imports given back past %d%% of a %llu MB cap (%llu MB system heap budget): on", high,
-                 (unsigned long long)(cap >> 20), (unsigned long long)(budget >> 20));
-        else
-            logf("vk: imports given back past %d%% of a %llu MB system heap budget: on", high, (unsigned long long)(budget >> 20));
-        return true;
-    }();
-    (void)logged_cfg;
-    // (with both valves on, the other ran just before, on this same submission (the two count alike): what it queued is
-    // still in the driver's figure until the GPU is past it, and live pools would go for the same bytes. Only where
-    // retired imports wait; elsewhere they go back at every submission and this valve reads what it always read)
-    // (the pressure, where the retired valve's probe does not run: from the driver's figure before what waits is settled, so the
-    // floor lets what waits go while the heap is past its watermark, with RX_VK_KEEP_RETIRED=1 too)
-    if (retired_mode() != retired_give_back::Mode::GRACE) import_heap_pressed = retired_give_back::want(used, cap, high, low) > 0;
-    if (retired_mode() == retired_give_back::Mode::GRACE) used = retired_give_back::settled(used, dead_import_bytes);
-    used = retired_give_back::settled(used, evicted_going);   // (on their way back: given back already)
-    const uint64_t want = retired_give_back::want(used, cap, high, low);
+    // (no system heap's figure (no VK_EXT_memory_budget): no ask of the heap's own, the RAM hold's still. It returned here,
+    // and the hold's shortfall below went unheard where this valve is on (BeanBot, #3456 L3))
+    const bool heap_known = system_heap_usage(&used, &budget);
+    uint64_t want = 0;
+    if (heap_known) {
+        const uint64_t cap = retired_give_back::live_budget(budget, watermark_given, cap_mb);
+        static const bool logged_cfg = [&] {
+            if (!cap)
+                logf("vk: imports given back past %d%% of a %llu MB system heap budget: off (RX_VK_IMPORT_CAP_MB=0)", high,
+                     (unsigned long long)(budget >> 20));
+            else if (cap < budget)
+                logf("vk: imports given back past %d%% of a %llu MB cap (%llu MB system heap budget): on", high,
+                     (unsigned long long)(cap >> 20), (unsigned long long)(budget >> 20));
+            else
+                logf("vk: imports given back past %d%% of a %llu MB system heap budget: on", high,
+                     (unsigned long long)(budget >> 20));
+            return true;
+        }();
+        (void)logged_cfg;
+        // (with both valves on, the other ran just before, on this same submission (the two count alike): what it queued is
+        // still in the driver's figure until the GPU is past it, and live pools would go for the same bytes. Only where
+        // retired imports wait; elsewhere they go back at every submission and this valve reads what it always read)
+        // (the pressure, where the retired valve's probe does not run: from the driver's figure before what waits is settled,
+        // so the floor lets what waits go while the heap is past its watermark, with RX_VK_KEEP_RETIRED=1 too)
+        if (retired_mode() != retired_give_back::Mode::GRACE)
+            import_heap_pressed = retired_give_back::want(used, cap, high, low) > 0;
+        if (retired_mode() == retired_give_back::Mode::GRACE) used = retired_give_back::settled(used, dead_import_bytes);
+        used = retired_give_back::settled(used, evicted_going);   // (on their way back: given back already)
+        want = retired_give_back::want(used, cap, high, low);
+    }
     // (and under the RAM hold, once per sample (vk_texture.cpp ram_frame; Linux's, and Windows' since the map-change proposal
     // 03's step 2, where this valve is on: NVIDIA's, for now): the shortfall less what is on its way back already, and over one
     // episode of pressure no more in all than its deepest shortfall: linux_pressure.h episode_want. Said in lines of its own,

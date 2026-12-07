@@ -125,7 +125,35 @@ void due_by_presents_or_time() {
 }
 }  // namespace
 
+// A look that could not be read: an entry under way starts again, and a hold ends after kFailedMax of them in a row
+// (BeanBot, #3456 L4)
+void failed_looks() {
+    Hold h;
+    h.step(4 * kGB, win(1000, 20000), kDefaultAvailReserve, kDefaultCommitReserve, 2);
+    CHECK(!h.active && h.short_in_a_row == 1);
+    CHECK(!h.failed() && h.short_in_a_row == 0);   // (between two short looks: not two in a row)
+    h.step(4 * kGB, win(1000, 20000), kDefaultAvailReserve, kDefaultCommitReserve, 2);
+    CHECK(!h.active);
+    h.step(4 * kGB, win(1000, 20000), kDefaultAvailReserve, kDefaultCommitReserve, 2);
+    CHECK(h.active);
+    for (int i = 1; i < kFailedMax; i++) CHECK(!h.failed() && h.active);
+    h.step(4 * kGB, win(1000, 20000), kDefaultAvailReserve, kDefaultCommitReserve, 2);   // (one read: the count starts again)
+    for (int i = 1; i < kFailedMax; i++) CHECK(!h.failed() && h.active);
+    CHECK(h.failed() && !h.active && h.held_budget == UINT64_MAX && h.failed_in_a_row == 0);
+    Hold calm;
+    for (int i = 0; i < 2 * kFailedMax; i++) CHECK(!calm.failed() && !calm.active);
+}
+
+// RX_VK_TEST_RAM_AVAIL_MB: whole MB, else no cap ("off" was 0 MB, and a large number wrapped: BeanBot, #3456 L5)
+static_assert(test_cap_bytes(nullptr) == UINT64_MAX && test_cap_bytes("") == UINT64_MAX);
+static_assert(test_cap_bytes("off") == UINT64_MAX && test_cap_bytes("-1") == UINT64_MAX && test_cap_bytes("1.5") == UINT64_MAX);
+static_assert(test_cap_bytes("1000 ") == UINT64_MAX && test_cap_bytes("+5") == UINT64_MAX);
+static_assert(test_cap_bytes("0") == 0 && test_cap_bytes("1000") == 1000 * kMB);
+static_assert(test_cap_bytes("17592186044415") == (UINT64_MAX >> 20) << 20);   // (the most MB bytes can hold)
+static_assert(test_cap_bytes("17592186044416") == UINT64_MAX && test_cap_bytes("99999999999999999999999") == UINT64_MAX);
+
 int main() {
+    failed_looks();
     windows_enter_two();
     windows_one_dip();
     step_up();

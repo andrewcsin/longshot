@@ -66,6 +66,25 @@ constexpr uint64_t shortfall(const Sample& s, uint64_t avail_res = kDefaultAvail
 /// PCs), 1 on Linux (as before)
 constexpr int enter_samples(bool windows) { return windows ? 2 : 1; }
 
+/// Looks in a row that could not be read before a hold ends (ram_frame): 4, about 2 s at the half-second look. A hold on
+/// figures that old would keep the valves and an integrated GPU's cut on what memory was, not what it is
+constexpr int kFailedMax = 4;
+
+/// RX_VK_TEST_RAM_AVAIL_MB's cap in bytes: a whole number of MB, 0 up to what bytes can hold. Unset, empty or anything else
+/// (text, a sign, a fraction, too large): UINT64_MAX, no cap ("off" was a cap of 0 MB, and a large number wrapped: BeanBot,
+/// #3456 L5)
+constexpr uint64_t test_cap_bytes(const char* e) {
+    if (!e || !*e) return UINT64_MAX;
+    uint64_t mb = 0;
+    for (; *e; e++) {
+        if (*e < '0' || *e > '9') return UINT64_MAX;
+        const uint64_t d = (uint64_t)(*e - '0');
+        if (mb > ((UINT64_MAX >> 20) - d) / 10) return UINT64_MAX;
+        mb = mb * 10 + d;
+    }
+    return mb << 20;
+}
+
 /// Whether a sample is due: 30 presents since the last, as before, or half a second at the frame rates of an area's arrival
 /// (1-2 fps there made 30 presents 15-60 s). `sampled`: one was taken before
 constexpr bool due(bool sampled, uint64_t present, uint64_t last_present, int64_t now_ms, int64_t last_ms) {
@@ -85,11 +104,13 @@ struct Hold {
     uint64_t held_budget = UINT64_MAX;
     uint64_t last_over = 0;
     int short_in_a_row = 0;   // (calm: the short samples in a row)
+    int failed_in_a_row = 0;  // (looks that could not be read since the last that could)
 
     constexpr uint64_t step(uint64_t total_bytes, const Sample& s, uint64_t avail_res = kDefaultAvailReserve,
                             uint64_t commit_res = kDefaultCommitReserve, int enter = 1, uint64_t margin_bytes = kClearMargin,
                             uint64_t floor_bytes = kBudgetFloor) {
         const uint64_t over = shortfall(s, avail_res, commit_res);
+        failed_in_a_row = 0;
         if (!active) {
             short_in_a_row = over ? short_in_a_row + 1 : 0;
             if (!over || short_in_a_row < enter) {
@@ -121,6 +142,14 @@ struct Hold {
             held_budget = held_budget < floored ? held_budget : floored;
         }
         return held_budget;
+    }
+    /// A look that could not be read: an entry under way starts again (its short looks are no longer in a row), and a hold
+    /// left max_failed looks without one ends. true: it ended
+    constexpr bool failed(int max_failed = kFailedMax) {
+        short_in_a_row = 0;
+        if (!active || ++failed_in_a_row < max_failed) return false;
+        *this = {};
+        return true;
     }
 };
 

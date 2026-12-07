@@ -41,11 +41,13 @@ def check_source():
     tex = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
     need("vk_texture.cpp", tex, ['#include "commit_room.h"'])
     # (the headroom is what is left under the limit now and, below the reserve, what the page files can grow by)
-    head = block(tex, "static bool commit_headroom(uint64_t* free_bytes)")
-    need("vk_texture.cpp: commit_headroom()", head,
-         ["if (commit_room::wants_growth(m.ullAvailPageFile, commit_reserve())) {",
+    head = block(tex, "static uint64_t commit_room_of(uint64_t avail_page_file, uint64_t up_to)")
+    need("vk_texture.cpp: commit_headroom()", block(tex, "static bool commit_headroom(uint64_t* free_bytes)"),
+         ["*free_bytes = commit_room_of(m.ullAvailPageFile, commit_reserve());"])
+    need("vk_texture.cpp: commit_room_of()", head,
+         ["if (commit_room::wants_growth(avail_page_file, up_to)) {",
           "grow = page_file_growth();",
-          "*free_bytes = commit_room::headroom(m.ullAvailPageFile, grow);"])
+          "return commit_room::headroom(avail_page_file, grow);"])
     # (the growth comes from the page files' own sizes and maximums and their drives' free space, read at most once a second,
     # and is 0 where the query fails)
     grow = block(tex, "static uint64_t page_file_growth()")

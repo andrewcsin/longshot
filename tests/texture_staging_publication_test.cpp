@@ -26,6 +26,9 @@ std::vector<uint64_t> attempts;
 unsigned destroys = 0;
 uint64_t rec_value = 1, completed_value = 0;
 struct { VkPhysicalDeviceProperties props{}; } dev;
+// (staging()'s note of an arena's memory, for the pressures' starts: not what these cases look at)
+bool allocation_in_vram(VmaAllocation) { return false; }
+bool system_heap_exists() { return true; }
 int flushes = 0;
 bool create_buffer(uint64_t n, VkBufferUsageFlags, bool, VkBuffer& b, VmaAllocation& a, void** map) {
     attempts.push_back(n);

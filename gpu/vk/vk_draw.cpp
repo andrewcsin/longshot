@@ -13052,10 +13052,11 @@ bool framegen_hud_wanted();
 /// unless frame generation wants the HUD copies (framegen_hud_wanted: AMD FSR 3.1's interpolation, NVIDIA DLSS Frame
 /// Generation's HUD-less picture), ReShade is on, an effect is on or a world layer has something to draw, or for any other
 /// dispatch. scene (when not null): the upscale's input, and *scene_format the format it reads it in, for the effects before
-/// the upscale. *sharpen_only: a picture only the Sharpness row and the world layer take, not the effects, ReShade or frame
-/// generation (the RGBA16F scene with the game's own upscaler)
+/// the upscale, and *scene_swizzled (when not null) whether that view moves the colour channels. *sharpen_only: a picture only
+/// the Sharpness row and the world layer take, not the effects, ReShade or frame generation (the RGBA16F scene with the
+/// game's own upscaler)
 static Texture* upscale_picture(const NvnState& s, const Program& p, uint32_t* level, Texture** scene, VkFormat* scene_format,
-                                bool* sharpen_only) {
+                                bool* sharpen_only, bool* scene_swizzled = nullptr) {
     if (p.stages.empty() || (!framegen_hud_wanted() && !fx_any() && !world_layer_any() && !sharpen_on() &&
                              !reshade::enabled.load(std::memory_order_relaxed)))
         return nullptr;
@@ -13084,11 +13085,19 @@ static Texture* upscale_picture(const NvnState& s, const Program& p, uint32_t* l
         nvn_tex t;
         nvn_view v;
         bool hv = false;
+        const bool known_view = (scene_format || scene_swizzled) && texture_of((int)(in_handle & 0xFFFFF), &t, &v, &hv);
         if (scene_format)
-            *scene_format = texture_of((int)(in_handle & 0xFFFFF), &t, &v, &hv)
-                                ? view_format_of(in->format, in->astc, in->bc, view_nvn_format(&t, hv ? &v : nullptr),
-                                                 ViewUse::Sample, VK_FORMAT_UNDEFINED)
-                                : VK_FORMAT_UNDEFINED;
+            *scene_format = known_view ? view_format_of(in->format, in->astc, in->bc, view_nvn_format(&t, hv ? &v : nullptr),
+                                                        ViewUse::Sample, VK_FORMAT_UNDEFINED)
+                                       : VK_FORMAT_UNDEFINED;
+        if (scene_swizzled) {   // (the view's red, green and blue as texture_view takes them: the texture's, or the view's own)
+            *scene_swizzled = false;
+            if (known_view) {
+                unsigned sw[3] = {t.d.swizzle_r, t.d.swizzle_g, t.d.swizzle_b};
+                if (hv && v.set_swizzle) sw[0] = v.swz[0], sw[1] = v.swz[1], sw[2] = v.swz[2];
+                *scene_swizzled = sw[0] != NVN_TEXTURE_SWIZZLE_R || sw[1] != NVN_TEXTURE_SWIZZLE_G || sw[2] != NVN_TEXTURE_SWIZZLE_B;
+            }
+        }
     }
     return out;
 }
@@ -15553,8 +15562,8 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     uint32_t picture_level = 0;
     Texture* scene_in = nullptr;
     VkFormat scene_format = VK_FORMAT_UNDEFINED;
-    bool sharpen_only = false;
-    Texture* const picture = upscale_picture(s, p, &picture_level, &scene_in, &scene_format, &sharpen_only);
+    bool sharpen_only = false, scene_swizzled = false;
+    Texture* const picture = upscale_picture(s, p, &picture_level, &scene_in, &scene_format, &sharpen_only, &scene_swizzled);
     // (HOS_FRAME_SKIP_TAIL: the upscale's program, for the replay's part before its next dispatch)
     if (s.has_prog && skip_tail_on() && upscale_program(p)) skip_tail_note_upscale(s.prog.serial, s.prog.sd[0].data);
     // (the scene sizes whose camera and depth are kept follow from it, with no engine too)
@@ -15562,7 +15571,7 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     if (picture && scene_takers_no_engine()) temporal_note_picture(picture, picture_level);
     world_depth_at(cmd, s, p);   // (longshot: the mods' World roots' depth test, before an upscaler takes the dispatch)
     scene_upscale_at(s, p);      // (longshot: stamp 3D gameplay scene across all upscale/native routes for frame generation)
-    if (picture && !sharpen_only && fx_any() && fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE, scene_in, scene_format))
+    if (picture && !sharpen_only && fx_any() && fx_run(cmd, MKWVK_FX_BEFORE_UPSCALE, scene_in, scene_format, scene_swizzled))
         bound().reset();   // (the effects bound pipelines of their own; the dispatch's descriptors are pushed again: fx_run)
     if (fsr3_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(st_dispatches++);
     if (temporal_stand_in(cmd, s, p)) return finish_upscale_picture(cmd, picture, picture_level, scene_in, !sharpen_only, !sharpen_only), void(st_dispatches++);

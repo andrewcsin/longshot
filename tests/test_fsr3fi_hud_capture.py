@@ -57,11 +57,16 @@ bool world_layer_any() { return world_on; }
 bool sharpen_now = false;   // (the Sharpness row: vk_sharpen.h)
 bool sharpen_on() { return sharpen_now; }
 // (the scene's view format: its texture's NVN format, here the same as the image's)
-struct nvn_tex { int format; };
-struct nvn_view {};
+// (and its swizzle, which upscale_picture reports for the effects: the texture's own, identity)
+enum { NVN_TEXTURE_SWIZZLE_R = 2, NVN_TEXTURE_SWIZZLE_G = 3, NVN_TEXTURE_SWIZZLE_B = 4 };
+struct nvn_texdesc { unsigned swizzle_r = NVN_TEXTURE_SWIZZLE_R, swizzle_g = NVN_TEXTURE_SWIZZLE_G, swizzle_b = NVN_TEXTURE_SWIZZLE_B; };
+struct nvn_tex { int format; nvn_texdesc d{}; };
+struct nvn_view { bool set_swizzle = false; unsigned swz[4]{}; };
 constexpr int NVN_SCENE = 7;
+bool swap_rb = false;   // (the scene's texture with red and blue swapped)
 bool texture_of(int id, nvn_tex* t, nvn_view*, bool* has_view) {
     *t = {id == 1 ? NVN_SCENE : 0};
+    if (swap_rb) t->d.swizzle_r = NVN_TEXTURE_SWIZZLE_B, t->d.swizzle_b = NVN_TEXTURE_SWIZZLE_R;
     *has_view = false;
     return id == 1;
 }
@@ -153,7 +158,17 @@ int main() {
         std::fprintf(stderr, "The scene before the upscale, or its format, was not given\n");
         std::exit(1);
     }
-    world_on = false;
+    bool swizzled = true;
+    if (upscale_picture(NvnState{}, full, &level, &scene, &scene_format, &sharpen_only, &swizzled) != &out_tex || swizzled) {
+        std::fprintf(stderr, "The scene's view with its own channels was said to move them\n");
+        std::exit(1);
+    }
+    swap_rb = true;
+    if (upscale_picture(NvnState{}, full, &level, &scene, &scene_format, &sharpen_only, &swizzled) != &out_tex || !swizzled) {
+        std::fprintf(stderr, "The scene's view with red and blue swapped was not said to move its channels\n");
+        std::exit(1);
+    }
+    swap_rb = world_on = false;
     std::puts("PASS: FSR 3.1 HUD capture selects the native gameplay picture and keeps its other guards");
 }
 '''

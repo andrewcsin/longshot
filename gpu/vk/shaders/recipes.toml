@@ -55,6 +55,7 @@ builtin = [
     { name = "fx_load_comp", source = "fx_load.comp", target = "vulkan1.2" },
     { name = "fx_store_comp", source = "fx_store.comp", target = "vulkan1.2" },
     { name = "fx_store_rgba_comp", source = "fx_store.comp", target = "vulkan1.2", defines = ["FX_RGBA16F"] },
+    { name = "fx_store_e5_comp", source = "fx_store.comp", target = "vulkan1.2", defines = ["FX_RGB9E5"] },
     { name = "fx_vert", source = "fx.vert", target = "vulkan1.2" },
     { name = "hdr_encode_comp", source = "hdr_encode.comp", target = "vulkan1.2" },
     { name = "hdr_nits_comp", source = "hdr_encode.comp", target = "vulkan1.2", defines = ["HDR_NITS"] },

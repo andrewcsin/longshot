@@ -4955,6 +4955,7 @@ dependencies = [
  "cc",
  "game-sites",
  "host-sys",
+ "native-build",
  "native-hook",
 ]
 

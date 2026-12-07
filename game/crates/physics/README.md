@@ -9,8 +9,8 @@ See [Native physics](../../../docs/dev/reference/native-physics/README.md) for t
 - `kernels/`: the kernels, C written from the specs, one file a kit (`physics_vbox.c`, `physics_worldbox.c`,
   `physics_bodybox.c`, `physics_contact.c`, `physics_epabox.c`, `physics_support.c`, `physics_relxf.c`,
   `physics_triangle.c`), each with its interface header (the call's arguments and results by meaning). `build.rs`
-  compiles them with `cc` (clang only, gnu11, no contraction, no strict aliasing, at the game's x86-64 level) into
-  this crate, so they reach the game inside `liblongshot_rs.a`; `kernels/layout.c` measures the interfaces for
+  compiles them with `cc` (clang and the game's CPU level by `native-build`, gnu11, no contraction, no strict aliasing)
+  into this crate, so they reach the game inside `liblongshot_rs.a`; `kernels/layout.c` measures the interfaces for
   `src/ffi.rs`'s test.
 - `src/lib.rs`: the switch, `HOS_AB`, the float-mode gate, the guest-memory resolvers the kernels are given (the
   routine's own frame refused; outputs outside the game's loaded image), and `callbacks()`, the engine callbacks
@@ -106,17 +106,17 @@ The proof would cover modifiers that read or change that state, as well as fault
 
 ## The compiler
 
-`build.rs` builds the kernels with clang only: a compiler named for the target (`CC_<target>`, `TARGET_CC`, `CC`) is
-kept and refused unless it is clang; with none named, cc's default if it is clang, else `clang` from PATH (a Linux
-system whose `cc` is GCC), else an error naming the compiler. The kernels were written and proven with clang. Four of
-them read the x86 float control (MXCSR) and put it back: the relative placement sets flush to zero for a stretch (on
-a flush-to-zero call), the EPA box sets its own working control, the vertex box clears flush to zero where the host
-had it set, and the body box changes nothing in between. Each of them keeps its float operations inside that stretch:
-the EPA box with `#pragma STDC FENV_ACCESS ON`, the relative placement, the vertex box and the body box by `build.rs`
-compiling them with `-ffp-model=strict` (its `FENV` list), which clang documents as that pragma over the whole file;
-`-ffp-contract=off` still follows it. A kernel that writes MXCSR goes in that list or carries the pragma. Each kernel
-is exact at x86-64 and at x86-64-v3 (its interface asks both). Longshot's toolchain is clang on both platforms
-(tools.lock's llvm-mingw on Windows, clang on Linux).
+`build.rs` builds the kernels by `native-build`'s rule (its crate docs): with clang whatever C compiler the rest of the
+build is given (the one cargo is given when it is clang, else the clang the game's build takes; MSVC refused), at the
+game's CPU level (the target's baseline when cargo has no `-Ctarget-cpu`). The kernels were written and proven with
+clang. Four of them read the x86 float control (MXCSR) and put it back: the relative placement sets flush to zero for a
+stretch (on a flush-to-zero call), the EPA box sets its own working control, the vertex box clears flush to zero where
+the host had it set, and the body box changes nothing in between. Each of them keeps its float operations inside that
+stretch: the EPA box with `#pragma STDC FENV_ACCESS ON`, the relative placement, the vertex box and the body box by
+`build.rs` compiling them with `-ffp-model=strict` (its `FENV` list), which clang documents as that pragma over the
+whole file; `-ffp-contract=off` still follows it. A kernel that writes MXCSR goes in that list or carries the pragma.
+Each kernel is exact at x86-64 and at x86-64-v3 (its interface asks both), and none is built for a level of its own, so
+none needs a CPU check.
 
 ## The float status
 

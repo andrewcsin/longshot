@@ -104,6 +104,7 @@ uint64_t requested_block[8]{};
 Pool pools[8]{};
 VmaPool image_pool{}, texture_pool{}, texture_small_pool{};
 bool image_pool_tried{}, texture_pool_tried{};
+uint32_t image_pool_type{};
 uint64_t texture_pool_kept{};
 uint64_t image_block() { return 128ull << 20; }
 const char* compact_env;

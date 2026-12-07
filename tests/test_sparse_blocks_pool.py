@@ -60,7 +60,6 @@ bool fail_pool;
 Pool pools[4]{};
 Allocation allocations[64]{};
 int made;
-uint32_t allocated_bytes_counted;
 const char* block_env;
 const char* test_getenv(const char* name) { return !std::strcmp(name, "RX_VK_SPARSE_BLOCK_MB") ? block_env : nullptr; }
 #define getenv test_getenv
@@ -86,7 +85,7 @@ int vmaAllocateMemory(int, const VkMemoryRequirements* r, const VmaAllocationCre
     info->deviceMemory = out, info->offset = 0;
     return VK_SUCCESS;
 }
-void buffer_count(VmaAllocation, bool made_now) { allocated_bytes_counted += made_now; }
+void buffer_count(VmaAllocation, bool) {}
 VmaPool sparse_pool{};
 uint32_t sparse_pool_type = UINT32_MAX;
 @FUNCTIONS@

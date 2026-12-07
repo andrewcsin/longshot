@@ -746,7 +746,9 @@ impl P<'_, '_> {
                 let title =
                     self.cx.title.clone().or_else(|| props.title.as_deref().map(str::to_string)).unwrap_or_default();
                 let side = bar[3] - bar[1];
-                let boxes = if self.cx.popout == 0 { 1.0 } else { 2.0 };
+                // (the pop-out box is the root window's: a Window inside it has none)
+                let popout = if i == 0 { self.cx.popout } else { 0 };
+                let boxes = if popout == 0 { 1.0 } else { 2.0 };
                 let tb = rect(bar[0] + pad, bar[1], bar[2] - side * boxes - pad, bar[3]);
                 self.label(
                     &title,
@@ -762,8 +764,8 @@ impl P<'_, '_> {
                 let m = side / 3.0;
                 let close = rect(bar[2] - side + m, bar[1] + m, bar[2] - m, bar[3] - m);
                 crate::icons::paint(crate::icons::CLOSE, close, col(ColorToken::Muted), clip, &mut self.out.list);
-                if self.cx.popout != 0 {
-                    let icon = if self.cx.popout == 2 { crate::icons::POP_IN } else { crate::icons::POP_OUT };
+                if popout != 0 {
+                    let icon = if popout == 2 { crate::icons::POP_IN } else { crate::icons::POP_OUT };
                     let r = rect(bar[2] - side * 2.0 + m, bar[1] + m, bar[2] - side - m, bar[3] - m);
                     crate::icons::paint(icon, r, col(ColorToken::Muted), clip, &mut self.out.list);
                 }

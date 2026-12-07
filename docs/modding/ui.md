@@ -863,7 +863,8 @@ back. `popOut={false}` takes that box away, for a window made for the game's pic
 popup or a menu of the mod's own (a window draws no fill of its own: give it a `background` in its style, such as
 `$card`). The player cannot drag it, so place it with `x`, `y` or `dock`; Esc, B and its
 `closeOn` key close it while it has the focus, so mount it with `focus: true` when the player opens it, and give it a
-way to close a mouse can reach (a Close button).
+way to close a mouse can reach (a Close button). With `passInput` the game keeps the keys and the controller, so
+neither Back nor `closeOn` reaches it: such a window needs a Close control (or an action of the mod's) of its own.
 
 ```tsx
 // (practice_menu: a keybind setting of the mod's; its key opens the menu and, pressed in it, closes it)

@@ -431,7 +431,8 @@ declare module "longshot/ui" {
     fullscreen?: boolean;
     dock?: "top" | "bottom" | "start" | "end"; passInput?: boolean;
     /** false: no title bar (no title, close box or pop-out box), its contents from its top: the player cannot drag it,
-     *  and closes it with Back (Esc, B) or its closeOn key while it has the focus. Place it with x, y or dock. */
+     *  and closes it with Back (Esc, B) or its closeOn key while it has the focus (with passInput neither reaches it:
+     *  give it a Close control of its own). Place it with x, y or dock. */
     titleBar?: boolean;
     /** false: no pop-out box in its title bar, so it stays in the game's picture (one popped out comes back). */
     popOut?: boolean;

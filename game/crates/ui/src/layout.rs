@@ -368,7 +368,10 @@ impl Build<'_, '_, '_, '_> {
                 measure = Some(Measure::Fixed(0.0, h));
             }
             Kind::Window if p.fullscreen => {
-                s.padding.top = top_plus(&s, title_bar(p));
+                // (no bar: the style's own top padding as it is, a percentage too)
+                if !p.no_title_bar {
+                    s.padding.top = top_plus(&s, TITLE_BAR);
+                }
                 s.size.width = Dimension::percent(1.0);
                 s.size.height = Dimension::percent(1.0);
             }
@@ -380,7 +383,9 @@ impl Build<'_, '_, '_, '_> {
                 s.display = taffy::style::Display::Grid;
             }
             Kind::Window => {
-                s.padding.top = top_plus(&s, title_bar(p));
+                if !p.no_title_bar {
+                    s.padding.top = top_plus(&s, TITLE_BAR);
+                }
                 if s.size.width.is_auto() {
                     s.size.width = Dimension::length(p.width.unwrap_or(WINDOW_W));
                 }

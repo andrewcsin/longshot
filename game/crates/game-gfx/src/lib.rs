@@ -1,0 +1,72 @@
+//! The engine port (`RX_VK_ENGINE`): the game's graphics layer, its functions that spoke to the console's graphics API,
+//! ported to the renderer's engine API (`gpu/vk/engine_api.h`), each a callback at the site of the function it
+//! replaces.
+//!
+//! - [`engine`]: the engine API as a Rust [`engine::Backend`], the renderer's table behind it, and the way each port
+//!   reaches it ([`engine::Port`]): with no table a port answers 0 and the lifted body runs.
+//! - [`parts`]: the groups, each a closed unit of the port that runs whole or not at all (`RX_VK_ENGINE_PARTS`).
+//! - [`trace`]: the trace backend, the engine API on no renderer, whose effect the differential checks compare with
+//!   the original functions' (`gpu/vk/draw_tuple.h`'s encoding).
+//! - `layout`: build e0f3ccfa's offsets the ports read.
+//!
+//! `RX_VK_ENGINE` unset or 0 installs no callback: the game runs as without the port. Its sites' rows are
+//! `game/sites/sites.toml`'s "engine port" block; the named locations a port reads come through [`Locations`] (the
+//! core's table: game-core depends on this crate, not this crate on it).
+
+mod layout;
+
+pub mod engine;
+pub mod parts;
+pub mod trace;
+
+use std::sync::OnceLock;
+
+use game_sites::SiteFn;
+
+use crate::parts::Parts;
+
+/// The game's named locations (game-core's `locations`) by name.
+pub trait Locations: Sync {
+    /// The location `name` as a function of the game's: its address, `None` when this build has none there.
+    fn func(&self, name: &str) -> Option<u64>;
+}
+
+/// The named locations [`callbacks`] was given.
+static LOCATIONS: OnceLock<&'static dyn Locations> = OnceLock::new();
+
+/// The named locations, once [`callbacks`] has run (at start, before any site's call).
+#[must_use]
+pub fn locations() -> Option<&'static dyn Locations> {
+    LOCATIONS.get().copied()
+}
+
+/// Each group's sites, by [`parts::GROUPS`]' order.
+const SITES: [&[(&str, SiteFn)]; parts::GROUPS.len()] = [];
+
+const SWITCH: &str = "RX_VK_ENGINE";
+const PARTS: &str = "RX_VK_ENGINE_PARTS";
+
+/// A value by the switches' one rule: "", "0", "false", "off" or "no" (any case) is off.
+fn value_on(v: &str) -> bool {
+    let t = v.trim_matches([' ', '\t']);
+    !(t.is_empty() || ["0", "false", "off", "no"].iter().any(|w| t.eq_ignore_ascii_case(w)))
+}
+
+/// The sites of the groups `parts` runs, the groups in `table`'s order.
+fn sites(parts: Parts, table: &[&[(&'static str, SiteFn)]]) -> Vec<(&'static str, SiteFn)> {
+    table.iter().enumerate().filter(|(i, _)| parts.on_index(*i)).flat_map(|(_, s)| s.iter().copied()).collect()
+}
+
+/// The port's engine callbacks, installed at start (`game_core::engine`): none unless `RX_VK_ENGINE` is on, then the
+/// sites of every group `RX_VK_ENGINE_PARTS` runs.
+#[must_use]
+pub fn callbacks(locs: &'static dyn Locations) -> Vec<(&'static str, SiteFn)> {
+    if !host_sys::paths::switch(SWITCH).is_some_and(|v| value_on(&v)) {
+        return Vec::new();
+    }
+    let _ = LOCATIONS.set(locs);
+    sites(Parts::parse(host_sys::paths::switch(PARTS).as_deref()), &SITES)
+}
+
+#[cfg(test)]
+mod tests;

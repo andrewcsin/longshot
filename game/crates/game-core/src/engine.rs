@@ -202,6 +202,8 @@ fn features() -> Vec<EngineCallback> {
     v.extend(cloth::callbacks().into_iter().map(|(site, f)| rust(site, f)));
     // ---- the software occlusion rasterizer on host code (HOS_NATIVE_OCC_RASTER: none when it is 0) ----
     v.extend(occ_raster::callbacks().into_iter().map(|(site, f)| rust(site, f)));
+    // ---- the engine port (RX_VK_ENGINE: none unless it is on; then the groups' sites RX_VK_ENGINE_PARTS runs) ----
+    v.extend(game_gfx::callbacks(&crate::locations::BY_NAME).into_iter().map(|(site, f)| rust(site, f)));
     v
 }
 

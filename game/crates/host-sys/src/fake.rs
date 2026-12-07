@@ -597,6 +597,21 @@ pub(crate) fn switch(name: &str) -> Option<String> {
     with(|h| h.switches.get(name).cloned())
 }
 
+/// The renderer's engine API table the stand-in host gives (`crate::gfx_engine::table`): none until a test sets one.
+/// One for the process, not a thread's (the game side keeps the first table it gets for the run): [`reset`] leaves it.
+static GFX_ENGINE: std::sync::atomic::AtomicPtr<crate::gfx_engine::MkwVkEngine> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// Sets the engine API table the stand-in host gives from now on (`None`: none, as before the renderer starts).
+pub fn set_gfx_engine(t: Option<&'static crate::gfx_engine::MkwVkEngine>) {
+    let p = t.map_or(std::ptr::null_mut(), |t| std::ptr::from_ref(t).cast_mut());
+    GFX_ENGINE.store(p, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn gfx_engine() -> *const crate::gfx_engine::MkwVkEngine {
+    GFX_ENGINE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The renderer's state on the rendering sites, as `host/nn_vi.c` would hold it (`crate::render`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Render {

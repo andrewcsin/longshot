@@ -9,6 +9,21 @@
 
 use core::mem::{offset_of, size_of};
 
+/// The started renderer's table ([`crate::ffi::hos_gfx_engine`]; the stand-in host's under the feature `fake`): null
+/// unless the renderer runs with `RX_VK_ENGINE`, and null before it has started.
+#[must_use]
+pub fn table() -> *const MkwVkEngine {
+    #[cfg(not(feature = "fake"))]
+    {
+        // SAFETY: no arguments; the host returns null or its table.
+        unsafe { crate::ffi::hos_gfx_engine() }
+    }
+    #[cfg(feature = "fake")]
+    {
+        crate::fake::gfx_engine()
+    }
+}
+
 /// The entries the table has (`MKWVK_ENGINE_VERSION`): each step of the port that appends entries bumps it.
 pub const MKWVK_ENGINE_VERSION: u32 = 1;
 /// The shader stages a bind names: vertex 0, fragment 1, geometry 2, tessellation control 3, tessellation evaluation

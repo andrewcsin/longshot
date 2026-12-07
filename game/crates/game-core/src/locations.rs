@@ -385,6 +385,20 @@ impl Location {
     }
 }
 
+/// The named locations by their names, for the crates below the core that cannot name [`Location`] (game-gfx: the
+/// core depends on it).
+#[derive(Debug)]
+pub struct ByName;
+
+/// The one [`ByName`].
+pub static BY_NAME: ByName = ByName;
+
+impl game_gfx::Locations for ByName {
+    fn func(&self, name: &str) -> Option<u64> {
+        Location::by_name(name)?.func().map(|f| f.0)
+    }
+}
+
 /// The host's table, read once: one address each, by [`Location`]'s order.
 #[cfg(not(any(test, feature = "fake")))]
 fn resolved() -> &'static [u64; COUNT] {

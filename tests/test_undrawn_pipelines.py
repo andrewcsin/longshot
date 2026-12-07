@@ -12,6 +12,8 @@ release cut out of vk_draw.cpp, with a clock the check moves:
   handle are not destroyed then; the one kept since goes at the pass after;
 - each is destroyed once, and the queue of those let go empties over the recordings;
 - RX_VK_UNDRAWN_RELEASE_S=0 keeps them for the session, and a --prepare-shaders run (LONGSHOT_PREPARE_ONLY) lets none go;
+- a key whose pipeline a start made and destroyed at once (pipeline_let_go, a start that keeps only the drawn ones) is
+  deferred and counted as let go, as one the pass let go; one that waits made keeps its pipeline;
 - a session that loads programs at their create calls (RX_VK_LOAD=create) lets none go: its late draws would build at
   area arrivals for ~0.5 GB, so only a start that loaded every listed program before the title does.
 The draw's side (a key let go made again from the caches, not counted as a load the caches lacked) is in
@@ -96,6 +98,12 @@ int main(int argc, char** argv) {
     CHECK(pipeline_keep_ready(3, handle(0x30)));
     CHECK(pipeline_keep_ready(5, handle(0x50)));
     pipeline_defer(6);
+    pipeline_let_go(7);   // (made and destroyed at once by a start that keeps only the drawn ones: deferred and let go)
+    CHECK(deferred(7));
+    CHECK(pipeline_keep_ready(8, handle(0x80)));
+    pipeline_let_go(8);   // (one that waits made keeps its pipeline)
+    take(8);
+    CHECK(!kept_released.count(8));
     for (uint64_t k = 100; k < 400; k++) CHECK(pipeline_keep_ready(k, handle(0x1000 + k * 16)));
     at(0);       // (the first recording: the clock starts)
     take(1);     // (drawn)
@@ -121,7 +129,7 @@ int main(int argc, char** argv) {
         CHECK(deferred(2) && deferred(3));
         for (uint64_t k = 100; k < 400; k++) CHECK(gone(handle(0x1000 + k * 16)) && deferred(k));
         CHECK(!gone(handle(0x10)) && !gone(handle(0x40)) && !gone(handle(0x50)) && !gone(handle(0x51)));
-        CHECK(!deferred(4) && !deferred(5) && !kept_released.count(6));
+        CHECK(!deferred(4) && !deferred(5) && !kept_released.count(6) && deferred(7));
         CHECK(destroyed.size() == 302);
         at(180);   // (the one kept since the first pass, and the replaced one, have now waited a whole period)
         CHECK(gone(handle(0x40)) && deferred(4) && gone(handle(0x51)) && deferred(5));
@@ -151,6 +159,10 @@ def main():
     if "void pipelines_undrawn_tick_at(" not in cut:
         print("FAIL: vk_draw.cpp lets go of no pipeline kept ready (no pipelines_undrawn_tick_at beside pipeline_keep_ready): "
               "the ones no draw takes stay for the session")
+        return 1
+    if "void pipeline_let_go(" not in cut:
+        print("FAIL: vk_draw.cpp has no pipeline_let_go: a key a start destroys at once is not counted as let go, and its "
+              "first draw counts as a load the caches lacked")
         return 1
 
     with tempfile.TemporaryDirectory(prefix="undrawn-pipelines-") as tmp:

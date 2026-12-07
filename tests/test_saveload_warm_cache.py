@@ -13,6 +13,8 @@ Checks the behaviors behind save-load warm-cache stalls and skipped 3D draws (no
     of its cache once, as on `main`.
   - A pipeline made ahead and let go undrawn (pipelines_undrawn_tick_at, tests/test_undrawn_pipelines.py): its draw makes
     its program's modules again where they went, asks its cache, and never counts it as a load the caches lacked.
+  - The record of drawn pipelines (longshot_pipelines_drawn.bin, tests/test_pipelines_drawn.py): a key's first draw this
+    session is written once, however its pipeline is made; a later draw is not, and a lit variant's never.
 
 python -I -B tests/test_saveload_warm_cache.py [--cxx g++] [--source-dir .]
 """
@@ -288,6 +290,8 @@ inline uint64_t pipeline_key(const Program& p, const NvnState&, const Targets&, 
 inline bool pipeline_note(uint64_t, const Program&, const NvnState&, const Targets&, VkPrimitiveTopology, const uint8_t*) {
     return stub_fresh_note;
 }
+static std::vector<uint64_t> stub_drawn;   // (pipeline_drawn's keys, in order)
+inline void pipeline_drawn(uint64_t key) { stub_drawn.push_back(key); }
 inline bool predicted_key(uint64_t) { return stub_predicted; }
 inline void predicted_use(int how) { ++stub_predicted_use_calls; stub_predicted_use_how = how; }
 inline bool gpl_wanted() { return stub_gpl; }
@@ -586,6 +590,37 @@ int main() {
     PipeEntry* e3a = graphics_pipeline(p3, s, at, 3, types);
     PipeEntry* e3b = graphics_pipeline(p3, s, at, 3, types);
     CHECK(e3a && e3a == e3b && stub_jobs_pushed == 1);
+
+    // 8. A key's first draw this session is written in the record of drawn pipelines (pipeline_drawn), once, whichever way
+    //    it is made (new, kept ready, deferred, let go); a later draw of it is not; a lit variant's (not in the notes) never.
+    pipe_fast_mode = 0;
+    reset_pipe_counters();
+    const size_t drawn_before = stub_drawn.size();
+    CHECK(std::count(stub_drawn.begin(), stub_drawn.end(), k2b) == 1);   // (6b: one let go, drawn)
+    CHECK(std::count(stub_drawn.begin(), stub_drawn.end(), k2) == 1);    // (6: one deferred, drawn)
+    Program p4{0x31, 1, false, false};
+    const uint64_t k4 = pipeline_key(p4, s, at, 3);
+    kept_ready[k4] = reinterpret_cast<VkPipeline>(static_cast<uintptr_t>(0x4444));   // (made ahead: kept ready)
+    kept_ready_n.store(kept_ready.size(), std::memory_order_release);
+    PipeEntry* e4 = graphics_pipeline(p4, s, at, 3, types);
+    PipeEntry* e4b = graphics_pipeline(p4, s, at, 3, types);
+    CHECK(e4 && e4 == e4b && e4->ready.load());
+    Program p5{0x32, 1, false, false};
+    const uint64_t k5 = pipeline_key(p5, s, at, 3);
+    graphics_pipeline(p5, s, at, 3, types);   // (new to play: the background build)
+    graphics_pipeline(p5, s, at, 3, types);
+    Program p6{0x33, 1, false, false};
+    p6.rt_gi = true;
+    kept_ready[pipeline_key(p6, s, at, 3)] = reinterpret_cast<VkPipeline>(static_cast<uintptr_t>(0x6666));   // (taken)
+    kept_ready_n.store(kept_ready.size(), std::memory_order_release);
+    CHECK(graphics_pipeline(p6, s, at, 3, types)->ready.load());
+    Program p7{0x34, 1, false, false};
+    p7.rt_refl = 1;
+    kept_ready[pipeline_key(p7, s, at, 3)] = reinterpret_cast<VkPipeline>(static_cast<uintptr_t>(0x7777));   // (taken)
+    kept_ready_n.store(kept_ready.size(), std::memory_order_release);
+    CHECK(graphics_pipeline(p7, s, at, 3, types)->ready.load());
+    CHECK(stub_drawn.size() == drawn_before + 2);
+    CHECK(std::count(stub_drawn.begin(), stub_drawn.end(), k4) == 1 && std::count(stub_drawn.begin(), stub_drawn.end(), k5) == 1);
 
     if (fails) {
         std::fprintf(stderr, "FAIL: %d checks failed\n", fails);

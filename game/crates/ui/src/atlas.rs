@@ -34,8 +34,10 @@ pub const PAGE_SIZE: u32 = 1024;
 const PAD: u32 = 1;
 /// Sub-pixel positions across a pixel.
 pub const X_BUCKETS: u8 = 4;
-/// R8 pages at most, by default.
-pub const R8_PAGES: usize = 4;
+/// R8 mask pages at most, by default.
+/// CJK fallback fonts can need many glyphs at multiple sizes and sub-pixel buckets.
+/// Extra pages reduce same-frame atlas exhaustion; they are allocated on demand.
+pub const R8_PAGES: usize = 16;
 /// RGBA8 pages at most, by default.
 pub const RGBA_PAGES: usize = 2;
 /// The largest glyph rasterised, pixels a side (a larger one is skipped: no shelf could take it).

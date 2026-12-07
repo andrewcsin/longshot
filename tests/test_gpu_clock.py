@@ -275,13 +275,35 @@ def check_source():
     need("vk_gpu_clock.cpp", clock, ["constexpr size_t kLevelPath = 96, kNodePath = 48;",
                                      'static_assert(kLevelPath >= sizeof "/sys/dev/char/4294967295:4294967295/device/'
                                      'power_dpm_force_performance_level" && kNodePath >= sizeof "/dev/dri/renderD4294967295",'])
-    # (the thread's clock and the waits' total in ns, 64 bits, with their types: a total narrowed goes back past 2^31 ns)
-    need("DrmIo", io, ["std::array<char, kLevelPath> path;", "static int64_t now() { return gpu_clock_now(); }",
-                       "static int64_t waited() { return gpu_clock_waits.total.load(std::memory_order_relaxed); }",
-                       "bool set(unsigned state) {",   # (the state asked, whole: a bool would ask 1, the standard, for the peak)
-                       "return read_line(path.data(), out, n);",
-                       "q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;",
-                       "if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0) return true; err = errno; return false;"])
+    # (whole, its logs out, as reviewed: the thread's clock and the waits' total in ns, 64 bits; the level read from the
+    # thread's own copy of its path; the state asked whole, on the file and context start left open, nothing before
+    # the ioctl; its errno kept for the log)
+    whole_io = """struct DrmIo {
+        int fd;
+        uint32_t id;
+        std::array<char, kLevelPath> path;
+        int err = 0;
+        static int64_t now() { return gpu_clock_now(); }
+        static int64_t waited() { return gpu_clock_waits.total.load(std::memory_order_relaxed); }
+        bool level(char* out, size_t n) const { return read_line(path.data(), out, n); }
+        bool set(unsigned state) {
+            Ctx q{};
+            q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;
+            if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0) return true;
+            err = errno;
+            return false;
+        }
+        static void unread(unsigned held) {}
+        static void theirs(const char* level, unsigned held) {}
+        void refused(unsigned want, unsigned held) const {}
+        static void changed(unsigned want, const gpu_clock::Adapt& a, int changes) {
+            if (want == gpu_clock::PEAK) else
+        }
+    }"""
+    if squash(drop_logs(io)) != squash(whole_io):
+        mine, theirs = squash(drop_logs(io)), squash(whole_io)
+        at = next((k for k, (x, y) in enumerate(zip(mine, theirs)) if x != y), min(len(mine), len(theirs)))
+        raise SystemExit("DrmIo: no longer as reviewed, from: " + mine[max(0, at - 60):at + 60])
 
     # (its documentation is the gpu_clock setting's help (system/renderer-settings, RX_VK_GPU_CLOCK's SETTING row in
     # gpu/vk/switches.def), which names the values that hold a clock, and its switch values map to them)

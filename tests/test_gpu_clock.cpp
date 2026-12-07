@@ -783,6 +783,20 @@ int main() {
         expect(!on && io.t == 8'500'000'000 && io.asked.empty() && io.unreads == 1 && io.theirs_n == 1,
                "worker: someone's level read after an unread one: theirs, the adapting ends at 8.5 s, nothing asked");
     }
+    {   // (the same with the peak held: the level unread at the standard's try (34.5 s), then someone's at the retry)
+        FakeIo io;
+        Worker<FakeIo> wk(io, STANDARD);
+        bool on = true;
+        while (on && io.asked.empty() && io.t < 10 * s) on = tick(wk, 0.12);   // (the peak at 4.5 s)
+        io.lvl = nullptr;
+        while (on && !io.unreads && io.t < 40 * s) on = tick(wk, 0.12);   // (unread at the standard's try)
+        const int64_t unread_at = io.t;
+        io.lvl = "high";
+        while (on && io.t < 60 * s) on = tick(wk, 0.12);
+        expect(unread_at == 34'500'000'000 && !on && io.t > unread_at && io.asked.size() == 1 && io.asked[0].second == PEAK &&
+                   io.unreads == 1 && io.theirs_n == 1,
+               "worker: the peak held, someone's level read after an unread one at the standard's try: theirs, nothing asked");
+    }
     // (no thread for the rule: the start's standard is not left without it)
     {
         FakeIo io;

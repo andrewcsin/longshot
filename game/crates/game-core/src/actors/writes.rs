@@ -554,7 +554,7 @@ impl WriteQueue {
             t.e[n] = self.pending[i].e;
             n += 1;
         }
-        // (an actor's setter before its hits and resets: [`take_writes`] leaves its hits when it cannot take the setter)
+        // (an actor's setter before its hits and resets: [`take_writes`] leaves its hits when it cannot take a life)
         t.e[..n].sort_by_key(|e| (e.actor, WriteKinds(e.what).intersects(ONE_SHOT)));
         t.n = u32::try_from(n).expect("at most WRITES_MAX");
         if n == 0 {
@@ -762,11 +762,12 @@ pub fn site_writes(g: &mut GuestCtx<'_>, table: &WriteTable, actor: u64) {
 }
 
 /// The writes of the table for `actor` that `wanted` names, each taken by its ticket and handed to `make` (`false`:
-/// dropped). The actor's setter comes first (the table's order): one this update cannot take (taken back by the main
-/// thread for a later write to join it, handed on to a newer table, or made already) leaves the actor's hits of this
-/// table for the update that takes it, so a hit never lands before the setter of its frame (a life it was queued to
-/// lower). Each still has its own ticket: a hit is taken back alone. An air peak reset follows no setter: it is made at
-/// the update it reaches, as it was asked for that one.
+/// dropped). The actor's setter comes first (the table's order): one that sets its life and this update cannot take
+/// (taken back by the main thread for a later write to join it, handed on to a newer table, or made already) leaves
+/// the actor's hits of this table for the update that takes it, so a hit never lands before the life it was queued to
+/// lower. A setter of other fields holds back no hit: they do not change what a hit does. Each hit still has its own
+/// ticket: a hit is taken back alone. An air peak reset follows no setter: it is made at the update it reaches, as it
+/// was asked for that one.
 fn take_writes(
     table: &WriteTable,
     actor: u64,
@@ -775,16 +776,16 @@ fn take_writes(
 ) {
     let entries = table.entries();
     let lo = entries.partition_point(|e| e.actor < actor);
-    let mut setter_left = false;
+    let mut life_left = false;
     for e in entries[lo..].iter().take_while(|e| e.actor == actor) {
         let what = WriteKinds(e.what);
-        if !wanted(e) || (what.intersects(WriteKinds::DAMAGE) && setter_left) {
+        if !wanted(e) || (what.intersects(WriteKinds::DAMAGE) && life_left) {
             continue;
         }
         let Some(ticket) = table.tickets.0.get(e.ticket as usize) else { continue };
         let want = (table.epoch << 2) | T_WAITING;
         if ticket.compare_exchange(want, (table.epoch << 2) | T_TAKEN, Ordering::AcqRel, Ordering::Relaxed).is_err() {
-            setter_left |= !what.intersects(ONE_SHOT);
+            life_left |= what.contains(WriteKinds::LIFE);
             continue;
         }
         let ok = make(e);

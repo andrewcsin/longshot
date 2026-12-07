@@ -1,8 +1,8 @@
 # Input
 
 The game sees one Pro Controller on Npad No. 1. [`host/nn_hid.c`](../../../host/nn_hid.c) builds it by merging every
-source: SDL controllers, XInput, the keyboard and the mouse. Buttons map by position (the bottom face button is the
-Switch's bottom one, B). Player-facing controls are in [Settings](../../user/graphics-and-controls.md).
+source: SDL controllers, XInput, the keyboard and the mouse. The bindings map physical button positions to game inputs.
+Player-facing controls are in [Settings](../../user/graphics-and-controls.md).
 
 ## Bindings
 
@@ -11,7 +11,9 @@ press each control) and its rules: the defaults, what a rebind takes from other 
 presets. `longshot-game` keeps it beside the settings (`settings_now.rs`), reads it from the file's `pad_<name>`,
 `key_<name>` and `sprint_auto_bind` lines, and writes them back with every change, so nothing has to report that the
 bindings moved. Turning the Sprint row on or off, choosing a Layout preset and Reset to defaults are changes of it like a
-rebind. A start changes none of them: a file's inputs are the player's.
+rebind. Auto uses the first controller's detected type. The Switch layout puts A on the right, and the PC layout puts A
+on the bottom. When the controller changes, the automatic layout updates the live bindings. A saved manual layout or
+face-button binding keeps its choices.
 
 The host only reads: `host/nn_hid.c` copies the table when `game_binds_generation` moves (`game_binds_read`), and a read
 of the controllers keeps the copy it began with. Sprint's row and Toggle are in the copy, published with the bindings
@@ -21,7 +23,7 @@ they go with. The renderer and the button prompts ask for single slots
 | Source | Code | Notes |
 |---|---|---|
 | SDL controllers | [`host/pad_sdl.c`](../../../host/pad_sdl.c) | Read by the builder (`build_core::pads`, SDL3 in the builder) for every start it makes, confined or not, over the pads slot; the game's own SDL opens none then, so no pad is read twice. Its own thread polls every 4 ms (on Linux, the window's thread). Also motion and rumble |
-| XInput | `nn_hid.c` | Polled only while SDL has no controller open (`HOS_XINPUT=1` polls it always), on a thread of its own (`xinput_main`): every 2 ms while a pad is there, every 100 ms while none is. Never on the game's thread: asking an empty slot is slow, and the game hitched once a second for players with no controller |
+| XInput | `nn_hid.c` | Polled only while SDL has no controller open (`HOS_XINPUT=1` polls it always), and beside SDL's in Windows' Xbox mode (`xbox_mode_on`, asked of Windows once a second): there a controller's input goes only to the window in front, so the builder's SDL reads it at rest and the game reads XInput itself (#3399). On a thread of its own (`xinput_main`): every 2 ms while a pad is there, every 100 ms while none is. Never on the game's thread: asking an empty slot is slow, and the game hitched once a second for players with no controller |
 | Switch 2 Pro Controller | [`build_core::switch2`](../../../builder/crates/build-core/src/switch2.rs) | Windows, USB and Bluetooth LE. Over USB, read by the builder through WinUSB (its vendor interface: start-up, calibration, the NFC reader) and HID (its reports, rumble); over Bluetooth ([`switch2::ble`](../../../builder/crates/build-core/src/switch2/ble.rs), WinRT) through its GATT service: paired with this PC when SYNC is held, woken by any button after, the same commands, reports and rumble (no NFC reader). Either way given to the builder's SDL3 as a virtual gamepad with an accelerometer and a gyroscope, so it reaches the game as any of the builder's pads, motion and rumble with it; one controller on each link. `HOS_SWITCH2=0` leaves it to a bridge program |
 | GameCube controllers, through Nintendo's adapter (WUP-028) | [`build_core::gamecube`](../../../builder/crates/build-core/src/gamecube.rs) | Windows, the adapter on WinUSB (Zadig) only. SDL reads the adapter through libusb alone, which the SDL3 we ship has not, so the builder reads it through WinUSB itself (found as libusb's WinUSB backend finds a device: `build_core::winusb`), starts it, and gives each controller plugged into its four ports to the builder's SDL3 as a virtual gamepad named "Nintendo GameCube Controller" (no motion; rumble on a wired one with the adapter's grey plug in). The face buttons keep Nintendo's names (A is the game's A), Z is R, the triggers ZL and ZR; it has no L and no Minus. Its `longshot: gamecube:` lines are in the game's `longshot_log.txt`, and one says so when the adapter is still on Windows' own driver. `HOS_GAMECUBE=0` leaves the adapter to Dolphin or Delfinovin |
 | Steam Input | [`host/steam_pads.h`](../../../host/steam_pads.h) | Under Steam, Valve's pads are opened too; while Steam's stand-in pad (one with a Steam Input handle, or 28de:11ff without one) is open they give only their motion. The Steam Deck's built-in controls stay ignored |
@@ -372,7 +374,7 @@ the game or copied for a recording.
 | Switch | Effect |
 |---|---|
 | `HOS_NO_SDL=1` | No SDL controllers, XInput only |
-| `HOS_XINPUT=1` | Poll XInput as well as SDL |
+| `HOS_XINPUT=1` | Poll XInput as well as SDL (Windows' Xbox mode does too, by itself) |
 | `HOS_SWITCH2=0` | Leave a Switch 2 Pro Controller to a bridge program |
 | `HOS_GAMECUBE=0` | Leave the GameCube controller adapter to another program (Dolphin, Delfinovin) |
 | `HOS_STICK_LOG=1` | Log each press of Action with the left stick held (the first 300): the stick as the game got it and as the pad gave it, and the Stick range row. For reports of a roll that became a run (#88) |

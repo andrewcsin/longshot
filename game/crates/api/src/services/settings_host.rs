@@ -662,24 +662,68 @@ fn service_decl_said(
         SettingKind::Choice { hints, .. } => hints.iter().map(|h| J::String(say_lit(h))).collect(),
         _ => Vec::new(),
     };
-    json!({
-        "key": r.key, "page": r.section.tab, "section": r.section.heading, "kind": kind_name_of(&r.kind),
-        "label": label, "help": help, "lo": lo, "hi": hi, "step": step, "default": default,
-        "choices": choices, "choiceHints": choice_hints, "opens": "", "verb": verb, "confirm": confirm, "unit": unit,
-        "picks": r.native.picks.as_deref().unwrap_or(""),
-        "headings": r.native.headings.iter()
-            .map(|(label, first)| json!({ "label": say_lit(label), "first": first.saturating_add(r.native.first) }))
-            .collect::<Vec<_>>(),
-        "displayScale": r.format.scale,
-        "mod": r.mod_id, "after": r.section.after, "before": r.section.before, "order": r.section.order,
-        "notPickable": not_pickable(r, caps),
-        "shownOrder": r.native.shown_order.iter().map(|i| i.saturating_add(r.native.first)).collect::<Vec<_>>(),
-        "flags": {
-            "restart": r.restart, "presetExempt": r.preset_exempt, "stopsAtEnds": r.native.stops_at_ends,
-            "wraps": r.native.wraps, "commitOnRelease": r.native.commit_on_release, "hints": hints,
-            "game": !AREA_MODS.contains(&r.mod_id.as_str()),
-        },
-    })
+    // (built field by field, each value moved in: `json!` would serialise each of them again, most of the call)
+    let headings: Vec<J> = r
+        .native
+        .headings
+        .iter()
+        .map(|(label, first)| {
+            obj([("label", J::String(say_lit(label))), ("first", J::from(first.saturating_add(r.native.first)))])
+        })
+        .collect();
+    let shown_order: Vec<J> = r.native.shown_order.iter().map(|i| J::from(i.saturating_add(r.native.first))).collect();
+    let flags = obj([
+        ("restart", J::Bool(r.restart)),
+        ("presetExempt", J::Bool(r.preset_exempt)),
+        ("stopsAtEnds", J::Bool(r.native.stops_at_ends)),
+        ("wraps", J::Bool(r.native.wraps)),
+        ("commitOnRelease", J::Bool(r.native.commit_on_release)),
+        ("hints", J::Bool(hints)),
+        ("game", J::Bool(!AREA_MODS.contains(&r.mod_id.as_str()))),
+    ]);
+    obj([
+        ("key", J::String(r.key.to_string())),
+        ("page", J::String(r.section.tab.to_string())),
+        ("section", serde_json::to_value(&r.section.heading).unwrap_or(J::Null)),
+        ("kind", serde_json::to_value(kind_name_of(&r.kind)).unwrap_or(J::Null)),
+        ("label", J::String(label)),
+        ("help", J::String(help)),
+        ("lo", J::from(lo)),
+        ("hi", J::from(hi)),
+        ("step", J::from(step)),
+        ("default", J::from(default)),
+        ("choices", J::Array(choices)),
+        ("choiceHints", J::Array(choice_hints)),
+        ("opens", J::String(String::new())),
+        ("verb", J::String(verb)),
+        ("confirm", J::String(confirm)),
+        ("unit", unit.map_or(J::Null, J::String)),
+        ("picks", J::String(r.native.picks.as_deref().unwrap_or("").to_owned())),
+        ("headings", J::Array(headings)),
+        ("displayScale", serde_json::to_value(r.format.scale).unwrap_or(J::Null)),
+        ("mod", serde_json::to_value(&r.mod_id).unwrap_or(J::Null)),
+        ("after", serde_json::to_value(&r.section.after).unwrap_or(J::Null)),
+        ("before", serde_json::to_value(&r.section.before).unwrap_or(J::Null)),
+        ("order", serde_json::to_value(r.section.order).unwrap_or(J::Null)),
+        ("notPickable", serde_json::to_value(not_pickable(r, caps)).unwrap_or(J::Null)),
+        ("shownOrder", J::Array(shown_order)),
+        ("flags", flags),
+    ])
+}
+
+/// A hasher fed as text is written to it ([`std::fmt::Write`]), with no `String` made.
+struct HashWrite<'a, H: std::hash::Hasher>(&'a mut H);
+
+impl<H: std::hash::Hasher> std::fmt::Write for HashWrite<'_, H> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0.write(s.as_bytes());
+        Ok(())
+    }
+}
+
+/// An object of `fields`, each value moved in.
+fn obj<const N: usize>(fields: [(&str, J); N]) -> J {
+    J::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
 /// The declarations `decls` answers: the settings service's placed rows, then the Play recording page's, each whose key
@@ -1238,12 +1282,13 @@ impl Services {
         gyro: i32,
         f: impl FnOnce(&mut crate::settings::facts::Ctx<'_>) -> R,
     ) -> R {
-        let hidden = self.settings.borrow().hidden_facts(&self.storage.borrow());
+        // (a hidden setting read only when a rule asks for it: reading them all for each row was most of a page's
+        //  `rows`, 0.4 ms of 0.56 for Graphics' 64 rows)
         let setting = |k: &str| {
             index
                 .placed(k)
                 .map(|r| int_of_value(&r.value) + r.native.first)
-                .or_else(|| hidden.iter().find(|(key, _)| key == k).map(|(_, v)| int_of_value(v)))
+                .or_else(|| self.settings.borrow().hidden_fact(&self.storage.borrow(), k).map(|v| int_of_value(&v)))
         };
         let setting_text = |k: &str| {
             rows.iter().find(|r| r.key == k).and_then(|r| match &r.value {
@@ -1420,7 +1465,8 @@ impl Services {
         let mut hidden = std::collections::hash_map::DefaultHasher::new();
         for (key, value) in self.settings.borrow().hidden_facts(&self.storage.borrow()) {
             key.hash(&mut hidden);
-            format!("{value:?}").hash(&mut hidden);
+            // (each value written straight into the hash: this runs at every frame, and a String a value was most of it)
+            let _ = std::fmt::Write::write_fmt(&mut HashWrite(&mut hidden), format_args!("{value:?}"));
         }
         f[Fact::HiddenSettings as usize] = i64::from_ne_bytes(hidden.finish().to_ne_bytes());
         f
@@ -1636,6 +1682,10 @@ impl SettingsHostApi for Services {
                 return Ok(cached.clone());
             }
         }
+        // (a page's first read a generation: its rows worded and the renderer's capabilities asked afresh, past a
+        //  callback's budget on a slow PC (6 ms reported); the menu's, once a page a generation, counted in none, as a
+        //  shader's compile is: the menu stopped after 3 of them on its first open)
+        let (c0, w0) = (host_sys::time::thread_user_ns(), host_sys::time::now_ns());
         let sampled = caps();
         let decls = read_decls_said(
             &rows,
@@ -1646,11 +1696,16 @@ impl SettingsHostApi for Services {
             |j| self.say(cx.mod_id, j),
             |d| self.said(cx.mod_id, d, &["label", "help", "verb", "confirm", "choices", "choiceHints"]),
         );
-        let out = Json::tree(json!({ "generation": generation, "decls": decls }))?;
+        // (built as it is: `json!` would copy each declaration again, a third of the call)
+        let out = Json::tree(J::Object(serde_json::Map::from_iter([
+            ("generation".to_owned(), J::from(generation)),
+            ("decls".to_owned(), J::Array(decls)),
+        ])))?;
         let mut sv = self.settings_host.borrow_mut();
-        for r in rows.iter().filter(|r| {
-            placed(r) && (keys.contains(&r.key) || pages.iter().any(|page| page == r.section.tab.as_ref()))
-        }) {
+        for r in rows
+            .iter()
+            .filter(|r| placed(r) && (keys.contains(&r.key) || pages.iter().any(|page| page == r.section.tab.as_ref())))
+        {
             if matches!(r.native.choices_from.as_deref(), Some("audioOutputs" | "monitors" | "microphones" | "gpus")) {
                 let key = (cx.mod_id.clone(), r.key.clone());
                 if let Some(c) = &sampled {
@@ -1669,6 +1724,10 @@ impl SettingsHostApi for Services {
                 sv.decls_cache.clear();
             }
             sv.decls_cache.insert(cache_key, out.clone());
+        }
+        drop(sv);
+        if cacheable {
+            cx.host.uncounted(host_sys::time::thread_user_ns() - c0, host_sys::time::now_ns() - w0);
         }
         Ok(out)
     }
@@ -1770,7 +1829,8 @@ impl SettingsHostApi for Services {
             promise.resolve(Value::Bool(true));
         } else if self.service_row(key).is_some_and(|r| {
             if matches!(r.native.choices_from.as_deref(), Some("audioOutputs" | "monitors" | "microphones" | "gpus")) {
-                let sampled = self.settings_host.borrow().device_choices.get(&(cx.mod_id.clone(), key.to_owned())).cloned();
+                let sampled =
+                    self.settings_host.borrow().device_choices.get(&(cx.mod_id.clone(), key.to_owned())).cloned();
                 self.set_device_service(&r, i64::from(v), sampled)
             } else {
                 self.set_service(key, i64::from(v))
@@ -1975,7 +2035,8 @@ mod tests {
         let decls: Vec<SettingDecl> = man.settings.iter().map(decl_of).collect();
         let options = Arc::new(MemOptions::default());
         let services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
-        *services.settings.borrow_mut() = crate::settings::service::Settings::new(options.clone(), Box::new(|_, _| None));
+        *services.settings.borrow_mut() =
+            crate::settings::service::Settings::new(options.clone(), Box::new(|_, _| None));
         services.settings.borrow_mut().declare_native("system/audio", Version::new(1, 0, 0), &decls);
         services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
 
@@ -1987,11 +2048,17 @@ mod tests {
         fake_set(Some(before), None);
         struct NoHost;
         impl crate::call::CallHost for NoHost {
-            fn promise(&mut self) -> Promise { unreachable!() }
-            fn call_now(&mut self, _: crate::CallbackId) -> ApiResult<Value> { unreachable!() }
+            fn promise(&mut self) -> Promise {
+                unreachable!()
+            }
+            fn call_now(&mut self, _: crate::CallbackId) -> ApiResult<Value> {
+                unreachable!()
+            }
             fn keep(&mut self, _: crate::CallbackId) {}
             fn release(&mut self, _: crate::CallbackId) {}
-            fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> { None }
+            fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> {
+                None
+            }
             fn fault(&mut self, _: &str, _: &str) {}
         }
         let menu = ModId::new("system/menu");
@@ -1999,7 +2066,8 @@ mod tests {
         let mut cx = CallCx::on_main(&main, &menu, &mut host);
         let keys = Json::from_value(&json!(["output_device"])).expect("keys");
         let pages = Json::from_value(&json!([])).expect("pages");
-        let shown = SettingsHostApi::decls(&services, &mut cx, &keys, &pages).expect("decls").to_value().expect("value");
+        let shown =
+            SettingsHostApi::decls(&services, &mut cx, &keys, &pages).expect("decls").to_value().expect("value");
         assert_eq!(shown["decls"][0]["choices"][1], json!("A"));
 
         let mut after = LsCapabilities { n_outputs: 1, ..LsCapabilities::default() };
@@ -2640,7 +2708,8 @@ mod tests {
         caps.sizes[2] = link::LsSize { w: 2560, h: 1440, picture_w: 2560, picture_h: 1440, ..link::LsSize::default() };
         link::fake_set(Some(caps), Some(link::LsRendererStatus::default()));
 
-        struct NoHost;
+        /// Counts the calls told of work no budget counts.
+        struct NoHost(std::rc::Rc<std::cell::Cell<usize>>);
         impl crate::call::CallHost for NoHost {
             fn promise(&mut self) -> Promise {
                 unreachable!()
@@ -2654,10 +2723,14 @@ mod tests {
                 None
             }
             fn fault(&mut self, _: &str, _: &str) {}
+            fn uncounted(&mut self, _: i64, _: i64) {
+                self.0.set(self.0.get() + 1);
+            }
         }
 
         let menu_id = ModId::new("system/menu");
-        let mut h = NoHost;
+        let uncounted = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut h = NoHost(std::rc::Rc::clone(&uncounted));
         let mut cx = CallCx::on_main(&main, &menu_id, &mut h);
 
         // 51-value textWhen slider (pad_speaker_sync: -250..=250 step 10).
@@ -2697,12 +2770,15 @@ mod tests {
             .expect("decls 1")
             .to_value()
             .expect("v1");
+        // (a page's first read a generation is the menu's in no budget: several ms on a slow CPU, the menu stopped)
+        assert_eq!(uncounted.get(), 1, "an uncached decls is counted in no budget");
         link::fake_capabilities_reset_asked();
         let d2 = SettingsHostApi::decls(&services, &mut cx, &empty_keys, &gfx_pages)
             .expect("decls 2")
             .to_value()
             .expect("v2");
         assert_eq!(d1, d2, "cached decls match");
+        assert_eq!(uncounted.get(), 1, "a cached decls is counted as any call is");
         assert_eq!(link::fake_capabilities_asked(), 1, "cache hit only checks generation, does not rebuild decls");
 
         let mut caps2 = LsCapabilities { generation: 99, ..LsCapabilities::default() };
@@ -2735,6 +2811,113 @@ mod tests {
         assert_eq!(after["decls"][0]["choices"].as_array().unwrap().len(), 1);
         assert_eq!(before["decls"][0]["hi"], 1);
         assert_eq!(after["decls"][0]["hi"], 0);
+    }
+
+    /// `decls` hands the menu each setting's `wraps` and `stopsAtEnds` (tests/test_menu_slider_ends.py checks which
+    /// settings declare them): Sharpness goes round, a stopping slider says it stops.
+    #[test]
+    fn decls_hand_the_menu_wraps_and_stops_at_ends() {
+        use crate::manifest::{Reader, Version, parse_toml};
+        use crate::settings::decl::{SettingDecl, decl_of};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        host_sys::fake::reset();
+        let main = game_sites::MainThread::for_tests();
+        let services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        for m in ["graphics", "fog"] {
+            let path = format!("{}/../../mods/{m}/mod.toml", env!("CARGO_MANIFEST_DIR"));
+            let man = parse_toml(&std::fs::read(path).expect("mod.toml"), Reader::System).expect("parse");
+            let decls: Vec<SettingDecl> = man.settings.iter().map(decl_of).collect();
+            services.settings.borrow_mut().declare_native(&format!("system/{m}"), Version::new(1, 0, 0), &decls);
+        }
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+        link::fake_set(Some(LsCapabilities::default()), Some(link::LsRendererStatus::default()));
+        struct NoHost;
+        impl crate::call::CallHost for NoHost {
+            fn promise(&mut self) -> Promise {
+                unreachable!()
+            }
+            fn call_now(&mut self, _: crate::CallbackId) -> ApiResult<Value> {
+                unreachable!()
+            }
+            fn keep(&mut self, _: crate::CallbackId) {}
+            fn release(&mut self, _: crate::CallbackId) {}
+            fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> {
+                None
+            }
+            fn fault(&mut self, _: &str, _: &str) {}
+        }
+        let menu = ModId::new("system/menu");
+        let mut h = NoHost;
+        let mut cx = CallCx::on_main(&main, &menu, &mut h);
+        let keys = Json::from_value(&json!(["sharpness", "fog_ground_near_density"])).expect("keys");
+        let out = SettingsHostApi::decls(&services, &mut cx, &keys, &Json::from_value(&json!([])).expect("pages"))
+            .expect("decls")
+            .to_value()
+            .expect("value");
+        let flags = |key: &str| {
+            out["decls"].as_array().expect("decls").iter().find(|d| d["key"] == key).map(|d| d["flags"].clone())
+        };
+        let sharp = flags("sharpness").expect("Sharpness declared");
+        assert_eq!(sharp["wraps"], json!(true), "Sharpness goes round");
+        assert_eq!(sharp["stopsAtEnds"], json!(false));
+        let fog = flags("fog_ground_near_density").expect("the fog's Near density declared");
+        assert_eq!(fog["stopsAtEnds"], json!(true), "a stopping slider says it stops");
+        assert_eq!(fog["wraps"], json!(false));
+    }
+
+    /// A row's rule reads a hidden setting's value when the rule asks (no menu row of its own, `with_facts_in`): the
+    /// fog's Ground scattering at the game's value says "Previous value" once its hidden setting has a value of its
+    /// own, and not before.
+    #[test]
+    fn a_rule_reads_a_hidden_setting_as_it_is_now() {
+        use crate::manifest::{Reader, Version, parse_toml};
+        use crate::settings::decl::{SettingDecl, decl_of};
+        let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        host_sys::fake::reset();
+        let main = game_sites::MainThread::for_tests();
+        let services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+        let path = format!("{}/../../mods/fog/mod.toml", env!("CARGO_MANIFEST_DIR"));
+        let man = parse_toml(&std::fs::read(path).expect("mod.toml"), Reader::System).expect("parse");
+        let decls: Vec<SettingDecl> = man.settings.iter().map(decl_of).collect();
+        services.settings.borrow_mut().declare_native("system/fog", Version::new(1, 0, 0), &decls);
+        services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+        link::fake_set(Some(LsCapabilities::default()), Some(link::LsRendererStatus::default()));
+        struct NoHost;
+        impl crate::call::CallHost for NoHost {
+            fn promise(&mut self) -> Promise {
+                unreachable!()
+            }
+            fn call_now(&mut self, _: crate::CallbackId) -> ApiResult<Value> {
+                unreachable!()
+            }
+            fn keep(&mut self, _: crate::CallbackId) {}
+            fn release(&mut self, _: crate::CallbackId) {}
+            fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> {
+                None
+            }
+            fn fault(&mut self, _: &str, _: &str) {}
+        }
+        let menu = ModId::new("system/menu");
+        let mut h = NoHost;
+        let mut cx = CallCx::on_main(&main, &menu, &mut h);
+        let keys = Json::from_value(&json!(["fog_ground_scattering_percent"])).expect("keys");
+        let mut text = || {
+            SettingsHostApi::rows(&services, &mut cx, &keys).expect("rows").to_value().expect("value")[0]["text"]
+                .clone()
+        };
+        assert_ne!(text(), json!("Previous value"), "the hidden setting at its default (-1): the row's own text");
+        services
+            .settings
+            .borrow_mut()
+            .native_set(
+                &main,
+                &mut services.storage.borrow_mut(),
+                "system/fog",
+                "fog_ground_scattering",
+                &SettingValue::Int(5),
+            )
+            .expect("set");
+        assert_eq!(text(), json!("Previous value"), "the hidden setting set: the rule reads its value now");
     }
 
     /// The events a frame fires, kept: `settingsHost.rowsChanged`'s rows, by the mod they went to.

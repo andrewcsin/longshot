@@ -73,6 +73,7 @@ void note_maker(FgMaker m) { last_maker = m; }
 // (vk_dlss.cpp dlss_fg_holds: DLSS FG chosen, and no Upscaler picture for the set, as in the game's own menus)
 bool holds = false;
 bool dlss_fg_holds() { return holds; }
+bool fg_holds() { return holds; }
 uint64_t antilag_frame() { return 0; }   // (vk_antilag.cpp: AMD Anti-Lag 2 not on here)
 // (vk_framegen.cpp hud_source: FSR 3.1's source with the HUD marked; no picture copied here, the frame as it is)
 bool hud_source(VkCommandBuffer, VkImageView, VkFormat, uint32_t, uint32_t, int, int, uint32_t, uint32_t, bool) {
@@ -164,22 +165,22 @@ void check(uint32_t sw, uint32_t sh, const int* crop, uint32_t x, uint32_t y, ui
     const bool recorded = framegen_record(nullptr, 1, sw, sh, crop, false, 0, 0);
     CHECK(recorded == valid && initializations == int(valid) && sizes == int(valid));
     if (valid) {
-        CHECK(allocated_w == w && allocated_h == h && dispatches == 2 && copies == 1);
+        CHECK(allocated_w == w && allocated_h == h && dispatches == 2 && copies == 0 && fg.recorded->game_ring >= 0);
         CHECK(last_maker == FgMaker::None);   // (nothing to blend from yet: none made)
         CHECK(copy_pc[0] == int(x) && copy_pc[1] == int(y) && copy_pc[2] == int(w) && copy_pc[3] == int(h));
         // Newly merged FSR3 receives the same validated extent; fallback still uses the shared crop.
         fsr3fi::wanted = true;
         CHECK(framegen_record(nullptr, 1, sw, sh, crop, false, 0, 0) && fsr_calls == 1 && fg.recorded->made == 1);
-        CHECK(dispatches == 4 && copies == 2 && last_maker == FgMaker::Fsr3 && !last_native_pq);
+        CHECK(dispatches == 4 && copies == 0 && fg.recorded->game_ring >= 0 && last_maker == FgMaker::Fsr3 && !last_native_pq);
         fsr_result = 0;
         CHECK(framegen_record(nullptr, 1, sw, sh, crop, true, 0, 0) && fsr_calls == 2 && fg.recorded->made == 1);
         CHECK(last_maker == FgMaker::BuiltIn && last_native_pq);   // (FSR 3.1 made none: the renderer's own did)
-        CHECK(dispatches == 9 && copies == 3);
+        CHECK(dispatches == 9 && copies == 0 && fg.recorded->game_ring >= 0);
         // (DLSS FG chosen, the set without an Upscaler picture: the game's frame alone, neither FSR 3.1's nor the built-in one's)
         holds = true;
-        for (auto& set : fg.sets) set.busy = false;   // (three sets, no display thread to show them: free for a fourth)
+        for (auto& set : fg.sets) { set.busy = false; set.game_ring = -1; }   // (three sets, no display thread to show them: free for a fourth)
         CHECK(framegen_record(nullptr, 1, sw, sh, crop, false, 0, 0) && fsr_calls == 2 && fg.recorded->made == 0);
-        CHECK(last_maker == FgMaker::DlssPaused && dispatches == 11 && copies == 4);   // (its copy and luma passes only)
+        CHECK(last_maker == FgMaker::DlssPaused && dispatches == 11 && copies == 0 && fg.recorded->game_ring >= 0);   // (its copy and luma passes only)
         holds = false;
         CHECK(copy_pc[0] == int(x) && copy_pc[1] == int(y) && copy_pc[2] == int(w) && copy_pc[3] == int(h));
     } else {

@@ -754,6 +754,8 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         "paused" => Ok(json!(game_core::pause::held())),
         "hudHidden" => Ok(json!(!g.world.hud_shown())),
+        "actionPrompt" => Ok(game_core::action_prompt::shown()
+            .map_or(J::Null, |(button, command)| json!({ "button": button, "command": command }))),
         // (the Insert menu: the renderer's declarations and the Mods tab a test gives, testing_game::menu)
         "menuDeclare" => super::menu::declare(services.ok_or("menu.declare: no game")?, &g.root, a),
         "menuSystemSettings" => super::menu::system_settings(&g.root, false),
@@ -824,6 +826,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             if a.as_bool() == Some(false) {
                 World::lack(game_core::locations::Location::pause_layerSetVisible);
             }
+            Ok(J::Null)
+        }
+        "allowActionPrompt" => {
+            game_core::action_prompt::lack_for_tests(a.as_bool() == Some(false));
             Ok(J::Null)
         }
         "audio" => {
@@ -1188,7 +1194,19 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
                 if target == "Player" { Some(g.world.link_life()) } else { g.world.life_component_of(target) }
                     .filter(|c| *c != 0)
                     .ok_or_else(|| format!("guard: no actor {target:?} with a life (setActor first)"))?;
-            g.world.guard(component, value, nayrus_love);
+            // (who dealt it: the hit's link to what hit, and that actor's creator, as `damage` names them)
+            // (the owner is the source's: who shot or wielded it, so it needs the source)
+            let source = a.get("source").and_then(J::as_str);
+            let owner = a.get("owner").and_then(J::as_str);
+            if owner.is_some() && source.is_none() {
+                return Err("guard: an owner is the source's (who shot or wielded it): name the source too".into());
+            }
+            for key in [source, owner].into_iter().flatten() {
+                if g.world.actor_address(key).is_none() {
+                    return Err(format!("guard: no actor {key:?} (setActor first)"));
+                }
+            }
+            g.world.guard(component, value, nayrus_love, source, owner);
             Ok(J::Null)
         }
         "damage" => {

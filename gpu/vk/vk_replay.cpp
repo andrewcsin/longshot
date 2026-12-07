@@ -7731,6 +7731,7 @@ static void acquire_ahead(VkSwapchainKHR sc, uint64_t generation) {
         res = vkAcquireNextImageKHR(dev.device, sc, 0, acquire_semaphore, acquire_fence, &index);
         if (res == VK_ERROR_DEVICE_LOST) device_lost();
     }
+    res = exclusive_lost_as_out_of_date(res, "acquire ahead");   // (said where it first shows; no image here, as before)
     if (res != VK_SUCCESS && res != VK_SUBOPTIMAL_KHR) {   // (no image: the fence untouched, the next present acquires)
         image_waits.ahead_not_given++;
         return;

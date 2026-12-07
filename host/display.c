@@ -1516,16 +1516,21 @@ static void popouts_sync(void) {
             DestroyWindow(gone);
         }
         if (retitle) SetWindowTextW(made, title);
-        /* (popOutOnTop changed while it is out: asked topmost, or back among the windows like any. Recorded once Windows
-           took it; refused, tried again on the next present's sync, POP_TOP_TRIES times in all for that ask) */
+        /* (popOutOnTop changed while it is out: asked topmost, or back among the windows like any. What Windows took is
+           recorded, even when the mod asked otherwise meanwhile; a refusal of the ask still current counts a try. Either
+           way, while the window is not as last asked, the next present's sync asks again, POP_TOP_TRIES times for an ask) */
         if (retop) {
             const BOOL ok = SetWindowPos(made, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             const DWORD error = ok ? 0 : GetLastError();
             int tries = 0;
             AcquireSRWLockExclusive(&pop_lock);
-            if (p->w == made && p->on_top == top) {
-                if (ok) p->topped = top, p->top_tries = 0;
-                else tries = ++p->top_tries, pop_sync_asked = 1;
+            if (p->w == made) {
+                if (ok) p->topped = top;
+                if (p->on_top == top) {
+                    if (ok) p->top_tries = 0;
+                    else tries = ++p->top_tries;
+                }
+                if (p->topped != p->on_top && p->top_tries < POP_TOP_TRIES) pop_sync_asked = 1;
             }
             ReleaseSRWLockExclusive(&pop_lock);
             if (tries) hos_log("display: a pop-out window was not set %s (error %lu, try %d of %d)", top ? "topmost" : "back from topmost",

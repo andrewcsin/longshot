@@ -80,7 +80,8 @@ pub struct PopoutAsk {
 
 /// `MKW_UI_POPOUT_*`: a popped-out window's flags ([`PopoutAskC::flags`]).
 pub mod popout {
-    /// The system window stays above every other (Windows: topmost; SDL: always on top), the game's in full screen too.
+    /// The system window asked to stay above ordinary windows (Windows: topmost; SDL: always on top); with a
+    /// full-screen game the system decides.
     pub const ON_TOP: u32 = 1;
 }
 

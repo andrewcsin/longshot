@@ -667,7 +667,7 @@ void hos_display_wait_windowless(HANDLE game) {
    corners here) and routes their events to them (popout_event), apart from the game window's. Borderless, moved by the
    title bar UI says (SDL_SetWindowHitTest); their place kept for the run, by key (Wayland: the compositor places them).
    None under gamescope (Steam Deck's Game Mode, a nested gamescope): one window is all it shows ---- */
-enum { POP_MAX = 8, POP_PLACES = 16 };
+enum { POP_MAX = 8, POP_PLACES = 16, POP_TOP_TRIES = 3 };
 typedef struct Pop {
     uint64_t key;
     void *w;
@@ -677,6 +677,7 @@ typedef struct Pop {
     char title[128];
     int titled, units_w, units_h;
     int on_top, topped;   /* (MKW_UI_POPOUT_ON_TOP asked; set on the window: always on top) */
+    int top_tries;        /* (SDL refused on_top this many times: asked again up to POP_TOP_TRIES) */
     float scale, density;   /* (this thread's reading, for the renderer's thread) */
     int focused, pointer_in;
     float x, y;
@@ -741,7 +742,8 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         if (nt) memcpy(t, want[a].title, nt);
         t[nt] = 0;
         if (strcmp(t, p->title)) strcpy(p->title, t), p->titled = 0, sync = 1;
-        p->on_top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;   /* (this thread's next turn sets it on the window) */
+        const int top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;   /* (this thread's next turn sets it on the window) */
+        if (p->on_top != top) p->on_top = top, p->top_tries = 0;
     }
     for (int i = 0; i < POP_MAX; i++) {
         Pop *p = &pops[i];
@@ -957,7 +959,7 @@ static void popouts_turn(void) {
         uw = (int)(p->size[0] * k + 0.5f), uh = (int)(p->size[1] * k + 0.5f);
         if (uw > 0 && uh > 0 && (uw != p->units_w || uh != p->units_h)) p->units_w = uw, p->units_h = uh, resize = 1;
         if (!p->titled) strcpy(title, p->title), p->titled = 1, retitle = 1;
-        if (p->topped != p->on_top) top = p->topped = p->on_top, retop = 1;
+        if (p->topped != p->on_top && p->top_tries < POP_TOP_TRIES) top = p->topped = p->on_top, retop = 1;
         if (p->fresh && p->pix) {   /* (copied out: the blit runs without the lock; no copy: still fresh, tried next turn) */
             pix = (uint8_t *)malloc((size_t)p->pw * p->ph * 4);
             if (pix) {
@@ -977,7 +979,14 @@ static void popouts_turn(void) {
             if (got < 0 && top && !unasked_said)
                 unasked_said = 1, hos_log("display: pop-out windows cannot be asked to stay on top here (video driver %s, or no "
                                           "SDL_SetWindowAlwaysOnTop): they stay windows like any", hos_sdl_video_driver());
-            else if (!got) hos_log("display: a pop-out window's stay-on-top (%s) was refused: %s", top ? "on" : "off", hos_sdl_error());
+            else if (!got) {   /* (refused: the window as it was, asked again on the next turns, POP_TOP_TRIES times for an ask) */
+                int tries = 0;
+                AcquireSRWLockExclusive(&pop_lock);
+                if (p->w == w && p->topped == top) p->topped = !top, tries = ++p->top_tries;
+                ReleaseSRWLockExclusive(&pop_lock);
+                hos_log("display: a pop-out window's stay-on-top (%s) was refused (try %d of %d): %s", top ? "on" : "off", tries,
+                        (int)POP_TOP_TRIES, hos_sdl_error());
+            }
         }
         if (pix) {
             if (first) hos_sdl_show_window(w);

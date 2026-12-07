@@ -267,22 +267,28 @@ def check_popout_on_top(c, sdl, win, cxx, tmp):
            "if (sync) pop_sync_asked = 1;" in asks and "const int post = pop_sync_asked && !pop_sync_queued && hwnd;" in asks
            and "if (post && !PostMessageA(hwnd, WM_APP + 17, 0, 0)) {" in asks and "pop_sync_queued = 0;" in asks)
     sync = block(win, "static void popouts_sync(void) {")
-    ok = sync.find("if (ok) p->topped = top, p->top_tries = 0;")
-    c.true("host/display.c: made topmost when asked; the one open set topmost or not when it changes, never activated, "
-           "recorded only once SetWindowPos took it, a refusal logged and tried again up to POP_TOP_TRIES",
+    ok = sync.find("if (ok) p->topped = top;")
+    c.true("host/display.c: made topmost when asked; the one open set topmost or not when it changes, never activated; "
+           "what SetWindowPos took recorded even when the mod asked otherwise meanwhile, a refusal of the current ask "
+           "logged and counted, and asked again while the window is not as last asked, up to POP_TOP_TRIES",
            0 <= sync.find("pop_sync_asked = pop_sync_queued = 0;") < sync.find("for (int i = 0; i < POP_MAX; i++) {")
            and "(top ? WS_EX_TOPMOST : 0)" in sync
            and "retop = p->topped != top && p->top_tries < POP_TOP_TRIES;" in sync
            and 0 <= sync.find("SetWindowPos(made, top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);") < ok
-           and "else tries = ++p->top_tries, pop_sync_asked = 1;" in sync and "GetLastError()" in sync[max(ok - 400, 0):ok]
+           and "if (p->w == made) {" in sync[max(ok - 200, 0):ok] and "if (p->w == made && p->on_top == top)" not in sync
+           and "else tries = ++p->top_tries;" in sync
+           and "if (p->topped != p->on_top && p->top_tries < POP_TOP_TRIES) pop_sync_asked = 1;" in sync
+           and "GetLastError()" in sync[max(ok - 400, 0):ok]
            and "p->w = nw, p->topped = top;" in sync, sync[:400])
     sasks = block(sdl, "int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVkPopout *got, uint32_t max) {")
     turn = block(sdl, "static void popouts_turn(void) {")
     on, show = turn.find("const int got = hos_sdl_window_on_top(w, top);"), turn.find("if (first) hos_sdl_show_window(w);")
     c.true("host/posix/display_sdl.c: the ask's MKW_UI_POPOUT_ON_TOP set on its window when it changes, before it is first "
-           "shown; no such ask said once, without SDL's error, a refusal with it",
-           "p->on_top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;" in sasks
-           and "if (p->topped != p->on_top) top = p->topped = p->on_top, retop = 1;" in turn and 0 <= on < show
+           "shown; no such ask said once, without SDL's error; a refusal said with it and asked again, up to POP_TOP_TRIES",
+           "const int top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;" in sasks
+           and "if (p->on_top != top) p->on_top = top, p->top_tries = 0;" in sasks
+           and "if (p->topped != p->on_top && p->top_tries < POP_TOP_TRIES) top = p->topped = p->on_top, retop = 1;" in turn
+           and "if (p->w == w && p->topped == top) p->topped = !top, tries = ++p->top_tries;" in turn and 0 <= on < show
            and "if (got < 0 && top && !unasked_said)" in turn and "else if (!got)" in turn
            and "hos_sdl_error()" not in turn[on:turn.find("else if (!got)")])
     sdlc = (ROOT / "host/hos_sdl.c").read_text(encoding="utf-8")

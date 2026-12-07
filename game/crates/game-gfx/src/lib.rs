@@ -17,11 +17,14 @@ mod layout;
 mod mem;
 
 pub mod binds;
+pub mod binds19;
 pub mod capture;
 pub mod compute;
 pub mod engine;
+pub mod events;
 pub mod objects;
 pub mod parts;
+pub mod program;
 pub mod trace;
 
 #[cfg(test)]

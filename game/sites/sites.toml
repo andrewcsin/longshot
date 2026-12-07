@@ -816,6 +816,136 @@ signature_offset = 0x3dc
 signature = "912003e2 aa1403e0 2a1503e1 f946e908 f9400108 d63f0100"
 builds.e0f3ccfa = { fn = "f_80527f00", offset = 0x3f0, to = 0x3f4 }
 
+[[site]]
+name = "compute.programBind"
+engine = "game_compute_programBind"
+doc = "List-gated shader program bind helper (nvnCommandBufferBindProgram + optional shared UBO bind)"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:program", "x1:ptr:context"]
+signature_offset = 0x20
+signature = "91004008 aa0003f3 b8bfc109 35000009/ff00001f 39408268 36000008/fff8001f"
+builds.e0f3ccfa = { fn = "f_802a1760" }
+
+[[site]]
+name = "compute.binds19"
+engine = "game_compute_binds19"
+doc = "List-gated F19 multi-block uniform/storage bind helper (blocks 1..=3 on context)"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:obj", "x1:ptr:context", "x2:ptr:program", "w3:i32:index"]
+signature_offset = 0x24
+signature = "b81f43a3 f81f83a1 91005048 9140081b 5285530b aa0203f3"
+builds.e0f3ccfa = { fn = "f_8067e350" }
+
+[[site]]
+name = "compute.eventSignal"
+engine = "game_compute_eventSignal"
+doc = "List-gated event signal helper (lazy counter/slot allocation + Backend::event_signal)"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:event", "x1:ptr:dl"]
+signature_offset = 0x58
+signature = "910b4108 b8290108 79002288 91006280 94000000/fc000000 f94002a8 7944e509 37080009/fff8001f"
+builds.e0f3ccfa = { fn = "f_834bbd40" }
+
+[[site]]
+name = "compute.eventWait"
+engine = "game_compute_eventWait"
+doc = "List-gated event wait helper (lazy counter/slot allocation + Backend::event_wait)"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:event", "x1:ptr:dl"]
+signature_offset = 0x58
+signature = "910b4108 b8290108 79002288 91006280 94000000/fc000000 f94002a8 7944e509 37200009/fff8001f"
+builds.e0f3ccfa = { fn = "f_834bbe40" }
+
+[[site]]
+name = "compute.barrierHelper"
+engine = "game_compute_barrierHelper"
+doc = "List-gated command buffer barrier helper (reads flags ptr and renderer+0x9cc)"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:obj", "x1:ptr:context", "x2:ptr:flags"]
+signature_offset = 0x0
+signature = "f9400808 b4000008/ff00001f b9400049 12000528 37100009/fff8001f 34000008/ff00001f"
+builds.e0f3ccfa = { fn = "f_809ebc00" }
+
+[[site]]
+name = "compute.uboBindFast"
+engine = "game_compute_uboBindFast"
+doc = "List-gated fast uniform buffer bind helper on a direct NVNcommandBuffer*"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:block", "x1:ptr:cmd", "w2:u32:stage", "w3:u32:slot", "x4:u64:addr", "x5:u64:size"]
+signature_offset = 0x0
+signature = "90000008/9f00001f 910ad108 52800029 b862d908 39004029 90000009/9f00001f"
+builds.e0f3ccfa = { fn = "f_8353e5d0" }
+
+[[site]]
+name = "compute.bindBlock"
+engine = "game_compute_bindBlock"
+doc = "List-gated E0 uniform/storage block bind helper delegating to game_gfx::binds::bind_block"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:block", "x1:ptr:context", "w2:u32:location", "w3:u32:index"]
+signature_offset = 0x24
+signature = "f9400009 90000018/9f00001f 39412814 f9404013 aa0203e8 aa0003f6"
+builds.e0f3ccfa = { fn = "f_80296c30" }
+
+[[site]]
+name = "compute.bindBlockListed"
+engine = "game_compute_bindBlockListed"
+doc = "List-gated E0 listed block bind helper delegating to game_gfx::binds::bind_block_listed"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:context", "x1:ptr:shader", "w2:i32:locationIndex", "x3:ptr:list", "w4:u32:index"]
+signature_offset = 0x1c
+signature = "b9401068 b9401869 f940106a 6b09011f 52801209 1a9f3108"
+builds.e0f3ccfa = { fn = "f_801a2d70" }
+
+[[site]]
+name = "compute.bindBlockShader"
+engine = "game_compute_bindBlockShader"
+doc = "List-gated E0 shader block bind helper delegating to game_gfx::binds::bind_block_shader"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:context", "x1:ptr:shader", "w2:i32:locationIndex", "x3:ptr:block", "w4:u32:index"]
+signature_offset = 0x20
+signature = "f9400828 90000019/9f00001f 39412874 f9404073 79409075 b9404077"
+builds.e0f3ccfa = { fn = "f_801a6a40" }
+
+[[site]]
+name = "compute.bindTexture"
+engine = "game_compute_bindTexture"
+doc = "List-gated E0 texture bind helper delegating to game_gfx::binds::bind_texture"
+at = "entry"
+shape = "data"
+can_return = true
+thread = "worker"
+args = ["x0:ptr:program", "x1:ptr:context", "w2:u32:index", "x3:ptr:texture"]
+signature_offset = 0x20
+signature = "91005008 aa0103f3 b8bfc109 35000009/ff00001f b9406808 f9403809"
+builds.e0f3ccfa = { fn = "f_802a67c0" }
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"
@@ -3787,6 +3917,12 @@ builds.e0f3ccfa = { data = 0x84cdf3f8 }
 [[location]]
 name = "compute.unlockMutexSlot"  # (.got.plt slot holding nn::os::UnlockMutex)
 builds.e0f3ccfa = { data = 0x84cdf400 }
+[[location]]
+name = "program.uniformData"      # (pointer slot to the shared program UBO object)
+builds.e0f3ccfa = { data = 0x84ea1888 }
+[[location]]
+name = "events.counter"           # (pointer slot to the atomic event value counter object)
+builds.e0f3ccfa = { data = 0x84e9fc78 }
 
 # The values the data rules read (a rule site's `value`): each a C variable of the host's, volatile, defined by the
 # host's feature that owns it (`symbol`, of the C type `type`). game-sites' build.rs declares each; the lift's rule code

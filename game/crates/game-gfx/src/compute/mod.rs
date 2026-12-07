@@ -1,5 +1,7 @@
-//! Ported compute recording lifecycle (`life`: `begin`, `end`, `endDeferred`, `submitDeferred`).
+//! Ported compute recording lifecycle (`life`: `begin`, `end`, `endDeferred`, `submitDeferred`) and list-gated
+//! compute helpers (`helpers`).
 
+pub mod helpers;
 pub mod life;
 
 #[cfg(test)]
@@ -7,10 +9,20 @@ mod tests;
 
 use game_sites::SiteFn;
 
-/// Compute lifecycle hook sites (exported for Task 9 wiring into `crate::SITES`).
+/// Compute lifecycle and helper hook sites (exported for Task 9 wiring into `crate::SITES`).
 pub const SITES: &[(&str, SiteFn)] = &[
     ("compute.begin", life::on_begin),
     ("compute.end", life::on_end),
     ("compute.endDeferred", life::on_end_deferred),
     ("compute.submitDeferred", life::on_submit_deferred),
+    ("compute.programBind", helpers::on_program_bind),
+    ("compute.binds19", helpers::on_binds19),
+    ("compute.eventSignal", helpers::on_event_signal),
+    ("compute.eventWait", helpers::on_event_wait),
+    ("compute.barrierHelper", helpers::on_barrier_helper),
+    ("compute.uboBindFast", helpers::on_ubo_bind_fast),
+    ("compute.bindBlock", helpers::on_bind_block),
+    ("compute.bindBlockListed", helpers::on_bind_block_listed),
+    ("compute.bindBlockShader", helpers::on_bind_block_shader),
+    ("compute.bindTexture", helpers::on_bind_texture),
 ];

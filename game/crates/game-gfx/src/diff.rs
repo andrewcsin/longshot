@@ -12,10 +12,13 @@ use host_sys::gfx_engine::MkwVkEngListDesc;
 
 use crate::Locations;
 use crate::binds::{self, Outcome};
+use crate::compute::helpers;
 use crate::engine::Backend;
 use crate::trace::Trace;
+use crate::{binds19, events, program};
 
-/// Build `e0f3ccfa`'s named locations for the four functions in `binds`.
+/// Build `e0f3ccfa`'s named locations for the ported functions in `binds`, `program`, `binds19`, `events`, and
+/// `compute::helpers`.
 struct E0Locations;
 
 impl Locations for E0Locations {
@@ -25,6 +28,15 @@ impl Locations for E0Locations {
             "render.blockAlignField" => Some(0x8036_5940),
             "render.uniformBlockBind" => Some(0x8353_e5d0),
             "render.storageBlockBind" => Some(0x834b_c160),
+            _ => None,
+        }
+    }
+
+    fn data(&self, name: &str) -> Option<u64> {
+        match name {
+            "compute.renderer" => Some(0x84e9_fca8),
+            "events.counter" => Some(0x84e9_fc78),
+            "program.uniformData" => Some(0x84ea_1888),
             _ => None,
         }
     }
@@ -177,6 +189,7 @@ struct Stats {
 }
 
 fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usize, usize, usize, String) {
+    let _guard = crate::objects::test_lock();
     let cases = parse_cases(cases_reader);
     let wants = parse_wants(want_reader);
     assert_eq!(cases.len(), wants.len(), "case count ({}) != want block count ({})", cases.len(), wants.len());
@@ -198,6 +211,19 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
             fake::map(*addr, data.len());
             fake::write(*addr, data);
         }
+        // Synthetic differential cases place renderer/counter/program-UBO structs in the 0x2000_0000 guest window;
+        // provide the read-only global pointer slots outside `regions` when not explicitly mapped by `case.mem`.
+        for (slot, target) in [
+            (0x84e9_fca8u64, 0x2000_2000u64),
+            (0x84e9_fc78u64, 0x2000_3000u64),
+            (0x84ea_1888u64, 0x2000_4000u64),
+        ] {
+            let covered = regions.iter().any(|(a, d)| slot >= *a && slot + 8 <= *a + d.len() as u64);
+            if !covered {
+                fake::map(slot, 8);
+                fake::write(slot, &target.to_le_bytes());
+            }
+        }
 
         let mut raw = guest::Ctx::zeroed();
         raw.x = case.regs;
@@ -213,6 +239,12 @@ fn run_diff<R1: BufRead, R2: BufRead>(cases_reader: R1, want_reader: R2) -> (usi
                 0x801a_2d70 => binds::bind_block_listed(&mut g, &trace, list, &locs),
                 0x801a_6a40 => binds::bind_block_shader(&mut g, &trace, list, &locs),
                 0x802a_67c0 => binds::bind_texture(&mut g, &trace, list),
+                0x802a_1760 => program::bind_with_locs(&mut g, &trace, list, &locs),
+                0x8067_e350 => binds19::apply(&mut g, &trace, list, &locs),
+                0x834b_bd40 => events::signal_with_locs(&mut g, &trace, list, &locs),
+                0x834b_be40 => events::wait_with_locs(&mut g, &trace, list, &locs),
+                0x809e_bc00 => helpers::barrier_helper(&mut g, &trace, list, &locs),
+                0x8353_e5d0 => helpers::ubo_bind_fast(&mut g, &trace, list),
                 other => panic!("unexpected function {other:#x} in case {idx}"),
             }
         };

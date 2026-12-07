@@ -329,6 +329,34 @@ pub fn on_cable(cable: u64, address: u64) -> bool {
     cable == CABLE_UNKNOWN || (cable != NO_CABLE && cable == address)
 }
 
+/// What the cable does with one of its controller's reports ([`CableReports::seen`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Seen {
+    /// Given to its pad.
+    Play(State),
+    /// Left out: the pad keeps what it had.
+    Hold,
+    /// Left out, the first after the pad was given reports: the pad let go, so nothing held stays held.
+    LetGo,
+    /// Left out, and the controller started again.
+    StartAgain,
+}
+
+/// Reports in a row that are not the start-up's before the controller on the cable is started again: a few hundredths
+/// of a second of them.
+pub const OFF_REPORTS: u32 = 16;
+
+/// The reports of the controller on the cable, as its start-up left them.
+#[derive(Debug, Default)]
+pub struct CableReports {}
+
+impl CableReports {
+    /// One report (`d[0]` its ID): what is done with it.
+    pub fn seen(&mut self, c: &Calibration, d: &[u8]) -> Seen {
+        report(c, d).map_or(Seen::Hold, Seen::Play)
+    }
+}
+
 /// The pad's state from one input report.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
@@ -1218,6 +1246,7 @@ mod os {
             let mut buf = vec![0u8; hid.in_len.clamp(64, 256)];
             let (mut silent, mut told) = (0, false);
             let mut rumble_test = test.then(RumbleTest::default);
+            let mut reports = super::CableReports::default();
             let why = loop {
                 let len = buf.len().min(hid.in_len.max(1));
                 // SAFETY: the handle is open; buf and the OVERLAPPED live until the transfer is done or cancelled.
@@ -1258,8 +1287,9 @@ mod os {
                         tracing::info!("{l}");
                     }
                 }
-                if let Some(s) = super::report(&cal, d) {
-                    pad.set(&s, SHARED[USB].sensors.load(Ordering::Relaxed));
+                match reports.seen(&cal, d) {
+                    super::Seen::Play(s) => pad.set(&s, SHARED[USB].sensors.load(Ordering::Relaxed)),
+                    super::Seen::Hold | super::Seen::LetGo | super::Seen::StartAgain => {}
                 }
             };
             tracing::info!("switch2: the controller: {why}");
@@ -1932,6 +1962,51 @@ mod tests {
         assert!(!on_cable(cabled, other), "another controller keeps its air link");
         assert!(!on_cable(NO_CABLE, cabled));
         assert!(on_cable(CABLE_UNKNOWN, other));
+    }
+
+    #[test]
+    fn a_cable_report_its_start_up_did_not_ask_for_reaches_no_pad_and_starts_the_controller_again() {
+        // (plugged in on Bluetooth, the cable's start-up answered but not taken: the controller streams ID 09, not the
+        // 05 its start-up asks for, with Home and the left trigger flickering, and the Insert menu opened and closed
+        // on Home; started, it streams 05)
+        let c = Calibration::default();
+        let cable = |buttons: [u8; 4]| {
+            let mut d = canned(buttons, 2048, 2048, [0, 4096, 0], [0; 3]);
+            d[0] = 0x05;
+            d
+        };
+        let off = |k: u32| {
+            let k = k as u8;
+            let mut d = canned([0, 0x10 * (k & 1), 0x80 * (k >> 1 & 1), 0], 2048, 2048, [0; 3], [0; 3]);
+            d[0x31..0x3d].fill(0); // (no motion)
+            d
+        };
+        // (16 in a row start it again: a few hundredths of a second of reports)
+        const AGAIN: u32 = 16;
+        let mut r = CableReports::default();
+        let Seen::Play(s) = r.seen(&c, &cable([0, 0x10, 0, 0])) else { panic!("a started controller's report") };
+        assert!(s.buttons[button::GUIDE], "Home");
+        // (the first that is not the start-up's lets go of the pad, Home held no more; none is played)
+        assert_eq!(r.seen(&c, &off(1)), Seen::LetGo);
+        for k in 2..AGAIN {
+            assert_eq!(r.seen(&c, &off(k)), Seen::Hold, "report {k} of the air link's form held from the pad");
+        }
+        assert_eq!(r.seen(&c, &off(0)), Seen::StartAgain, "the 16th in a row starts it again");
+        // (still not taken: 16 more, and again)
+        for k in 1..AGAIN {
+            assert_eq!(r.seen(&c, &off(k)), Seen::Hold, "report {k} after the start-up sent again");
+        }
+        assert_eq!(r.seen(&c, &off(0)), Seen::StartAgain);
+        // (a started report counts from nothing again)
+        for k in 1..AGAIN {
+            assert_eq!(r.seen(&c, &off(k)), Seen::Hold);
+        }
+        assert!(matches!(r.seen(&c, &cable([0; 4])), Seen::Play(_)), "once started, its reports are played");
+        assert_eq!(r.seen(&c, &off(1)), Seen::LetGo);
+        for k in 2..AGAIN {
+            assert_eq!(r.seen(&c, &off(k)), Seen::Hold, "report {k} after a started one");
+        }
+        assert_eq!(r.seen(&c, &off(0)), Seen::StartAgain);
     }
 
     #[test]

@@ -227,6 +227,13 @@ retranslate evicted ones as needed. Normal launches don't perform the compaction
   only), where it compiles and draws right. On AMD's Windows driver on GCN, whose compiler took minutes over each such
   stage, and on Mesa's Intel driver, a 32-invocation stage with no warp operation in a loop has its ballots, votes and
   shuffles go through workgroup memory instead (`device_policy.h` `mesh_shared_warp`, `RX_VK_MESH_SHARED_WARP`).
+  Where every task and mesh draw takes the fallback, its draws go in batches of up to 8 (`RX_VK_FALLBACK_OVERLAP`,
+  [`fallback_overlap.h`](../../../gpu/vk/fallback_overlap.h)): the game's plants are many draws of a few workgroups each,
+  which one after another behind their barriers left a GCN GPU idle. A batch's draws each take a slice of the one records
+  area (their stages are pushed its address and a shift of their records' stride), their task stages and then their mesh
+  stages run side by side behind one barrier each, and their draws follow in order. Only a draw whose records surely fit a
+  slice joins; an indirect one, whose count is the GPU's, draws the batch first and goes alone. On an RX 580 (RADV) in
+  Zora's River the fallback went from 10.3 to about 5 ms a frame, +23 % fps.
 - Its threads: the game's own; a render thread that replays every command buffer (under Auto from 4 cores with mirrored
   buffer pools, otherwise the game's submitting thread replays); a recorder thread, wherever Auto's mode is safe, that
   makes the driver's calls for the replay and ends and submits each part it hands over; and a presenter thread

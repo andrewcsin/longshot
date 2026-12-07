@@ -42,7 +42,8 @@
 //! its default but FZ), FZ as the guest thread has it (the world and bone kernels take it; the others' specs decline
 //! every call whose bits it could change). The lift raises none of FPSR's cumulative flags, so a kernel is told every
 //! one of them is set already and reports none; FPSR is left as it was, and check mode compares it against the lifted
-//! code's (both left as they were).
+//! code's (both left as they were). Each kernel runs inside `native_hook::fp::at_default`: MXCSR at its default word,
+//! the one its offline proof entered it at, whatever the game thread's (FTZ and DAZ under FZ since #2235).
 //!
 //! The log: an `animation` line at most every 10 s while calls come, and at the close with an `animation declines`
 //! line a piece ([`stats`]); in check mode the first mismatch's detail.

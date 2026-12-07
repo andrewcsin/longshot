@@ -122,6 +122,14 @@ flags raised (`builder/crates/sem/src/fp.rs`), so a kernel is told every one of 
 kernels' interfaces assume it, and they report no status) and FPSR is left as it was. Check mode compares FPSR against
 the lifted code's: both leave it as it was.
 
+Each hook calls its kernel inside `native_hook::fp::at_default`: MXCSR at its default word (`0x1F80`, the caller's
+flags kept) for the call, the caller's whole word put back after. Since `LONGSHOT_FP_NATIVE` (#2235) a game thread's
+MXCSR follows FPCR.FZ, `0x9FC0` (FTZ and DAZ) while the game runs with FZ, and these kernels only save and restore it,
+so without the guard they would compute under a word their offline proofs never entered them at. The guard is one a
+hook call, around the whole kernel (the bone and palette kernels' loops over records are inside it), in on and check
+mode alike; check mode's lifted run stays outside it, at the thread's word. A test runs each wired hook at `0x9FC0` and
+at `0x1F80` and finds the same answer and bytes, the kernel entered at the default, and the caller's word back.
+
 ## Code mods (ExeFS patches)
 
 A wired piece answers only where its code is the game's own (`native-hook`'s README, "Patched code runs translated"): no

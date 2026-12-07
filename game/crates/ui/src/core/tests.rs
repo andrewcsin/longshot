@@ -3222,6 +3222,57 @@ fn text_typed_before_a_click_on_another_field_in_merged_presents_reaches_the_fie
     assert!(!evs.iter().any(|e| e.node == 3 && e.kind == Ev::Change), "B has nothing: {evs:?}");
 }
 
+/// A click on field B, then "x" typed there, then a middle click at the same place, all one merged present for the UI:
+/// the left click opens B before the x, as its present had it, though the newest present has a press of its own.
+#[test]
+fn text_typed_after_a_click_on_a_field_stays_after_it_when_a_later_press_is_merged_in() {
+    let mut u = Ui::new();
+    u.commit(json!([["create", 1, "Window", {"title": "W", "width": 600}],
+        ["style", 1, {"size": {"width": 400, "height": 60}, "flexShrink": 0}],
+        ["create", 2, "TextInput", {"value": "", "onChange": true, "style": 1}],
+        ["create", 3, "TextInput", {"value": "", "onChange": true, "style": 1}],
+        ["insert", 1, 2, 0], ["insert", 1, 3, 0], ["mount", 1, "window", {"focus": true}]]));
+    let can = Input { flags: flag::POPOUTS, ..Input::default() };
+    u.tick(&can);
+    pop_box_pressed(&mut u, &can);
+    let shown = Input { popouts: vec![Popout { key: POPPED, scale: 1.0, close: false }], ..can.clone() };
+    u.tick(&shown);
+    let mid = |u: &Ui, id: u32| {
+        let r = u.core.hit((1, id)).unwrap().visible;
+        [(r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5]
+    };
+    let (a, b) = (mid(&u, 2), mid(&u, 3));
+    let at = |p: [f32; 2]| Input {
+        pointer_in: POPPED,
+        focus_in: POPPED,
+        pointer: p,
+        flags: flag::POPOUTS | flag::POINTER_IN,
+        ..shown.clone()
+    };
+    // (field A clicked: typed into)
+    u.tick(&Input { pressed: button::LEFT, buttons: button::LEFT, ..at(a) });
+    u.tick(&Input { released: button::LEFT, ..at(a) });
+    u.core.take_events();
+    // (a left click on B, "x" typed, a middle click at B: one merged present)
+    let mut typed = Input { text: "x".into(), released: button::LEFT, ..at(b) };
+    typed.absorb(Input { pressed: button::LEFT, buttons: button::LEFT, ..at(b) });
+    let mut middle_b = Input { pressed: button::MIDDLE, buttons: button::MIDDLE, ..at(b) };
+    middle_b.absorb(typed);
+    assert_eq!(
+        (middle_b.early.text.as_str(), middle_b.text.as_str(), middle_b.pressed & button::LEFT),
+        ("", "x", button::LEFT),
+        "the x after the left click, which stays"
+    );
+    u.tick(&middle_b);
+    u.tick(&Input { released: button::MIDDLE, ..at(b) });
+    let evs = u.core.take_events();
+    assert!(
+        evs.iter().any(|e| e.node == 3 && e.kind == Ev::Change && e.payload == Payload::Text("x".into())),
+        "B has the x: {evs:?}"
+    );
+    assert!(!evs.iter().any(|e| e.node == 2 && e.kind == Ev::Change), "A has nothing: {evs:?}");
+}
+
 #[test]
 fn a_slider_dragged_in_a_desktop_window_brought_back_shows_the_mods_value_again_with_no_change_told() {
     let mut u = Ui::new();

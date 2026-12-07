@@ -471,8 +471,10 @@ impl Input {
     /// over another pointer target (`pointer_in`) are left out (its releases are kept, so a press held ends). So an Esc
     /// pressed in a popped-out window as its mod brings it back is never a Back in the game's picture.
     pub fn absorb(&mut self, earlier: Input) {
-        // (this present's own press: typing before it is taken before it, `early`)
+        // (this present's own press: typing before it is taken before it, `early`; and the earlier present's own press,
+        //  carried into this one: its own typing came after it and stays after it)
         let pressed_here = self.pressed;
+        let pressed_earlier = earlier.pointer_in == self.pointer_in && earlier.pressed != 0;
         // (a release is kept wherever it was: a press held must still end)
         self.released |= earlier.released;
         if earlier.pointer_in == self.pointer_in {
@@ -487,33 +489,44 @@ impl Input {
         //  list made for it, as this runs under the UI handoff's lock)
         let before = Typed { focus_in: earlier.focus_in, ..earlier.early };
         let own = Typed { focus_in: earlier.focus_in, nav: earlier.nav, keys: earlier.keys, text: earlier.text };
-        let mut mine = Typed::default();
-        for g in earlier.parked.into_iter().chain([before, own]) {
+        let mut mine = Typed::default(); // (before the earlier present's own press, or all of it when it had none)
+        let mut after = Typed::default(); // (the earlier present's own typing after its own press)
+        for (g, is_own) in earlier.parked.into_iter().map(|g| (g, false)).chain([(before, false), (own, true)]) {
             if g.is_empty() {
                 continue;
             }
             if g.focus_in == self.focus_in {
-                mine.take(g);
+                if is_own && pressed_earlier { after.take(g) } else { mine.take(g) }
             } else if let Some(p) = self.parked.iter_mut().find(|p| p.focus_in == g.focus_in) {
                 p.take(g);
             } else {
                 self.parked.push(g);
             }
         }
-        if mine.is_empty() {
+        if pressed_here != 0 || pressed_earlier {
+            // (typed before the presses now in this one, which may move the editing to another field: taken first)
+            if !mine.is_empty() {
+                let mut early = mine;
+                early.take(std::mem::take(&mut self.early));
+                self.early = early;
+            }
+        } else {
+            self.prepend(mine);
+        }
+        // (typed after the earlier present's own press (a click on a field, then text there): after the presses, as its
+        //  present had it, ahead of this present's own typing)
+        self.prepend(after);
+    }
+
+    /// `g` ahead of this present's own keys and text.
+    fn prepend(&mut self, mut g: Typed) {
+        if g.is_empty() {
             return;
         }
-        if pressed_here != 0 {
-            // (typed before this present's click, which may move the editing to another field: taken first)
-            let mut early = mine;
-            early.take(std::mem::take(&mut self.early));
-            self.early = early;
-        } else {
-            self.nav |= mine.nav;
-            mine.keys.append(&mut self.keys);
-            self.keys = mine.keys;
-            self.text.insert_str(0, &mine.text);
-        }
+        self.nav |= g.nav;
+        g.keys.append(&mut self.keys);
+        self.keys = g.keys;
+        self.text.insert_str(0, &g.text);
     }
 
     /// Nothing at all happened: no tick is needed for it.

@@ -760,6 +760,12 @@ shape = "event"
 thread = "worker"
 builds.e0f3ccfa = { fn = "f_808226e0", within = "occ.raster", offset = 0x117c }   # (the way on)
 
+# The engine port (game/crates/game-gfx, RX_VK_ENGINE): the game's graphics layer ported onto the
+# renderer's engine API. Every port's site rows go here, in the order of the steps that port them (E1, E2, ...), each
+# step's under a comment naming it and its group (RX_VK_ENGINE_PARTS); a port's named locations go in the named
+# locations' tables below (game/crates/game-core/src/locations.rs). With RX_VK_ENGINE unset no callback is installed
+# on any of them: every site runs the lifted body. E0 ports no function: none yet.
+
 # A movie's frame count above a 60 cap (issue 1742; game_core::video).
 [[site]]
 name = "movie.frameCount"

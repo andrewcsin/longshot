@@ -1,0 +1,27 @@
+[package]
+name = "game-gfx"
+description = "The engine port (RX_VK_ENGINE): the game's graphics layer ported to the renderer's engine API, its groups, and the trace backend its differential checks run against"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+guest.workspace = true
+host-sys.workspace = true
+game-sites.workspace = true
+# (the trace backend's hashes: content's XXH64 is gpu/vk/astc_reuse.h's, the one gpu/vk/draw_tuple.cpp hashes with)
+content.workspace = true
+
+[features]
+# Game-free tests of the crates above: the stand-in host, and engine::with_backend.
+fake = ["guest/fake", "host-sys/fake", "game-sites/fake"]
+
+[dev-dependencies]
+host-sys = { workspace = true, features = ["fake"] }
+guest = { workspace = true, features = ["fake"] }
+game-sites = { workspace = true, features = ["fake"] }
+
+[lints]
+workspace = true

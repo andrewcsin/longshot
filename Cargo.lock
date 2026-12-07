@@ -2005,6 +2005,7 @@ version = "0.1.0"
 dependencies = [
  "build-assets",
  "cloth",
+ "game-gfx",
  "game-sites",
  "guest",
  "host-sys",
@@ -2030,6 +2031,16 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "game-gfx"
+version = "0.1.0"
+dependencies = [
+ "content",
+ "game-sites",
+ "guest",
+ "host-sys",
 ]
 
 [[package]]

@@ -47,18 +47,16 @@ def strip_comments(text):
 
 
 def drop_logs(code):
-    """Code without its logf(...) statements (the parentheses matched, literals skipped)"""
+    """Code (comments out: source) without its logf(...) statements, logf as a name with any spaces before its parenthesis
+    (the parentheses matched, literals skipped)"""
     out, i = [], 0
     while True:
-        at = code.find("logf(", i)
-        if at < 0 or (at and (code[at - 1].isalnum() or code[at - 1] == "_")):
-            if at < 0:
-                return "".join(out) + code[i:]
-            out.append(code[i:at + 5])
-            i = at + 5
-            continue
+        found = re.compile(r"(?<![\w])logf\s*\(").search(code, i)
+        if not found:
+            return "".join(out) + code[i:]
+        at = found.start()
         out.append(code[i:at])
-        j, depth = at + 5, 1
+        j, depth = found.end(), 1
         while depth:
             m = LITERAL.match(code, j) if code[j] in "\"'" else None
             if m:

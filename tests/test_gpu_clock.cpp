@@ -784,47 +784,71 @@ int main() {
         Facts deck;
         deck.amd = deck.deck = deck.auto_adapt = true;
         FakeStart io;
-        expect(start(io, deck) == STANDARD && io.calls == "nlrfcsha" && io.asked == STANDARD && io.state_fd == 7 &&
+        start(io, deck);
+        expect(io.calls == "nlrfcsha" && io.asked == STANDARD && io.state_fd == 7 &&
                    io.state_id == 42 && io.adapted == STANDARD && io.adapt_fd == 7 && io.adapt_id == 42 && io.closed == -1 &&
                    io.held_level == "auto",
                "start, the Deck's Auto, its level auto: the node, the level and the render thread, then the standard asked on "
                "the context made on the node's file, held, kept open, and the rule's thread last");
         FakeStart rt;
         rt.rt = true;
-        expect(start(rt, deck) == PEAK && rt.calls == "nlrfcsh" && rt.asked == PEAK && rt.adapted == NONE,
+        start(rt, deck);
+        expect(rt.calls == "nlrfcsh" && rt.asked == PEAK && rt.adapted == NONE,
                "start with the render thread: the peak held, no rule's thread");
         FakeStart chosen;
         chosen.lvl = "manual";
-        expect(start(chosen, deck) == NONE && chosen.calls == "nlro" && chosen.own_level == "manual",
+        start(chosen, deck);
+        expect(chosen.calls == "nlro" && chosen.own_level == "manual",
                "start, a level someone chose: the driver's own, said with the level, nothing opened");
         FakeStart unread;
         unread.lvl = nullptr;
-        expect(start(unread, deck) == NONE && unread.calls == "nlro" && unread.own_level == "(null)",
+        start(unread, deck);
+        expect(unread.calls == "nlro" && unread.own_level == "(null)",
                "start, the level unread: the driver's own, said as not read, nothing opened");
         FakeStart no_node;
         no_node.known = false;
-        expect(start(no_node, deck) == NONE && no_node.calls == "n", "start, no render node known: nothing read or opened");
+        start(no_node, deck);
+        expect(no_node.calls == "n", "start, no render node known: nothing read or opened");
         Facts other = deck;
         other.amd = false;
         FakeStart not_looked;
-        expect(start(not_looked, other) == NONE && not_looked.calls.empty(), "start, not looked at: nothing asked of the device");
+        start(not_looked, other);
+        expect(not_looked.calls.empty(), "start, not looked at: nothing asked of the device");
         FakeStart not_node;
         not_node.fd = -1;
-        expect(start(not_node, deck) == NONE && not_node.calls == "nlrf", "start, the file not the device's render node: no context");
+        start(not_node, deck);
+        expect(not_node.calls == "nlrf", "start, the file not the device's render node: no context");
         FakeStart no_ctx;
         no_ctx.ctx_ok = false;
-        expect(start(no_ctx, deck) == NONE && no_ctx.calls == "nlrfcx" && no_ctx.closed == 7,
+        start(no_ctx, deck);
+        expect(no_ctx.calls == "nlrfcx" && no_ctx.closed == 7,
                "start, no context: the file closed, nothing asked");
         FakeStart refused;
         refused.state_ok = false;
-        expect(start(refused, deck) == NONE && refused.calls == "nlrfcsx" && refused.closed == 7 && refused.adapted == NONE,
+        start(refused, deck);
+        expect(refused.calls == "nlrfcsx" && refused.closed == 7 && refused.adapted == NONE,
                "start, the state refused: the file closed with its context, no rule's thread");
         Facts peak = deck;
         peak.env = "peak";
         FakeStart asked;
         asked.lvl = "manual";
-        expect(start(asked, peak) == PEAK && asked.calls == "nlrfcsh" && asked.asked == PEAK && asked.held_level == "manual",
+        start(asked, peak);
+        expect(asked.calls == "nlrfcsh" && asked.asked == PEAK && asked.held_level == "manual",
                "start, RX_VK_GPU_CLOCK=peak: the peak whatever the level, held");
+        // (asked by name on an AMD GPU that is not the Deck's, Auto's rule not held there: the state asked all the same)
+        Facts desk;
+        desk.amd = true;
+        desk.env = "peak";
+        FakeStart desk_peak;
+        start(desk_peak, desk);
+        expect(desk_peak.calls == "nlrfcsh" && desk_peak.asked == PEAK,
+               "start, RX_VK_GPU_CLOCK=peak on another AMD GPU: the peak held");
+        desk.env = "adaptive";
+        FakeStart desk_adaptive;
+        start(desk_adaptive, desk);
+        expect(desk_adaptive.calls == "nlrfcsha" && desk_adaptive.asked == STANDARD &&
+                   desk_adaptive.adapted == STANDARD,
+               "start, RX_VK_GPU_CLOCK=adaptive on another AMD GPU at auto: the standard held, the rule's thread started");
     }
 
     if (failures) return EXIT_FAILURE;

@@ -313,33 +313,32 @@ NoWorker no_worker(Io& io, unsigned start) {
 /// it; close(fd): the file, the context with it, where either is refused) and the file kept open once it is held (the
 /// driver puts the level back at the process's end); the rule's thread started last (adapt(fd, id, pstate)). Logged:
 /// own(choice, level) for the driver's own clocks chosen, held(choice, level) once the state is held, and each refusal by
-/// the Io's call that met it. Returns the state held: NONE, none
+/// the Io's call that met it
 template <class Io>
-unsigned start(Io& io, Facts f) {
-    if (!looked_at(f)) return NONE;   // (no line: not the Deck and not asked, =0, or another vendor, with no such state)
-    if (!io.node()) return NONE;
+void start(Io& io, Facts f) {
+    if (!looked_at(f)) return;   // (no line: not the Deck and not asked, =0, or another vendor, with no such state)
+    if (!io.node()) return;
     char level[48] = "";
     f.level = io.level(level, sizeof level) ? level : nullptr;
     f.render_thread = io.render_thread();
     const Choice c = choose(f);
     if (c.pstate == NONE) {
         io.own(c, f.level);
-        return NONE;
+        return;
     }
     const int fd = io.open();
-    if (fd < 0) return NONE;
+    if (fd < 0) return;
     uint32_t id = 0;
     if (!io.context(fd, id)) {
         io.close(fd);
-        return NONE;
+        return;
     }
     if (!io.state(fd, id, c.pstate)) {
         io.close(fd);   // (the context with it)
-        return NONE;
+        return;
     }
     io.held(c, f.level);   // (the file stays open, and the context on it, until the process ends)
     if (c.adapt) io.adapt(fd, id, c.pstate);
-    return c.pstate;
 }
 
 } // namespace gpu_clock

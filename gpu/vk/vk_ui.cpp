@@ -765,6 +765,23 @@ void ui_tick() {
     // (the game's page, while it asks one: the input's then, and its hosting is the game's to say (game_ui_present))
     hosted_asked = modal || debug;
     const bool hosting = hosted_asked && ui_hosted();
+    int confirm = ui_keys::kSouth, back = ui_keys::kEast, compact = -1;
+    bool custom = false;
+    if (host->binding && (hosting || (last & MKW_UI_OUT_FOCUS) || npop_in != 0)) {
+        const int menu_pair = host->binding(HOS_BIND_MENU_PAD, 0, 0);
+        const int menu_a = (menu_pair >> 4) & 15, menu_b = menu_pair & 15;
+        if (menu_a == menu_b || menu_a < ui_keys::kSouth || menu_a > ui_keys::kNorth ||
+            menu_b < ui_keys::kSouth || menu_b > ui_keys::kNorth) {
+            ui_keys::confirm_back(host->binding(HOS_BIND_PAD, HOS_SW_A, 0),
+                                  host->binding(HOS_BIND_PAD, HOS_SW_B, 0), &confirm, &back);
+        } else {
+            confirm = menu_a;
+            back = menu_b;
+            custom = modal && (menu_pair & (1 << 12)) != 0;
+            const int menu_compact = (menu_pair >> 8) & 15;
+            if (menu_compact <= ui_keys::kNorth) compact = menu_compact;
+        }
+    }
     if (dev.offscreen) {
         // (headless: no window, no input; the UI laid out at the shots' size, drawn into each by record_image; the
         //  control bridge's menu_key presses come through the window's queue)
@@ -827,16 +844,15 @@ void ui_tick() {
         const uint32_t way_press = menu_ways.tick(raw, modal, &ways);
         if (ours && !pass) {
             // the controller: its D-pad, and its left stick in the Insert menu (held: repeated as the menu's), the buttons
-            // A and B are bound to, the shoulders
-            int confirm = ui_keys::kSouth, back = ui_keys::kEast;
-            if (host->binding) ui_keys::confirm_back(host->binding(HOS_BIND_PAD, HOS_SW_A, 0), host->binding(HOS_BIND_PAD, HOS_SW_B, 0), &confirm, &back);
+            // chosen for Confirm and Back, and the shoulders
             const uint32_t dirs[4] = {MKW_UI_NAV_UP, MKW_UI_NAV_DOWN, MKW_UI_NAV_LEFT, MKW_UI_NAV_RIGHT};
             for (int i = 0; i < 4; i++) {
                 const bool pressed = (way_press >> i & 1) != 0;
                 if (pad_repeats[i].tick(pressed, (ways >> i & 1) != 0, now) || pressed) in.nav |= dirs[i];
             }
-            if (press >> confirm & 1) in.nav |= MKW_UI_NAV_CONFIRM;
-            if (press >> back & 1) in.nav |= MKW_UI_NAV_BACK;
+            const uint32_t face_press = ui_keys::menu_face_presses(press, confirm, back, custom);
+            if (face_press >> confirm & 1) in.nav |= MKW_UI_NAV_CONFIRM;
+            if (face_press >> back & 1) in.nav |= MKW_UI_NAV_BACK;
             if (press >> HOS_PAD_LSHOULDER & 1) in.nav |= MKW_UI_NAV_TAB_PREV;
             if (press >> HOS_PAD_RSHOULDER & 1) in.nav |= MKW_UI_NAV_TAB_NEXT;
             if (press) pad_last = true;
@@ -884,6 +900,10 @@ void ui_tick() {
     in.popouts = npop_in ? pop_in : nullptr, in.npopouts = npop_in;
     in.focus_in = pop_focus ? pop_focus->key : 0;
     in.glyphs = glyphs();
+    if (in.glyphs) {
+        in.glyphs |= (static_cast<uint32_t>(confirm + 1) << 8) | (static_cast<uint32_t>(back + 1) << 12) |
+                     (static_cast<uint32_t>(compact + 1) << 16);
+    }
     in.keys = keys.data(), in.nkeys = (uint32_t)keys.size();
     in.text = (const uint8_t*)typed.data(), in.ntext = (uint32_t)typed.size();
     in.compose = ncompose > 0 ? (const uint8_t*)compose : nullptr, in.ncompose = (uint32_t)std::max(ncompose, 0);

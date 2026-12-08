@@ -26,9 +26,19 @@ const SHELL_PAD: u32 = 8;
 /// `HOS_PROMPT_SWITCH`.
 const PROMPT_SWITCH: i32 = 0;
 
-fn bound() -> (i32, i32) {
+fn bound(settings: Option<&host_sys::settings_abi::LsSettings>) -> ((i32, i32), bool) {
     use binds::{Set, control};
-    crate::options::early_doc().with_binds(|t| (t.binding(Set::Pad, control::A, 0), t.binding(Set::Pad, control::B, 0)))
+    let (a, b) = crate::options::early_doc()
+        .with_binds(|t| (t.binding(Set::Pad, control::A, 0), t.binding(Set::Pad, control::B, 0)));
+    let (confirm, back) = settings.map_or((0, 0), |s| (s.menu_confirm_button, s.menu_back_button));
+    let custom = (1..=4).contains(&confirm) || (1..=4).contains(&back);
+    (menu::menu_face_buttons(a, b, confirm, back), custom)
+}
+
+pub(crate) fn face_positions() -> (i32, i32, i32, bool) {
+    let ((confirm, back), custom) = bound(link::now().as_ref());
+    let compact = menu::compact_button(host::prompts_face() == PROMPT_SWITCH, confirm, back);
+    (confirm, back, compact, custom)
 }
 
 fn clock_ns() -> u64 {
@@ -53,7 +63,7 @@ fn begin(flags: u32) -> Shell {
         menu_button: settings.as_ref().map_or(0, |s| s.controller_menu_button),
         prompt: crate::mods_host::prompt_serial(),
         pad: host::pad_raw(),
-        bound: bound(),
+        bound: bound(settings.as_ref()).0,
         // (asked only while a script waits for it: the renderer's lock)
         preview: menu::Script::env().is_some_and(|s| s.starts_with("confirm:")) && link::preview(Preview::Seconds) > 0,
     };
@@ -90,7 +100,7 @@ pub(crate) fn input(inp: &mut Input, width: u32, height: u32) -> (f32, f32, f32)
         pressed: inp.pressed,
         compact_key: settings.as_ref().map_or(0, |s| s.compact_menu_key),
         pad: host::pad_raw(),
-        bound: bound(),
+        bound: bound(settings.as_ref()).0,
         nintendo: host::prompts_face() == PROMPT_SWITCH,
     };
     let p: Present = menu::with(|m| m.present(&read, &host::key_held, &host::keyboard_counts));

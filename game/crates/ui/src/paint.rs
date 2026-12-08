@@ -1016,26 +1016,22 @@ pub fn slider_text(p: &NodeProps, value: f64) -> Option<String> {
 /// Switch, 4 Steam Deck): a key cap's text until the glyph fonts are wired (game/DESIGN.md, open questions).
 #[must_use]
 pub fn prompt_text(a: Action, key: Option<&str>, glyphs: u32) -> &str {
-    let pad = glyphs != 0;
+    let family = glyphs & 0xff;
+    let pad = family != 0;
+    let cap = |shift: u32, fallback: usize| {
+        let positions = match family {
+            2 => ["\u{2715}", "\u{25CB}", "\u{25A1}", "\u{25B3}"],
+            3 => ["B", "A", "Y", "X"],
+            _ => ["A", "B", "X", "Y"],
+        };
+        let choice = ((glyphs >> shift) & 0xfu32).wrapping_sub(1);
+        positions.get(choice as usize).copied().unwrap_or(positions[fallback])
+    };
     match a {
-        Action::Confirm => {
-            if !pad {
-                "Enter"
-            } else if glyphs == 2 {
-                "\u{2715}"
-            } else {
-                "A"
-            }
-        }
-        Action::Back => {
-            if !pad {
-                "Esc"
-            } else if glyphs == 2 {
-                "\u{25CB}"
-            } else {
-                "B"
-            }
-        }
+        Action::Confirm if pad => cap(8, usize::from(family == 3)),
+        Action::Back if pad => cap(12, usize::from(family != 3)),
+        Action::Confirm => "Enter",
+        Action::Back => "Esc",
         Action::UpDown => "\u{2195}",
         Action::LeftRight => "\u{2194}",
         Action::Tabs => {
@@ -1045,17 +1041,26 @@ pub fn prompt_text(a: Action, key: Option<&str>, glyphs: u32) -> &str {
                 "Q E"
             }
         }
-        Action::Compact => {
-            if !pad {
-                key.unwrap_or("Right Shift")
-            } else if glyphs == 2 {
-                "\u{25B3}"
-            } else {
-                "Y"
-            }
-        }
+        Action::Compact if pad => cap(16, if family == 3 { 2 } else { 3 }),
+        Action::Compact => key.unwrap_or("Right Shift"),
         Action::Key => key.unwrap_or("?"),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn button_prompts_take_the_navigating_face_positions() {
+    let nintendo_positions = (2 << 8) | (1 << 12);
+    let pc_positions = (1 << 8) | (2 << 12);
+    assert_eq!(prompt_text(Action::Confirm, None, 2 | nintendo_positions), "\u{25CB}");
+    assert_eq!(prompt_text(Action::Back, None, 2 | nintendo_positions), "\u{2715}");
+    assert_eq!(prompt_text(Action::Confirm, None, 2 | pc_positions), "\u{2715}");
+    assert_eq!(prompt_text(Action::Back, None, 2 | pc_positions), "\u{25CB}");
+    assert_eq!(prompt_text(Action::Confirm, None, 3 | pc_positions), "B");
+    assert_eq!(prompt_text(Action::Back, None, 3 | pc_positions), "A");
+    assert_eq!(prompt_text(Action::Confirm, None, 0), "Enter");
+    assert_eq!(prompt_text(Action::Back, None, 0), "Esc");
+    assert_eq!(prompt_text(Action::Compact, None, 2 | (3 << 16)), "\u{25A1}");
 }
 
 /// A tab title's text size and the room either side of it (virtual px), at most and at least.

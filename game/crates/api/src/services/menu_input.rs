@@ -108,6 +108,25 @@ pub fn confirm_back(a: i32, b: i32) -> (i32, i32) {
     (confirm, back)
 }
 
+/// Menu-only physical face choices (0 follows bindings; 1..=4 are south,
+/// east, west, north). An explicit choice takes priority over a default.
+#[must_use]
+pub fn menu_face_buttons(a: i32, b: i32, confirm_choice: i32, back_choice: i32) -> (i32, i32) {
+    let choice = |value| (1..=4).contains(&value).then(|| value - 1);
+    let (default_confirm, default_back) = confirm_back(a, b);
+    let chosen_confirm = choice(confirm_choice);
+    let chosen_back = choice(back_choice);
+    let confirm = chosen_confirm.unwrap_or(default_confirm);
+    let back = chosen_back.unwrap_or(default_back);
+    if confirm != back {
+        (confirm, back)
+    } else if chosen_confirm.is_none() && chosen_back.is_some() {
+        (if back == pad::SOUTH { pad::EAST } else { pad::SOUTH }, back)
+    } else {
+        confirm_back(confirm, back)
+    }
+}
+
 /// The button that pastes into a text field: the top face button, else the first of the left, the right and the bottom
 /// that neither confirms nor goes back.
 fn paste_button(confirm: i32, back: i32) -> i32 {

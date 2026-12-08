@@ -3,7 +3,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_SETTINGS_LAYOUT 0xaaa89d00d31f3e07ull   /* the fields' hash: a snapshot of another is refused */
+#define LS_SETTINGS_LAYOUT 0x98330f28b854a4a8ull   /* the fields' hash: a snapshot of another is refused */
 #define LS_SETTINGS_ID_BYTES 512
 
 /* The game's settings a native side reads, as the game holds them now: the renderer gets one at its start and at
@@ -40,6 +40,8 @@ typedef struct LsSettings {
     int32_t invert_aim_y;                    /* invert_aim_y (controls: host) */
     int32_t ocarina_controls;                /* ocarina_controls (controls: host) */
     int32_t camera_speed;                    /* camera_speed (controls: host) */
+    int32_t menu_confirm_button;             /* menu_confirm_button (controls: host) */
+    int32_t menu_back_button;                /* menu_back_button (controls: host) */
     int32_t controller_in_background;        /* controller_in_background (controls: host) */
     int32_t keyboard;                        /* keyboard (controls: host) */
     int32_t stick_dead_zone;                 /* stick_dead_zone (controls: host) */
@@ -357,6 +359,8 @@ typedef struct LsSettings {
     X(invert_aim_y, "invert_aim_y") \
     X(ocarina_controls, "ocarina_controls") \
     X(camera_speed, "camera_speed") \
+    X(menu_confirm_button, "menu_confirm_button") \
+    X(menu_back_button, "menu_back_button") \
     X(controller_in_background, "controller_in_background") \
     X(keyboard, "keyboard") \
     X(stick_dead_zone, "stick_dead_zone") \

@@ -194,7 +194,9 @@ pub struct InputC {
     pub wheel: [f32; 2],
     /// Seconds since the last present.
     pub dt: f32,
-    /// The controller's glyphs: 0 keyboard, 1 Xbox, 2 PlayStation, 3 Switch, 4 Steam Deck.
+    /// Controller glyph family in the low byte (0 keyboard, 1 Xbox, 2 PlayStation,
+    /// 3 Switch, 4 Steam Deck). Confirm, Back and Compact's one-based face
+    /// positions occupy the next three nibbles. Zero keeps the family's default.
     pub glyphs: u32,
     /// Keys pressed this present, Windows virtual-key codes (a `Keybind` waiting, a text field's editing keys).
     pub keys: *const u16,

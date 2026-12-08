@@ -34,6 +34,8 @@ FROZEN = {   # (a key: the value its row saves, as players' files hold them)
     "compact_menu_key": "&opts.compact_menu_key",
     "controller_in_background": "&opts.pad_background",
     "controller_menu_button": "&opts.pad_menu",
+    "menu_back_button": "game:CONTROLS",
+    "menu_confirm_button": "game:CONTROLS",
     "cpu_and_gpu_lines": "&opts.fps_dev_show[11]",
     "render_lines": "&opts.fps_dev_show[12]",
     "crt_filter": "&opts.crt_filter",

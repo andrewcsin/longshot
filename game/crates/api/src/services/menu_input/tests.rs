@@ -329,6 +329,21 @@ fn compact_and_confirm_buttons() {
 }
 
 #[test]
+fn menu_face_overrides_keep_the_gameplay_bindings_as_fallback() {
+    let nintendo = (pad::EAST, pad::SOUTH);
+    let pc = (pad::SOUTH, pad::EAST);
+    for (a, b) in [nintendo, pc, (pad::NORTH, pad::WEST), (-1, -1)] {
+        assert_eq!(menu_face_buttons(a, b, 0, 0), confirm_back(a, b));
+        assert_eq!(menu_face_buttons(a, b, 1, 2), pc);
+        assert_eq!(menu_face_buttons(a, b, -1, 99), confirm_back(a, b));
+    }
+    assert_eq!(menu_face_buttons(nintendo.0, nintendo.1, 0, 2), pc);
+    assert_eq!(menu_face_buttons(nintendo.0, nintendo.1, 1, 0), pc);
+    assert_eq!(menu_face_buttons(nintendo.0, nintendo.1, 3, 3), (pad::WEST, pad::EAST));
+    assert_eq!(menu_face_buttons(nintendo.0, nintendo.1, 0, 0), nintendo, "reset both rows");
+}
+
+#[test]
 fn the_menu_s_unit() {
     let (u, margin, share) = unit(720.0, 2);
     assert!((u - 0.9).abs() < 1e-6 && (margin - 18.0).abs() < 1e-4 && (share - 1.0).abs() < 1e-6);

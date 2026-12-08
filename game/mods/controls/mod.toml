@@ -220,6 +220,30 @@ abi = ["host"]
 place = { tab = "controls", section = "general", order = 10 }
 
 [[settings]]
+id = "menu_confirm_button"
+type = "choice"
+options = ["Follow bindings", "Bottom", "Right", "Left", "Top"]
+default = 0
+label = "Menu confirm button"
+help = "Picks the Insert menu's Confirm button. Follow bindings uses the game's A binding."
+store = "options"
+presetExempt = true
+abi = ["host"]
+place = { tab = "controls", section = "general", order = 11 }
+
+[[settings]]
+id = "menu_back_button"
+type = "choice"
+options = ["Follow bindings", "Bottom", "Right", "Left", "Top"]
+default = 0
+label = "Menu back button"
+help = "Picks the Insert menu's Back button. Follow bindings uses the game's B binding."
+store = "options"
+presetExempt = true
+abi = ["host"]
+place = { tab = "controls", section = "general", order = 12 }
+
+[[settings]]
 id = "controller_in_background"
 hintWhen = [
   { when = "value != 0", text = "Also behind other windows, for streaming or other apps. The keyboard and mouse still need the game's window." },

@@ -64,6 +64,13 @@ int main(int argc, char** argv) {
             confirm_back(a, b, &c, &k);
             CHECK(c >= kSouth && c <= kNorth && k >= kSouth && k <= kNorth && c != k);
         }
+    {
+        const uint32_t cross = 1u << kSouth, circle = 1u << kEast;
+        CHECK(menu_face_presses(cross, kSouth, kEast, true) == cross);
+        CHECK(menu_face_presses(circle, kSouth, kEast, true) == circle);
+        CHECK(menu_face_presses(cross | circle, kSouth, kEast, true) == circle);
+        CHECK(menu_face_presses(cross | circle, kSouth, kEast, false) == (cross | circle));
+    }
     {   // (a held key repeats: after 0.35 s, 12 a second, 30 a second once held 1.5 s)
         HeldRepeats r;
         const int64_t ms = 1000000;

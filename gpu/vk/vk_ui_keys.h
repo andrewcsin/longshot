@@ -49,6 +49,11 @@ inline void confirm_back(int a, int b, int* confirm, int* back) {
     *back = face_b && b != *confirm ? b : *confirm == kEast ? kSouth : kEast;
 }
 
+/// Keep Back alone when both custom menu choices were pressed together. Defaults keep the game's layout behavior.
+inline uint32_t menu_face_presses(uint32_t press, int confirm, int back, bool custom) {
+    return custom && (press >> back & 1) ? press & ~(1u << confirm) : press;
+}
+
 /// A held key's or button's repeats: the first after 0.35 s, then 12 a second, 30 a second once held 1.5 s. Only a hold
 /// whose press was taken repeats: one already down as a page opens, or one the keyboard row refused, does not.
 struct HeldRepeats {

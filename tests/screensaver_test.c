@@ -118,6 +118,11 @@ static void hos_restart_ask(void) {
     if (!close_testing) { unexpected(); return; }
     record_close_ev(EV_RESTART);
 }
+#define ASFW_ANY ((DWORD)-1)
+static BOOL AllowSetForegroundWindow(DWORD pid) {   /* (Restart now: the next game may come to the front, test_restart_foreground.py) */
+    if (!close_testing || pid != ASFW_ANY) unexpected();
+    return TRUE;
+}
 static void hos_window_closed_exit(void) {
     if (!close_testing) { unexpected(); return; }
     record_close_ev(EV_EXIT);

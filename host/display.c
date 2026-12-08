@@ -1098,6 +1098,11 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_APP + 9:   /* (the Insert menu's Restart now: closed as by the player, then started again by the builder: host/hos_close.c) */
         hos_restart_ask();
+        /* The builder starts the next game, a process with no window: Windows gives that game the foreground only if
+           the foreground process allows it, and this game still is that one until it exits. Allowed before the
+           window hides, or the next game opens behind (with Controller in background off, the pad does nothing
+           until a click). The game doesn't know the builder's id; the next user input ends the leave. */
+        AllowSetForegroundWindow(ASFW_ANY);
         /* fall through */
     case WM_CLOSE:
         /* Release cursor capture and hide the window immediately so the player

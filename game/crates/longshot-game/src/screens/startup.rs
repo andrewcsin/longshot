@@ -26,10 +26,9 @@ pub const ID: &str = "engine:startup";
 pub const SERIAL: u32 = api::services::ui::SERIAL_BIT | 0x7fff_ff00;
 /// The logo's image id (an image's id is never used again in a run: the mods' count up from 1).
 const LOGO_ID: u32 = 0x7fff_ff00; // (below MKW_UI_PAGE_BIT: an id with it names a glyph page)
-/// The logo's `src`.
-const LOGO_SRC: &str = "longshot.png";
-/// The logo's PNG (`assets/longshot.png`).
-pub(crate) const LOGO_PNG: &[u8] = include_bytes!("../../../../../assets/longshot.png");
+/// The Hero mark's `src` and PNG.
+const LOGO_SRC: &str = "longshot-hero.png";
+const LOGO_PNG: &[u8] = include_bytes!("../../../../../assets/branding/longshot-hero.png");
 
 /// What a build of the screen shows, as compared between presents.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,10 +144,9 @@ fn fixed_styles() -> [(u32, String); 18] {
         ),
         (LOGO, r#"{"size":{"width":168,"height":168},"flexShrink":0}"#.to_owned()),
         (WORDMARK_SLOT, slot(20, 68)),
-        // (the padding: the letter spacing after the last letter, so the letters are in the middle)
         (
             WORDMARK,
-            r#"{"padding":{"left":9},"textAlign":"center","fontSize":54,"fontWeight":"bold","letterSpacing":9,"color":"$wordmark"}"#.to_owned(),
+            r#"{"textAlign":"center","font":"display","fontSize":60,"fontWeight":900,"lineHeight":1.13,"letterSpacing":-0.9,"color":"$wordmark"}"#.to_owned(),
         ),
         (VERSION_SLOT, slot(4, 26)),
         (VERSION, r#"{"textAlign":"center","fontSize":19,"color":"$muted"}"#.to_owned()),
@@ -256,7 +254,7 @@ pub fn build(s: &Shown) -> (String, u32) {
     let root = t.boxed(0, ROOT);
     t.node(root, "Image", LOGO, &format!(",\"src\":{},\"fit\":\"contain\"", js(LOGO_SRC)));
     for (place, style, line) in [
-        (WORDMARK_SLOT, WORDMARK, "LONGSHOT"),
+        (WORDMARK_SLOT, WORDMARK, "Longshot"),
         (VERSION_SLOT, VERSION, version),
         (RUN_SLOT, RUN_NAME, run_name),
         (STEP_SLOT, STEP, said(step)),

@@ -25,9 +25,13 @@ pub const SERIAL: u32 = api::services::ui::SERIAL_BIT | 0x7fff_ff01;
 pub const LINE_ID: &str = "engine:menu-starting";
 /// Its UI serial.
 pub const LINE_SERIAL: u32 = api::services::ui::SERIAL_BIT | 0x7fff_ff02;
-/// The logo's image id.
-const LOGO_ID: u32 = 0x7fff_ff01; // (below MKW_UI_PAGE_BIT)
-const LOGO_SRC: &str = "longshot.png";
+/// The legacy mark and the Modern dark mark. Separate ids keep both valid across theme changes.
+const LOGOS: [(u32, &str, &[u8]); 2] = [
+    (0x7fff_ff01, "longshot.png", include_bytes!("../../../../../assets/longshot.png")),
+    (0x7fff_ff02, "longshot-standalone.png", include_bytes!("../../../../../assets/branding/longshot-standalone.png")),
+];
+const MODERN_DARK: i32 = 0;
+const RIBBON: [&str; 5] = ["#a24628", "#f6c453", "#e6c9a0", "#7cc243", "#50652d"];
 
 /// What the frame is drawn from.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -76,6 +80,10 @@ pub struct FrameIn {
 }
 
 impl FrameIn {
+    fn branded(&self) -> bool {
+        self.theme == MODERN_DARK
+    }
+
     /// Where the frame's parts are.
     #[must_use]
     pub fn screen(&self) -> Screen {
@@ -287,13 +295,33 @@ fn build(f: &FrameIn) -> Built {
         ),
         "",
     );
+    if f.branded() {
+        let ribbon = t.node(
+            banner,
+            "Box",
+            &format!(
+                r#""position":"absolute","inset":{{"left":0,"top":0}},"size":{{"width":"100%","height":{:.1}}},"flexDirection":"row""#,
+                v(4.0 * d)
+            ),
+            "",
+        );
+        for color in RIBBON {
+            t.node(
+                ribbon,
+                "Box",
+                &format!(r#""size":{{"width":"20%","height":"100%"}},"flexShrink":0,"background":"{color}""#),
+                "",
+            );
+        }
+    }
     let side = v(m.w * 0.25 - 60.0 * m.unit - m.safe).max(0.0);
+    let gap = if f.branded() { d * if f.compact { 17.0 } else { 19.0 } } else { 10.0 * s };
     let left = t.node(
         banner,
         "Box",
         &format!(
             "\"flexDirection\":\"row\",\"alignItems\":\"center\",\"gap\":{:.1},\"maxSize\":{{\"width\":{side:.1}}},\"overflow\":\"hidden\"",
-            v(10.0 * s)
+            v(gap)
         ),
         "",
     );
@@ -302,13 +330,18 @@ fn build(f: &FrameIn) -> Built {
         left,
         "Image",
         &format!("\"size\":{{\"width\":{lh:.1},\"height\":{lh:.1}}},\"flexShrink\":0"),
-        &format!(",\"src\":{},\"fit\":\"contain\"", js(LOGO_SRC)),
+        &format!(",\"src\":{},\"fit\":\"contain\"", js(LOGOS[usize::from(f.branded())].1)),
     );
-    t.text(
-        left,
-        &format!("\"fontSize\":{:.1},\"fontWeight\":\"bold\",\"color\":\"$ink\"", size(24.0 * m.unit)),
-        "Longshot",
-    );
+    let word_size = size(24.0 * m.unit);
+    let word_style = if f.branded() {
+        format!(
+            r#""fontSize":{word_size:.1},"font":"display","fontWeight":900,"letterSpacing":{:.3},"color":"$ink""#,
+            -0.015 * word_size
+        )
+    } else {
+        format!(r#""fontSize":{word_size:.1},"fontWeight":"bold","color":"$ink""#)
+    };
+    t.text(left, &word_style, "Longshot");
     let right = t.node(
         banner,
         "Box",
@@ -526,7 +559,7 @@ pub struct MenuFrame {
     shadow: Shadow,
     line: Shadow,
     shown: Option<FrameIn>,
-    logo_sent: bool,
+    logo_sent: [bool; LOGOS.len()],
     /// The nodes shown, each one's style id, and the first style id never used.
     tree: Tree,
     styles: Vec<u32>,
@@ -565,7 +598,12 @@ impl MenuFrame {
             self.shadow = Shadow::default();
             self.line = Shadow::default();
             self.tree = Tree::default();
-            self.logo_sent = false;
+            for (sent, (_, src, _)) in self.logo_sent.into_iter().zip(LOGOS) {
+                if sent {
+                    send(Msg::ImageGone { mod_serial: SERIAL, src: Arc::from(src) });
+                }
+            }
+            self.logo_sent = [false; LOGOS.len()];
             send(Msg::Gone(SERIAL));
             send(Msg::Gone(LINE_SERIAL));
             return;
@@ -601,13 +639,15 @@ impl MenuFrame {
         if !changes.is_empty() {
             send(Msg::Batch { mod_serial: SERIAL, id: Arc::from(ID), name: Arc::from("Longshot"), changes });
         }
-        if !self.logo_sent {
-            self.logo_sent = true;
-            if let Ok(img) = content::assets::png::decode_rgba(super::startup::LOGO_PNG, 1024) {
+        let logo = usize::from(f.branded());
+        if !self.logo_sent[logo] {
+            self.logo_sent[logo] = true;
+            let (id, src, png) = LOGOS[logo];
+            if let Ok(img) = content::assets::png::decode_rgba(png, 1024) {
                 send(Msg::Image {
                     mod_serial: SERIAL,
-                    src: Arc::from(LOGO_SRC),
-                    id: LOGO_ID,
+                    src: Arc::from(src),
+                    id,
                     width: img.width,
                     height: img.height,
                     rgba: Arc::from(img.rgba),
@@ -715,6 +755,28 @@ mod tests {
     }
 
     #[test]
+    fn the_ribbon_and_display_wordmark_are_confined_to_the_modern_dark_header() {
+        for compact in [false, true] {
+            let f = FrameIn { compact, ..input(true, false, 3440.0) };
+            let built = build(&f);
+            let ribbon = built.tree.nodes.iter().position(|n| n.def.contains(r#""height":4.0},"flexDirection":"row""#));
+            let ribbon = ribbon.expect("a four-pixel ribbon");
+            let nodes = &built.tree.nodes;
+            assert!(nodes[ribbon].def.contains(r#""left":0,"top":0},"size":{"width":"100%""#));
+            let ids: Vec<_> = nodes.iter().filter(|n| n.parent as usize == ribbon + 1).collect();
+            assert_eq!(ids.len(), 5);
+            for (segment, color) in ids.into_iter().zip(RIBBON) {
+                assert!(segment.def.contains(color) && segment.def.contains(r#""width":"20%""#));
+            }
+            assert_eq!(nodes.iter().filter(|n| n.def.contains(r#""font":"display""#)).count(), 1);
+            let other = build(&FrameIn { theme: 1, ..f }).tree.ops();
+            assert!(RIBBON.iter().all(|c| !other.contains(c)));
+            assert!(!other.contains(r#""font":"display""#));
+            assert!(other.contains(LOGOS[0].1));
+        }
+    }
+
+    #[test]
     fn the_cards_colours_shape_and_text_in_both_sizes() {
         let ops = |compact| build(&FrameIn { compact, ..input(true, false, 1920.0) }).tree.ops();
         let (full, compact) = (ops(false), ops(true));
@@ -796,7 +858,17 @@ mod tests {
         sent.clear();
         m.tick(Some(input(true, false, 1920.0)), &mut |x| sent.push(x));
         assert!(sent.is_empty());
+        m.tick(Some(FrameIn { theme: 1, ..input(true, false, 1920.0) }), &mut |x| sent.push(x));
+        assert!(sent.iter().any(|msg| matches!(msg, Msg::Image { src, .. } if src.as_ref() == LOGOS[0].1)));
+        sent.clear();
+        m.tick(Some(input(true, false, 1920.0)), &mut |x| sent.push(x));
+        assert!(!sent.iter().any(|msg| matches!(msg, Msg::Image { .. })));
+        sent.clear();
         m.tick(None, &mut |x| sent.push(x));
-        assert!(matches!(sent[..], [Msg::Gone(SERIAL), Msg::Gone(LINE_SERIAL)]));
+        assert!(matches!(&sent[..], [
+            Msg::ImageGone { mod_serial: SERIAL, src: legacy },
+            Msg::ImageGone { mod_serial: SERIAL, src: modern },
+            Msg::Gone(SERIAL), Msg::Gone(LINE_SERIAL),
+        ] if legacy.as_ref() == LOGOS[0].1 && modern.as_ref() == LOGOS[1].1));
     }
 }

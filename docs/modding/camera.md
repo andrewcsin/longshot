@@ -247,7 +247,12 @@ if (game.fadeOut({ color: "black" })) {
 ```
 
 - **Options**: `color` `"black"` (the default) or `"white"`; `speed` the game's preset, 0 (fastest) to 4, 1 (the
-  default) about a second, 3 slower (the game's flows use 0, 1 and 3); `instant: true` at once, with no fade.
+  default) about a second, 3 slower (the game's flows use 0, 1 and 3); `instant: true` at once, with no fade. A
+  `fadeIn` with no `color` comes back from the colour the fade has (white stays white); with neither `color` nor
+  `speed`, at the fade's own speed too.
+- **A mod that stops** (turned off, reloaded, stopped for faults) while its `fadeOut` covers the screen has the screen
+  brought back, in play. Not when another mod's `fadeOut` or any `fadeIn` came after it, nor in an event, a load or a
+  menu, where the game's own fades have the screen.
 - **In play only**: elsewhere (the title screen, a map's load, an event, the pause menu) both answer false and nothing
   fades. They need `camera.write`; `fadeState()` needs `state.read`.
 - **One fade for everyone**: the game's own events use the same fade, so an event that fades in brings the screen back

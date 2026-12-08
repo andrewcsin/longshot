@@ -13,8 +13,9 @@ use std::collections::BTreeSet;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    Age, EventId, FadeColor, FadeOptions, FadeState, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused, GameState, MapLoaded, MapLoading,
-    PlayerApi, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song, SongPlayed, SongSource, TextShown, Vec3,
+    Age, EventId, FadeColor, FadeOptions, FadeState, FilterId, FlagChange, GameApi, GameFlagsApi, GameMode, GamePaused,
+    GameState, MapLoaded, MapLoading, PlayerApi, PlayerChanges, PlayerStat, PlayerState, SaveWriting, Song, SongPlayed,
+    SongSource, TextShown, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -50,6 +51,11 @@ pub(crate) struct Provided {
     heart_containers: Vec<(ModId, Option<i32>, LiveKey)>,
     /// Where each placement's flag was found (`game.flags.placement`), the latest read last.
     cursors: Vec<(u64, game_core::flags::Bool64Cursor)>,
+    /// The mod whose `fadeOut` covers the screen now, and its live effect: a mod that stops before its `fadeIn` has
+    /// the screen brought back. A later fade of any mod's ends it.
+    fade: Option<(ModId, LiveKey)>,
+    /// The colour of the last fade a mod set (0 black, 1 white): a `fadeIn` given a speed and no colour keeps it.
+    fade_color: u32,
 }
 
 impl Provided {
@@ -439,27 +445,77 @@ impl GameApi for Services {
 }
 
 impl Services {
-    /// `fadeOut` / `fadeIn`: in play only, the game's own fade played as its flows' fade steps play it.
+    /// `fadeOut` / `fadeIn`: in play only, the game's own fade played as its flows' fade steps play it. A `fadeOut`
+    /// is the mod's live effect until a `fadeIn` (any mod's) or another mod's `fadeOut`: a mod that stops while its
+    /// fade covers the screen has it brought back ([`Services::fade_release`]).
     fn game_fade(&self, cx: &CallCx<'_>, out: bool, o: &FadeOptions) -> ApiResult<bool> {
-        cx.main()?;
+        let main = cx.main()?;
         if self.game_mode() != GameMode::Play {
             return Ok(false);
         }
-        let speed = o.speed.unwrap_or(1);
         let speeds = i64::from(game_core::call::fade::SPEEDS);
-        if !(0..speeds).contains(&speed) {
+        if let Some(speed) = o.speed.filter(|s| !(0..speeds).contains(s)) {
             return Err(ApiError::argument(format!("speed {speed}: the game's speeds are 0 to {}", speeds - 1)));
         }
-        let fade = game_core::call::fade::Fade {
-            out,
-            color: match o.color.unwrap_or(FadeColor::Black) {
-                FadeColor::Black => 0,
-                FadeColor::White => 1,
-            },
-            speed: speed as u32,
-            instant: o.instant.unwrap_or(false),
+        let color = o.color.map(|c| match c {
+            FadeColor::Black => 0,
+            FadeColor::White => 1,
+        });
+        let speed = o.speed.map(|s| s as u32);
+        // (a fadeIn given neither sets nothing: the fade comes back from the colour it has, at its speed)
+        let look = if !out && color.is_none() && speed.is_none() {
+            None
+        } else {
+            let kept = if out { 0 } else { self.provided.borrow().fade_color };
+            Some((color.unwrap_or(kept), speed.unwrap_or(1)))
         };
-        Ok(game_core::call::fade::fade(&mut game_core::call::OwnThread, fade).unwrap_or(false))
+        let fade = game_core::call::fade::Fade { out, look, instant: o.instant.unwrap_or(false) };
+        if !game_core::call::fade::fade(&mut game_core::call::OwnThread, fade).unwrap_or(false) {
+            return Ok(false);
+        }
+        let id = cx.mod_id.clone();
+        let held = {
+            let mut p = self.provided.borrow_mut();
+            if let Some((c, _)) = look {
+                p.fade_color = c;
+            }
+            p.fade.take()
+        };
+        if let Some((owner, key)) = held {
+            if out && owner == id {
+                self.provided.borrow_mut().fade = Some((owner, key)); // (the same mod's fade again: it stands)
+                return Ok(true);
+            }
+            self.live_end(key);
+        }
+        if out {
+            let owner = id.clone();
+            let key =
+                self.live_add(main, &id, "the screen fade".to_owned(), move |s, main| s.fade_release(main, &owner));
+            self.provided.borrow_mut().fade = Some((id, key));
+        }
+        Ok(true)
+    }
+
+    /// A mod stopped while its `fadeOut` was the last fade a mod asked for: in play, a fade still covering the screen
+    /// comes back (played, in its colour). Not in an event, a load or a menu: the game's own fades own the screen
+    /// there, and a game fade since has already taken the mod's back or is the game's own.
+    pub(crate) fn fade_release(&self, _main: &MainThread, owner: &ModId) {
+        {
+            let mut p = self.provided.borrow_mut();
+            if p.fade.as_ref().is_none_or(|(m, _)| m != owner) {
+                return;
+            }
+            p.fade = None;
+        }
+        use game_core::call::fade::{self, State};
+        if game_core::state::read().is_none_or(|s| s.mode != game_core::state::Mode::Play) {
+            return;
+        }
+        let mut c = game_core::call::OwnThread;
+        if matches!(fade::state(&mut c), Ok(Some(State::Out | State::FadingOut))) {
+            let _ = fade::fade(&mut c, fade::Fade { out: false, look: None, instant: false });
+        }
     }
 }
 

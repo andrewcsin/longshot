@@ -155,7 +155,7 @@ name = "fadeOut"
 since = "0.1"
 permission = "camera.write"
 contexts = ["mod"]
-doc = """Fades the screen to black (or white) with the game's own fade, the one its cutscenes and doors play (`EventEventFadeOut`). It stays until `fadeIn`. In play only: false elsewhere, and false when the game's UI has no fade now. The game holds one fade for everyone, the game's own events included: an event that fades in takes it back."""
+doc = """Fades the screen to black (or white) with the game's own fade, the one its cutscenes and doors play (`EventEventFadeOut`). It stays until `fadeIn`; a mod that stops first has the screen brought back (in play, unless another mod's fade came after). In play only: false elsewhere, and false when the game's UI has no fade now. The game holds one fade for everyone, the game's own events included: an event that fades in takes it back."""
 params = [{ name = "options", type = "FadeOptions", optional = true, doc = "Its colour, speed, or at once." }]
 returns = { type = "bool", doc = "True when the fade was started." }
 
@@ -165,7 +165,7 @@ since = "0.1"
 permission = "camera.write"
 contexts = ["mod"]
 doc = """Brings the screen back from the game's fade (`EventEventFadeIn`), the mod's own `fadeOut` or the game's. In play only: false elsewhere, and false when the game's UI has no fade now."""
-params = [{ name = "options", type = "FadeOptions", optional = true, doc = "Its speed, or at once." }]
+params = [{ name = "options", type = "FadeOptions", optional = true, doc = "Its colour (left out, the fade's own), speed, or at once." }]
 returns = { type = "bool", doc = "True when the fade was started." }
 
 [[function]]

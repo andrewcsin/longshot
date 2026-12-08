@@ -11,6 +11,7 @@ pub mod bridge;
 pub mod camera;
 pub mod debug;
 pub mod engine;
+pub mod fade;
 pub mod fixes;
 pub mod flags;
 pub mod heart_protection;

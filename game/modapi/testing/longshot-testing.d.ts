@@ -878,6 +878,9 @@ declare module "longshot/testing" {
       slots: { slot: number; name: string | null; rate: number; blend: number; time: number }[];
       variables: Record<string, number | boolean>;
     };
+    /** The game's screen fade as it is now (`fadeOut` / `fadeIn`): its state and the colour it shows or last showed;
+     *  null with no fade layout (on the title screen until the fake game makes it). */
+    fade(): { state: "clear" | "fadingOut" | "out" | "fadingIn"; color: "black" | "white" } | null;
     /** The actor's animation graph has these states too besides its own (`Idle`, `Walk`, `Roll`): the ones whose names
      *  begin `Face` are its face animations. */
     setFaces(key: string, names: readonly string[]): this;

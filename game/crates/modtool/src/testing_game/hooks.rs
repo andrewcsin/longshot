@@ -867,6 +867,19 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             let key = str_of(a, "bones(key): the actor's key")?;
             g.world.bones(key).ok_or_else(|| format!("bones: no actor {key:?} (setActor first)"))
         }
+        "fade" => Ok(match game_core::call::fade::fake_now() {
+            None => J::Null,
+            Some((state, color)) => {
+                use game_core::call::fade::State as S;
+                let state = match state {
+                    S::Clear => "clear",
+                    S::FadingOut => "fadingOut",
+                    S::Out => "out",
+                    S::FadingIn => "fadingIn",
+                };
+                serde_json::json!({ "state": state, "color": if color == 1 { "white" } else { "black" } })
+            }
+        }),
         "animation" => {
             let key = str_of(a, "animation(key): the actor's key")?;
             g.world.animation(key).ok_or_else(|| format!("animation: no actor {key:?} (setActor first)"))

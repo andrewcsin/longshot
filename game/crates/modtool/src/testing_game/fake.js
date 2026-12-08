@@ -1119,6 +1119,8 @@
       bones(key) { return call("bones", key); },
       /** The actor's animation controller: its nine slots (state name, speed, cross-fade, time played) and the variables set */
       animation(key) { return call("animation", key); },
+      /** The game's screen fade: its state and colour */
+      fade() { return call("fade"); },
       /** The actor's animation graph also has these states (its face animations begin with `Face`) */
       setFaces(key, names) {
         call("setFaces", { key, names });

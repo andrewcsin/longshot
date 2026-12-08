@@ -466,6 +466,71 @@ update.on(() => {
     assert_eq!(status_of(&r, "fade").status, Status::Passed, "{r:#?}");
 }
 
+/// A `fadeIn` given no colour comes back from the colour the fade has; a mod that stops while its `fadeOut` covers the
+/// screen has it brought back, unless another's fade came after.
+#[test]
+fn a_fade_in_keeps_the_colour_and_a_stopped_mods_fade_comes_back() {
+    let s = Scratch::new("fade-owner");
+    let manifest = |id: &str| {
+        crate::testing::toml_of(&format!(
+            r#"{{ "id": "{id}", "name": "T", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["state.read", "camera.write"] }}"#
+        ))
+    };
+    s.write("t/mod.toml", manifest("local/t"));
+    s.write(
+        "t/src/main.js",
+        r#"import { fadeIn, fadeOut, state, update } from "longshot/game";
+let n = 0;
+update.on(() => {
+  if (state().mode !== "play") return;
+  n += 1;
+  if (n === 1) fadeOut({ color: "white" });
+  if (n === 2) fadeIn();
+  if (n === 3) fadeOut({ color: "white", speed: 2 });
+  if (n === 4) fadeIn({ speed: 0 });
+  if (n === 5) fadeOut();
+});"#,
+    );
+    s.write("b/mod.toml", manifest("local/b"));
+    s.write(
+        "b/src/main.js",
+        r#"import { fadeOut, state, update } from "longshot/game";
+let n = 0;
+update.on(() => {
+  if (state().mode !== "play") return;
+  n += 1;
+  if (n === 10) fadeOut({ color: "white" });
+});"#,
+    );
+    s.write(
+        "t/test/t.test.js",
+        r#"export default {
+  "fade": async (game, assert) => {
+    const b = game.addMod("../b");
+    game.enterMap("test-field");
+    const seen = [];
+    const look = () => { const f = game.fade(); return `${f.state} ${f.color}`; };
+    for (let i = 0; i < 8; i++) {
+      await game.frames(1);
+      const now = look();
+      if (seen.length > 0 ? seen[seen.length - 1] !== now : now !== "clear black") seen.push(now);
+    }
+    assert.deepEqual(seen, ["out white", "clear white", "out white", "clear white", "out black"]);
+    await game.frames(4);
+    assert.equal(look(), "out white", "b's fade (its 10th frame)");
+    game.stop();
+    await game.frames(1);
+    assert.equal(look(), "out white", "t stopped: b's fade came after, it stays");
+    b.stop();
+    await game.frames(1);
+    assert.equal(look(), "clear white", "b stopped: its fade comes back, in its colour");
+  },
+};"#,
+    );
+    passes(&s, "t");
+}
+
 #[test]
 fn flags_settings_and_the_ui_as_the_mod_wrote_it() {
     let s = a_mod(

@@ -3566,6 +3566,16 @@ builds.e0f3ccfa = { data = 0x84c0f4a0 }
 [[location]]
 name = "present.framework"        # (the slot of the game's framework, whose +0xd8 is its graphics: the preview's swap)
 builds.e0f3ccfa = { data = 0x84ea2de0 }
+# the screen fade (game_core::call::fade): the UI layout the flows' EventEventFadeOut / EventEventFadeIn steps play
+[[location]]
+name = "fade.uiManager"           # (the slot of the UI manager's holder: the manager is at [[this]])
+builds.e0f3ccfa = { data = 0x84c9e098 }
+[[location]]
+name = "fade.uiLookup"            # (the UI manager's lookup of a layout by its hash, 0 when none)
+builds.e0f3ccfa = { fn = "f_826caf30" }
+[[location]]
+name = "fade.set"                 # (the fade layout's colour and speed preset for its next open or close)
+builds.e0f3ccfa = { fn = "f_833fb780" }
 
 # The values the data rules read (a rule site's `value`): each a C variable of the host's, volatile, defined by the
 # host's feature that owns it (`symbol`, of the C type `type`). game-sites' build.rs declares each; the lift's rule code

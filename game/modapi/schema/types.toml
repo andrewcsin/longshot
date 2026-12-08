@@ -238,8 +238,8 @@ since = "0.1"
 options = true
 doc = "How `fadeOut` and `fadeIn` play: each field left out takes its default."
 fields = [
-  { name = "color", type = "FadeColor", doc = "The colour (`fadeOut`), or the colour it comes back from (`fadeIn`): black when left out." },
-  { name = "speed", type = "int", doc = "The game's speed preset, 0 (fastest) to 4: its flows use 0, 1 and 3; 1 (the default) takes about a second." },
+  { name = "color", type = "FadeColor", doc = "The colour (`fadeOut`: black when left out), or the colour it comes back from (`fadeIn`: left out, the colour the fade has)." },
+  { name = "speed", type = "int", doc = "The game's speed preset, 0 (fastest) to 4: its flows use 0, 1 and 3; 1 (the default) takes about a second. A `fadeIn` given neither colour nor speed comes back at the fade's own speed." },
   { name = "instant", type = "bool", doc = "At once instead of played: false when left out." },
 ]
 

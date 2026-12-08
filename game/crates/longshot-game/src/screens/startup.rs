@@ -24,11 +24,11 @@ use host_sys::settings_link::{LsStartupView, c_text};
 pub const ID: &str = "engine:startup";
 /// Its UI serial: the mods' have `SERIAL_BIT` and count up from 1; this is far past any of theirs.
 pub const SERIAL: u32 = api::services::ui::SERIAL_BIT | 0x7fff_ff00;
-/// The logo's image id (an image's id is never used again in a run: the mods' count up from 1).
+/// The logo's reserved image id (the mods' count up from 1).
 const LOGO_ID: u32 = 0x7fff_ff00; // (below MKW_UI_PAGE_BIT: an id with it names a glyph page)
 /// The Hero mark's `src` and PNG.
 const LOGO_SRC: &str = "longshot-hero.png";
-const LOGO_PNG: &[u8] = include_bytes!("../../../../../assets/branding/longshot-hero.png");
+const LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/longshot-hero.png"));
 
 /// What a build of the screen shows, as compared between presents.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -325,7 +325,9 @@ impl Startup {
             self.shown = None;
             self.motion = None;
             self.shadow = Shadow::default();
-            self.logo_sent = false;
+            if std::mem::take(&mut self.logo_sent) {
+                send(Msg::ImageGone { mod_serial: SERIAL, src: Arc::from(LOGO_SRC) });
+            }
             send(Msg::Gone(SERIAL));
             return;
         };
@@ -396,7 +398,8 @@ mod tests {
         assert_eq!(sent.len(), 1);
         sent.clear();
         st.tick_at(None, at(4), &mut |m| sent.push(m));
-        assert!(matches!(sent[..], [Msg::Gone(SERIAL)]));
+        assert!(matches!(&sent[..], [Msg::ImageGone { mod_serial: SERIAL, src }, Msg::Gone(SERIAL)]
+            if src.as_ref() == LOGO_SRC));
     }
 
     #[test]

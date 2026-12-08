@@ -55,7 +55,7 @@ const EXTRA: &[&str] = &[
     "third_party/oxc-runtime",
     "docs/modding/template",
     "assets/longshot.png",
-    // (the game UI's two marks and display face, embedded by the Rust screens and font library)
+    // (the game UI's marks are resized at build time; its display face is embedded directly)
     "assets/branding/longshot-hero.png",
     "assets/branding/longshot-standalone.png",
     "builder/crates/ui/fonts/LongshotDisplay-Black.ttf",

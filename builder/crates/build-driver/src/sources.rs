@@ -1564,7 +1564,7 @@ mod tests {
     #[test]
     fn the_tree_carries_the_game_brand_assets_and_font_notice() {
         let d = scratch("tree-branding");
-        let mut tracked = checkout(&d, true);
+        checkout(&d, true);
         let branding = [
             "assets/branding/longshot-hero.png",
             "assets/branding/longshot-standalone.png",
@@ -1576,8 +1576,8 @@ mod tests {
             let path = d.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, file).unwrap();
-            tracked.push(file.to_owned());
         }
+        let tracked = listed(&d, &TREE).unwrap();
         let entries = tree_entries(&d, &tracked, "v", None, &[]).unwrap();
         assert!(branding.iter().all(|file| entries.iter().any(|entry| entry.path == *file)));
         let _ = std::fs::remove_dir_all(&d);

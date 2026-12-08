@@ -333,10 +333,7 @@ fn finished_files(
     }
     let display_font = p.root.join("builder/crates/ui/fonts");
     for name in ["LongshotDisplay-OFL.txt", "LongshotDisplay-SOURCE.md"] {
-        let src = display_font.join(name);
-        if src.is_file() {
-            files.push((src, p.out.join("data/licenses/longshot-display").join(name)));
-        }
+        files.push((display_font.join(name), p.out.join("data/licenses/longshot-display").join(name)));
     }
     Ok((files, game_dir.join(exe_name)))
 }

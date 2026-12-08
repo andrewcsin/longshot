@@ -192,8 +192,8 @@ pub struct Fonts {
     families: Vec<String>,
     /// The family list every text is given.
     stack: FontFamily<'static>,
-    /// The wordmark's first family, kept out of the ordinary UI's list.
-    display: Option<String>,
+    /// The wordmark's first family, kept out of the ordinary UI's list. Outer `None` means registration is pending.
+    display: Option<Option<String>>,
     /// The host's families ([`Fonts::add`]), as they came, with their fonts' weights: [`TextFont::Game`]'s.
     host: Vec<(String, Vec<f32>)>,
     /// How many of [`host_fonts`]' fonts were added ([`Fonts::sync_host`]).
@@ -255,10 +255,6 @@ impl Fonts {
         f.register(Blob::new(Arc::new(ATKINSON_BOLD)));
         f.register(Blob::new(Arc::new(LIBERTINUS)));
         f.register(Blob::new(Arc::new(LIBERTINUS_BOLD)));
-        f.display = f
-            .register_fallback(Blob::new(Arc::new(LONGSHOT_DISPLAY)))
-            .first()
-            .and_then(|&id| f.fcx.collection.family_name(id).map(str::to_owned));
         f
     }
 
@@ -327,11 +323,19 @@ impl Fonts {
     }
 
     /// The family list of a text in `font` at `weight`. The game's families start with the one nearest the weight.
-    fn stack_for(&self, font: TextFont, weight: f32) -> FontFamily<'static> {
+    fn stack_for(&mut self, font: TextFont, weight: f32) -> FontFamily<'static> {
         if font == TextFont::Display {
+            if self.display.is_none() {
+                let name = self
+                    .register_fallback(Blob::new(Arc::new(LONGSHOT_DISPLAY)))
+                    .first()
+                    .and_then(|&id| self.fcx.collection.family_name(id).map(str::to_owned));
+                self.display = Some(name);
+            }
             return FontFamily::List(Cow::Owned(
                 self.display
                     .iter()
+                    .flatten()
                     .chain(&self.families)
                     .map(|name| FontFamilyName::Named(Cow::Owned(name.clone())))
                     .collect(),
@@ -519,7 +523,7 @@ impl Default for TextStyle {
 }
 
 /// The style's properties for parley.
-fn props(fonts: &Fonts, style: &TextStyle) -> [StyleProperty<'static, ()>; 11] {
+fn props(fonts: &mut Fonts, style: &TextStyle) -> [StyleProperty<'static, ()>; 11] {
     let size = if style.size.is_finite() { style.size.clamp(1.0, 1024.0) } else { 27.0 };
     let weight = if style.weight.is_finite() { style.weight.clamp(1.0, 1000.0) } else { 400.0 };
     let lh = if style.line_height.is_finite() { style.line_height.clamp(0.1, 10.0) } else { 1.3 };
@@ -1315,6 +1319,9 @@ mod tests {
     #[test]
     fn the_display_font_does_not_change_the_ui_font() {
         let mut f = fonts();
+        assert!(f.display.is_none());
+        assert_eq!(run_families(&layout(&mut f, "Longshot", &style(), 1.0)).0, ["Atkinson Hyperlegible Next"]);
+        assert!(f.display.is_none(), "ordinary UI leaves the display face unregistered");
         let display = TextStyle { font: TextFont::Display, weight: 900.0, ..style() };
         let (families, missing) = run_families(&layout(&mut f, "Longshot", &display, 1.0));
         assert!(!missing);

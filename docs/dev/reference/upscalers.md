@@ -37,6 +37,11 @@ is left rolled on every configuration. They are built into a pipeline cache of t
 (`own_cache` in `vk_fsr4.cpp`), apart from the translator's, whose files a new translator drops: an update keeps it.
 `RX_VK_PCACHE_LOAD=0` neither reads nor saves it.
 
+XeSS's context initializations build their pipelines into a cache of their own too, `cache/longshot_xess_pipelines.bin`
+(`own_cache` in `vk_xess.cpp`): read once, written by the window's close (`xess_close`). With the cache's fetch lock on
+(Intel's Windows driver) that save waits for a build under way 10 s a fetch at most (`kFetchQueueMs`), then leaves the file
+as it was. `RX_VK_PCACHE_LOAD=0` neither reads nor saves it either.
+
 DLSS, FSR 4, XeSS, FSR 3.1 and GSR 2 are engines of one **temporal chain** (`vk_temporal.h`). The chain finds the scene, makes
 the inputs, keeps the history and writes the result into the network's output. An engine only turns the inputs into a
 picture (`TemporalEngine`: `start`, `prepare`, `evaluate`, `release`, `memory`, `hdr`). With `RX_VK_FSR3_CHAIN=0`, FSR 3.1
@@ -175,12 +180,12 @@ Quality's range holds Balanced's and Performance's sizes, so a fixed Render reso
 
 ### DLSS models
 
-The DLSS model row (`dlss_model=`; `upscaler_rows.h` `model_preset`) asks NGX for one preset in every mode. A change
-applies at once: the feature is made again.
+The DLSS model row (`dlss_model=`; `upscaler_rows.h` `model_preset`) sets the preset NGX is asked for. A model change
+that alters the active preset makes the feature again once the row settles.
 
 | Row (saved value) | Preset |
 |---|---|
-| Transformer (K) (0, default) | K; E on a card with less than 7 GB of video memory (`cnn_for_vram`), the row then saying why |
+| Transformer (K) (0, default) | E below 7 GiB of VRAM in every mode, and below 9 GiB when NGX uses Quality (mode 2, including at Auto). Otherwise K. The row follows the active mode. |
 | Transformer 2 (M) (1) | M |
 | Transformer 2 (L) (2) | L |
 | NVIDIA default (3) | `0`: the runtime picks per mode, so a runtime update can change it |
@@ -238,6 +243,20 @@ DLAA draws the 3D at full size, and DLSS and DLAA add images of their own beside
 areas can pass the driver's allowance and stutter; Quality or Balanced is safer there. The `vk: status:` line (every 600
 frames) shows the video memory in use against the allowance, with DLSS's images, jitter and actor motion appended while
 it draws, and `vk: over the driver's video-memory allowance` says when the game passed it.
+
+For a controlled K/E comparison on an 8 GiB RTX card, use the same runtime and options file for both sides. Set its
+Upscaler to DLSS and Render resolution to 67% (Quality), and set the Output resolution for each pair of runs. Leave
+`RX_VK_TEST_VRAM_MB` unset so the card's real memory is measured. Pin program loading to Start on both sides so the
+slow-load marker cannot change the mode between runs:
+
+```sh
+python -I scripts/dev.py ab --scene hyrule-field --options dlss-quality.ini \
+  --a RX_VK_DLSS_PRESET=K --b RX_VK_DLSS_PRESET=E --separate --allow dlss_model --set RX_VK_LOAD=start
+```
+
+Check each run's `vk: programs are loaded` and `vk: NVIDIA DLSS: feature ... made` lines in the write-up. The DLSS
+`vk: status:` lines report NGX allocations as `its own ... MB` when NGX reports a value. Use the same measured windows
+to compare texture evictions, stalls and frame times.
 
 ### The RGBA16F scene
 

@@ -159,9 +159,17 @@ void binds_load(void) {
 int hos_mouse_native(void) { return controls_case ? (mouse_let_go ? 0 : native_free ? 1 : -1) : -1; }
 /* (host/display.c: one of the game's menus has the mouse, the Insert menu closed) */
 int hos_mouse_in_game_menu(void) { return game_menu_mouse; }
+/* (host/posix/display_sdl.c: a Linux game screen with the mouse let go, and the presses its window's events name the
+   game's; screen_buttons_case alone) */
+static int screen_on;
+static uint32_t screen_bits;
+int hos_mouse_screen_buttons(uint32_t *down) { *down = screen_bits; return screen_on; }
 /* (host/nn_hid.c, told by game-core's menus.rs: the item carousel, L or R held, shown in the last moment) */
 static int item_choice_now;
 int hos_mouse_item_choice(void) { return item_choice_now; }
+static int hos_pointer_held(void) { return 0; }   /* (host/pad_mods.c: no mod holds the mouse here) */
+static int capture_gone;   /* (host/display.c: let go since mouse_stick's last tick, which still says captured) */
+int hos_mouse_captured_now(void) { return !capture_gone; }
 void hos_mouse_native_free(int free) { native_free = free; }
 static int native_stick = -1;   /* (what the native mouse camera was last told: the player's right stick turns the camera) */
 void hos_mouse_native_stick(int held) { native_stick = held; }
@@ -375,6 +383,73 @@ static void hold_background_case(void) {
 /* One of the game's menus takes the mouse: its capture ends, and the left, right and middle buttons are that menu's
    clicks (host/display.c game_menu_press). The side buttons are no menu's, so they stay their controls' there, as a
    key does: Mouse 4 on A confirms a choice of the text box (Longshot #1306). Through the real read_input. */
+/* One of the game's screens on Linux (no pointing of its own) with the mouse let go: its window's events alone say which
+   presses are the game's (hos_mouse_screen_buttons), through the real read_input. The left button is Y, Mouse 4 A */
+static void screen_buttons_case(void) {
+    const uint64_t a = 1ULL << B_A, y = 1ULL << B_Y;
+    front = controls_case = side_binds = 1;
+    mouse_mode = 1;   /* (Native: the fake camera has the capture until mouse_let_go) */
+    walk_speed = 35;
+    packet(0, 0, 0, 0);
+    mouse_let_go = screen_on = 1; packet(0, 0, 0, 0);   /* a game screen opens: the mouse let go */
+    held_keys[VK_LBUTTON] = 1, screen_bits = 1; packet(y, 0, 0, 0);   /* pressed on it: Y, from the first read that sees it */
+    held_keys[VK_LBUTTON] = 0, screen_bits = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(0, 0, 0, 0);   /* down, but the UI's (a click on a mod window): no Y */
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1, screen_bits = 1; packet(y, 0, 0, 0);   /* Y, then let go and pressed on a mod window */
+    screen_bits = 0; packet(0, 0, 0, 0);                              /* between two reads: the new press is no Y */
+    /* the game's input held (the Insert menu over the screen, a mod window with the focus): a press made meanwhile never
+       counts, till let go and pressed again with the input free */
+    held_keys[VK_LBUTTON] = 0; menu_open = 1; held_keys[VK_XBUTTON1] = 1, screen_bits = 8; packet(0, 0, 0, 0);
+    menu_open = 0; packet(0, 0, 0, 0);
+    held_keys[VK_XBUTTON1] = 0, screen_bits = 0; packet(0, 0, 0, 0);
+    held_keys[VK_XBUTTON1] = 1, screen_bits = 8; packet(a, 0, 0, 0);
+    held_keys[VK_XBUTTON1] = 0, screen_bits = 0; packet(0, 0, 0, 0);
+    /* a UI press still held as the screen closes and the camera takes the mouse again: no Y till let go and pressed */
+    held_keys[VK_LBUTTON] = 1; packet(0, 0, 0, 0);
+    screen_on = mouse_let_go = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    /* a screen opening with a press the host already names at the input's first read of it: Y at once */
+    mouse_let_go = screen_on = 1, held_keys[VK_LBUTTON] = 1, screen_bits = 1; packet(y, 0, 0, 0);
+    /* then, between two reads: let go, pressed again on a mod window and the screens closed, the camera's mouse back.
+       The button is down at both reads, but the new press is the UI's: no Y till let go and pressed */
+    screen_bits = 0, screen_on = mouse_let_go = 0; packet(0, 0, 0, 0);
+    packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    /* Y on a screen and still held as the screens close: on while the host names that press, off at its up */
+    mouse_let_go = screen_on = 1; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1, screen_bits = 1; packet(y, 0, 0, 0);
+    screen_on = mouse_let_go = 0; packet(y, 0, 0, 0);
+    packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0, screen_bits = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    /* Y on a screen; between two reads let go, pressed on a mod window and the screens closed, the system's button state
+       (read apart, later) still showing the up: the host tells the press as the UI's (shifted by 8), so it is never armed
+       and is no Y once the system's state shows it down, one read after; let go, a press of the camera's mouse is Y */
+    mouse_let_go = screen_on = 1; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1, screen_bits = 1; packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0, screen_bits = 1u << 8, screen_on = mouse_let_go = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(0, 0, 0, 0);
+    packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0, screen_bits = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+    /* the same with nothing counted on the screen (none carried past it): pressed on a mod window and the screens closed
+       between two reads, the system's state a read late: no Y */
+    mouse_let_go = screen_on = 1; packet(0, 0, 0, 0);
+    screen_bits = 1u << 8, screen_on = mouse_let_go = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(0, 0, 0, 0);
+    packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0, screen_bits = 0; packet(0, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 1; packet(y, 0, 0, 0);
+    held_keys[VK_LBUTTON] = 0; packet(0, 0, 0, 0);
+}
+
 static void menu_side_case(void) {
     const uint64_t a = 1ULL << B_A, y = 1ULL << B_Y;
     const int tilt = 32767 * 35 / 100;
@@ -529,6 +604,33 @@ static void item_choice_motion_case(void) {
     before = mouse_queries;
     packet(l, 0, 0, 0);
     CHECK(mouse_queries > before);
+    /* a step of motion (mouse_stick's, stood in for here): Right in the report the game gets, for ITEM_PRESS_NS */
+    const uint64_t right = 1ULL << B_RIGHT;
+    item_choice_motion(200, now_ns);
+    packet(l | right, 0, 0, 0);
+    now_ns += ITEM_PRESS_NS; packet(l, 0, 0, 0);
+    /* the row closed as L is let go: the press ends with it, and nothing waits */
+    now_ns += ITEM_STEP_NS; item_choice_motion(200, now_ns); packet(l | right, 0, 0, 0);
+    physical_buttons = 0; packet(0, 0, 0, 0);
+    physical_buttons = l; packet(l, 0, 0, 0);
+    /* the window behind another one: no press, and what moved before is gone on return */
+    now_ns += ITEM_STEP_NS; item_choice_motion(200, now_ns);
+    front = 0; packet(0, 0, 0, 0);
+    front = 1; packet(l, 0, 0, 0);
+    /* Esc lets the mouse go between two of mouse_stick's ticks: the motion's press ends with that read */
+    now_ns += ITEM_STEP_NS; item_choice_motion(200, now_ns); packet(l | right, 0, 0, 0);
+    capture_gone = 1; packet(l, 0, 0, 0);
+    capture_gone = 0; packet(l, 0, 0, 0);
+    /* L on a Toggle: the second press closes the row, and its report has no press of the row's */
+    physical_buttons = 0; packet(0, 0, 0, 0);
+    toggle_flags = (int)l;
+    now_ns += ITEM_STEP_NS;
+    physical_buttons = l; packet(l, 0, 0, 0);
+    physical_buttons = 0; packet(l, 0, 0, 0);          /* latched: the row stays open */
+    item_choice_motion(200, now_ns); packet(l | right, 0, 0, 0);
+    now_ns += ITEM_STEP_NS; item_choice_motion(200, now_ns);
+    physical_buttons = l; packet(0, 0, 0, 0);          /* pressed again: the row closes, a step ready */
+    physical_buttons = 0; toggle_flags = 0; packet(0, 0, 0, 0);
     item_choice_now = 0; physical_buttons = 0; mouse_mode = 0;
     packet(0, 0, 0, 20000);   /* (the carousel gone: the motion is the camera's again) */
     mouse_motion[0] = 0;
@@ -749,6 +851,11 @@ int main(int argc, char **argv) {
         if (!strcmp(name, "hold-mouse")) hold_mouse_case();
         else hold_background_case();
         puts("PASS: latch mouse/background routing");
+        free(memory); return 0;
+    }
+    if (!strcmp(name, "screen-buttons")) {
+        screen_buttons_case();
+        puts("PASS: on a Linux game screen the window's events alone say which mouse presses are the game's");
         free(memory); return 0;
     }
     if (!strcmp(name, "menu-side-buttons")) {

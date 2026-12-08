@@ -128,9 +128,10 @@ for (const a of list({ typePrefix: "Enemy_", near: { position: link.position!, w
   nothing, as from any hit; leave time between hits to see each one.
 - **Each call is its own hit**: two calls in a frame are two hits, never merged with each other or with a setter. Each
   counts among the 64 actor writes a mod makes in a frame (LimitError past them), and a hit its actor does not take
-  within three frames (frozen out of range, gone) is dropped. When the game's table of writes waiting for their actors
-  is full (many hits on actors that do not update), the call is a LimitError too, so a hit that answered true is never
-  lost for want of room.
+  within three frames (frozen out of range, gone) is dropped. A hit asked for in the frame of a `setLife` of the same
+  actor is never made before that life: they are made at the same update, or the hit after. When the game's table of
+  writes waiting for their actors is full (many hits on actors that do not update), the call is a LimitError too, so a
+  hit that answered true is never lost for want of room.
 - **The source** is any listed actor (Link, an enemy, a trap). It must still be there when the hit is made. Today the
   game is told every scripted hit is the player's: `sourceKind` is `player` and actors react to it as to Link's.
 - Not a weapon: no collision, no shield, no place on the body. Leave a defeated actor to the game (do not `remove`
@@ -152,7 +153,7 @@ that takes its place. Handles are not compared with `===` (two snapshots of one 
 | `spawned` | an actor appeared: the first frame the game updated it |
 | `died` | an actor's life went from above 0 to 0 (once, until it comes back above 0) |
 | `lifted`, `thrown`, `dropped` | something liftable was picked up, thrown, or left the hand ([below](#lifting-and-throwing)) |
-| `guarded` | an actor blocked a hit (Link's shield or Nayru's Love, an enemy's guard): once a block, with `reaction` (what it did to the actor: `held`, `staggered`, `knockedBack`, or null for one not named yet) and `nayrusLove`; not a `damaged` hit |
+| `guarded` | an actor blocked a hit (Link's shield or Nayru's Love, an enemy's guard): once a block, with `reaction` (what it did to the actor: `held`, `staggered`, `knockedBack`, or null for one not named yet), `nayrusLove`, and who dealt it as `damaged` tells a hit's: `sourceKind`, `sourceKey` and `sourceType` (what hit: a projectile, an enemy, or Link's sword for his blow), `ownerKey` and `ownerType` (who shot or wielded it); not a `damaged` hit |
 | `damaged` | an actor was hit: once a hit, with `amount` (after the mods' [rules](rules.md)), the `life` it left, `sourceKind` (`player`, `other` or null), and who hit: `sourceKey` and `sourceType` (what hit: a projectile, or the attacker), `ownerKey` and `ownerType` (who threw or shot it; the attacker itself for a blow), each null where the list does not have that actor |
 
 The first three carry `{ actor, key, type, file, frame }` (every event has the actor's `type` and `file`), and every
@@ -234,8 +235,10 @@ All are also the module's functions (`setLife(actor, life)` and so on), and all 
 taken. **A write is never made at the call**: the game updates each actor on its own threads, so the write waits for the
 actor's next update and is made there, on the game's thread for that actor, before that update's hits (a hit in the same
 frame lowers the new health). `info()` and `list()` show it from the frame after. A later write to the same field of an
-actor in a frame wins (writes of other fields are made together); a write its actor does not take within three frames
-(frozen out of range, or gone) is dropped. A mod writes to at most 64 actors a frame (LimitError). The
+actor wins (writes of other fields are made together), in the frame or while an earlier write still waits for the
+actor: it joins that write. A write its actor does not take within three frames (frozen out of range, or gone) is
+dropped; a later write that joins it starts the three frames again for the whole write, so its earlier fields wait
+longer too. A mod writes to at most 64 actors a frame (LimitError). The
 [pack-heal](examples/pack-heal) example heals an enemy's kin when one is defeated; the
 [spin-lift](examples/spin-lift) one turns Octoroks and makes throws fly higher.
 

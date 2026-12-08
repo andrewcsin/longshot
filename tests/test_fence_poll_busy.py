@@ -10,7 +10,11 @@ without the lock; a recording tagged with a stopped submission's value (value_re
 
 The actual wait_inner, wait_recorded, wait_recorded_whole, wait_rec_seq, queue_flush_for and time_left, compiled against
 stand-ins, each poll run while another thread holds a lock: it must come back within 2 s with the right answer. And the
-source: value_whole is filled only from the submissions run_submit replayed whole, a queue's.
+source: value_whole is filled only from the submissions run_submit replayed whole, a queue's. With the render thread on, a
+poll's flush is as it was (the lock waited for, the parts let settle).
+
+Not modelled: recorder parts still unsettled (settle_parts always says settled), the render thread's own paths, and the
+publishing side (run_submit -> map_recording), which is checked only by its source text.
 
     python -I -B tests/test_fence_poll_busy.py [--cxx g++] [--source gpu/vk/vk_replay.cpp]
 """
@@ -69,7 +73,8 @@ struct FpsWait { explicit FpsWait(int) {} ~FpsWait() {} };
 static int fps_gpu_wait_kind() { return 0; }
 static void gate_need_value(uint64_t) {}
 enum { FR_WAIT = 3 };
-static bool async_on() { return false; }
+static bool render_thread = false;
+static bool async_on() { return render_thread; }
 static bool sync_waits_on() { return true; }
 static bool per_queue_fences_off() { return false; }
 static struct { int wait_hold_us = 0; } settings;   // (the menu's wait hold, Auto)
@@ -102,7 +107,8 @@ static bool wait_seq_submitted(uint64_t, uint64_t&) { return true; }
 namespace rec {
 enum Bound { B_QUEUE_LOCK };
 struct Settled { Settled() {} ~Settled() {} };
-static bool settle_parts(Bound, uint64_t) { return true; }   // (no recorder parts outstanding: settled at once)
+static uint64_t settle_asked = 0;   // (how long the last flush let the parts settle)
+static bool settle_parts(Bound, uint64_t ns) { settle_asked = ns; return true; }   // (no recorder parts outstanding: settled at once)
 }
 std::atomic<bool> pend_held{false};
 static struct { std::vector<int> cbs; } pend;
@@ -195,6 +201,31 @@ int main() {
         t.join();
         check(!early && flushes == 1, "a wait's flush waits for dev.present_mu and then sends the batch");
     }
+    // (the render thread on: the game's thread does not poll with its core held there, and a poll's flush stays as it was,
+    // the lock waited for and the parts let settle (batch_submits' RADV default, batch_poll_us))
+    render_thread = true;
+    for (int seq_flush = 0; seq_flush < 2; seq_flush++) {
+        pend.cbs = {1}, pend_held = true, flushes = 0, rec::settle_asked = 0;
+        Holder h;
+        h.take(dev.present_mu);
+        std::atomic<bool> done{false};
+        std::thread t([&] {
+            int ok = 0;
+            if (seq_flush) wait_rec_seq(5, 0, &ok);
+            else queue_flush_for(FR_WAIT, 0);
+            done = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const bool early = done;
+        h.release();
+        t.join();
+        if (seq_flush)
+            check(!early && flushes == 1 && rec::settle_asked == UINT64_MAX,
+                  "render thread on: a poll's wait_rec_seq flush lets the parts settle, waits for dev.present_mu, sends the batch");
+        else
+            check(!early && flushes == 1, "render thread on: a poll's flush waits for dev.present_mu and sends the batch");
+    }
+    render_thread = false;
     std::printf("%s\n", failures ? "FAIL" : "PASS: a fence poll answers at once and rightly while the order lock or a present is held");
     return failures ? 1 : 0;
 }

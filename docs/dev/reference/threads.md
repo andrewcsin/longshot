@@ -134,9 +134,11 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
     `batch_submits` the wait would never come back. The driver's wait then gets what is left of the time, not all of it
     again. A wait for the parts that ends unmet (not a poll's: the game polls many times a frame, and each would send
     the batch) sends what is held itself if the queue's lock is free, and owes a flush to the part it waited for, which
-    sends what is held once it is submitted (`flush_owed_upto`, `take_flush_owed`; the parts before it do not). A poll's flush
-    takes `dev.present_mu` only if it is free, parts settled or not: a present holding it is no reason for the game's
-    thread to wait, and the next present sends the batch;
+    sends what is held once it is submitted (`flush_owed_upto`, `take_flush_owed`; the parts before it do not). With the
+    render thread off, a poll's flush takes `dev.present_mu` only if it is free, parts settled or not: whoever holds it (a
+    present, a part's or a batched submit, a memory flush) is no reason for the game's thread to wait with its core held,
+    and a later flush (a present, the next poll or wait) sends the batch. With it on, a poll's flush waits for the lock as
+    before;
   - every other wait for a fence or a timeline value, and a fence's reset, waits for every part handed over so far, at
     most 250 ms (`parts_settle`, `kSettleNs`); the query pools' host reads and resets, and a mapped allocation's
     invalidation, wait for nothing (`parts_unordered`: they name no command buffer, and what they read the caller's own

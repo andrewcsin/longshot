@@ -578,6 +578,7 @@ bool device_idle_for_probe_locked() {   // (same locks, but retirement needs to 
     return vkDeviceWaitIdle(dev.device) == VK_SUCCESS;
 }
 namespace {
+bool async_on();
 /// (RX_VK_RECORDER_PARTS: the parts handed over submitted first, at most settle_ns, before the look at what is held: a part
 /// still in the ring when a waiter flushed was held after it, and the wait for it never came back with batch_submits. Unmet (a
 /// part's submit behind a present holding the queue's lock), what is held is sent if the lock is free, and the part the waiter
@@ -593,8 +594,9 @@ uint64_t queue_flush_for(int why, uint64_t settle_ns = UINT64_MAX) {
     std::unique_lock lk(dev.present_mu, std::defer_lock);
     // (settle_ns 0, a poll's, or a look in wait_inner's loop, which flushes again before its driver wait: the lock only if it
     // is free, the parts settled or not. Taken whenever they were, a poll with a batch held waited behind a present with the
-    // game's core held: wait_inner's flushes, wait_rec_seq's)
-    if (met && settle_ns) lk.lock();
+    // game's core held: wait_inner's flushes, wait_rec_seq's. Only with the render thread off, where the game's thread polls
+    // with its core held; with it on (batch_submits' RADV default), polls flush as batch_poll_us was measured with)
+    if (met && (settle_ns || async_on())) lk.lock();
     else if (!lk.try_lock()) return spent;
     if (pend.cbs.empty()) return spent;
     flush_reason = why;
@@ -3892,8 +3894,9 @@ static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {
     rec::Settled settled;
     // (a batched submit holds its recordings' signal until the batch goes out: the readback wait in invalidate came here
     // without a flush, and the job that waited held up the main thread, so nothing flushed it: the load hang on RADV. A poll
-    // (no timeout) flushes what it can at once and does not wait for dev.present_mu behind a present)
-    queue_flush_for(FR_WAIT, timeout_ns ? UINT64_MAX : 0);
+    // (no timeout) flushes what it can at once and does not wait for dev.present_mu behind a present: with the render thread
+    // off, as queue_flush_for)
+    queue_flush_for(FR_WAIT, timeout_ns || async_on() ? UINT64_MAX : 0);
     VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
     wi.semaphoreCount = 1;
     wi.pSemaphores = &rec_timeline;

@@ -181,7 +181,9 @@ after(10, () => quiet.release());             // ...and later the music fades ba
   one frame does nothing. At most 32 stand at once, every mod's together (`LimitError`). Outside the game's play (no
   sound manager yet) it throws `ContextError`.
 - **Which fade**: the music fades out over the fade of the stop taken while none stood (the first), and back in over
-  the fade of the stop released last. Stops taken while the music is already stopped do not change its fade out.
+  the fade of the stop released last. Stops taken while the music is already stopped do not change its fade out. When
+  an event of the game holds the music stopped at that release, the music comes back at the event's end, over the
+  event's own fade.
 - The game's events stop the music too, on a count of their own: a mod's stop never lets the music play during an
   event that stopped it, and an event's start never lets it play while a mod's stop stands.
 - `audio.musicStopped()` (`state.read`): whether the music is stopped now, by a mod or by the game.

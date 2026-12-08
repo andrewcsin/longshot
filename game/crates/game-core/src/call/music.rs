@@ -45,7 +45,9 @@ pub fn available() -> bool {
     if FAKE.get().is_some() {
         return true;
     }
-    Location::music_manager.addr() != 0 && Location::music_stop.func().is_some() && Location::music_start.func().is_some()
+    Location::music_manager.addr() != 0
+        && Location::music_stop.func().is_some()
+        && Location::music_start.func().is_some()
 }
 
 #[cfg(feature = "fake")]
@@ -77,6 +79,16 @@ pub fn suspended() -> Option<bool> {
     let m = manager()?;
     let (mods, events) = (layout::COUNT_MODS.read(m)?, layout::COUNT_EVENTS.read(m)?);
     Some(i32::from(mods) + i32::from(events) > 0)
+}
+
+/// The count of the mods' stops on the sound manager now ([`layout::COUNT_MODS`]), `None` with no sound manager.
+#[must_use]
+pub fn mods_count() -> Option<i16> {
+    #[cfg(feature = "fake")]
+    if let Some((m, _)) = FAKE.get() {
+        return Some(m);
+    }
+    layout::COUNT_MODS.read(manager()?)
 }
 
 /// One more stop of the music, faded out over `fade` seconds (0: at once). `false` with no sound manager.
@@ -165,8 +177,10 @@ mod tests {
         fake::write(MGR + layout::COUNT_EVENTS.offset(), &0i16.to_le_bytes());
         fake::write(MGR + layout::COUNT_MODS.offset(), &2i16.to_le_bytes());
         assert_eq!(suspended(), Some(true));
+        assert_eq!(mods_count(), Some(2));
         fake::write_u64(SLOT, 0);
         assert_eq!(suspended(), None);
+        assert_eq!(mods_count(), None);
         let mut raw = guest::Ctx::zeroed();
         let mut g = guest::GuestCtx::new(&mut raw);
         assert_eq!(stop(&mut g, 0.0), Ok(false), "no manager: no call");

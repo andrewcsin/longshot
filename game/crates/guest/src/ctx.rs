@@ -261,8 +261,18 @@ impl<'a> GuestCtx<'a> {
         }
         let raw = self.as_raw();
         // SAFETY: as in call.
-        unsafe { host_sys::call::game_call_more(raw, f.0, opts.sp, args, opts.x8, opts.lr, opts.floats.as_ref().map_or(&[], |s| s)) }
-            .ok_or(CallError::Refused(f.0))
+        unsafe {
+            host_sys::call::game_call_more(
+                raw,
+                f.0,
+                opts.sp,
+                args,
+                opts.x8,
+                opts.lr,
+                opts.floats.as_ref().map_or(&[], |s| s),
+            )
+        }
+        .ok_or(CallError::Refused(f.0))
     }
 
     /// Runs the game's function on this context as the lifted call it stands in for would: with the registers as they
@@ -299,7 +309,18 @@ pub fn call_own_thread_with(f: GameFn, opts: CallOpts, args: &[u64]) -> Result<h
     // SAFETY: own is the calling guest thread's own context (hos_ctx), alive while the thread is; no lifted code runs on
     // this thread while this host code does, no other thread writes another's registers, and this function is not
     // called from inside a hook (whose GuestCtx would borrow the same context): its contract above.
-    unsafe { host_sys::call::game_call_more(own, f.0, opts.sp, args, opts.x8, opts.lr, opts.floats.as_ref().map_or(&[], |s| s)) }.ok_or(CallError::Refused(f.0))
+    unsafe {
+        host_sys::call::game_call_more(
+            own,
+            f.0,
+            opts.sp,
+            args,
+            opts.x8,
+            opts.lr,
+            opts.floats.as_ref().map_or(&[], |s| s),
+        )
+    }
+    .ok_or(CallError::Refused(f.0))
 }
 
 /// The calling guest thread's own stack pointer, `None` on a thread that is no guest thread: for code outside a hook

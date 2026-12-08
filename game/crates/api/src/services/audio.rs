@@ -11,8 +11,7 @@ use game_sites::MainThread;
 
 use crate::bindings::{
     AudioApi, DuckApi, DuckOptions, GroupVolumeOptions, HandleType, MusicStopApi, MusicStopOptions, PadRouteOptions,
-    PlayOptions, SoundApi,
-    SoundEffects, SoundGroup, SoundLoadOptions, SoundState, Vec3, VoiceApi,
+    PlayOptions, SoundApi, SoundEffects, SoundGroup, SoundLoadOptions, SoundState, Vec3, VoiceApi,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult};
@@ -54,6 +53,8 @@ pub(crate) struct AudioService {
     music_released: Option<(ModId, f32)>,
     /// The sound manager the game's stop was made on, while it stands.
     music_told: Option<u64>,
+    /// Frames since [`Services::music_step`] last looked for the sound manager while the stop stood.
+    music_since: u32,
     placed: BTreeMap<u64, Placed>,
     groups_holder: Option<ModId>,
     view: Option<([f64; 3], [f64; 3])>,
@@ -125,6 +126,7 @@ impl Default for AudioService {
             music_fade_out: 0.0,
             music_released: None,
             music_told: None,
+            music_since: 0,
             placed: BTreeMap::new(),
             groups_holder: None,
             view: None,
@@ -134,6 +136,26 @@ impl Default for AudioService {
 
 /// The most stops of the game's music standing at once, every mod's together.
 const MUSIC_STOPS: usize = 32;
+/// Whether the frame's music step looks at the game (reads the sound manager): only when the stop is to be made or
+/// taken back (`want` is not `told`), or once every [`MUSIC_RECHECK`] frames while it stands as made. `since` counts the
+/// frames it did not look while the stop stood.
+fn music_look(want: bool, told: bool, since: &mut u32) -> bool {
+    if want == told {
+        if !want {
+            return false;
+        }
+        *since += 1;
+        if *since < MUSIC_RECHECK {
+            return false;
+        }
+    }
+    *since = 0;
+    true
+}
+
+/// While the game's stop stands, the frames between two looks at whether its sound manager was replaced (about a
+/// second at 60 fps). No frame looks while no stop stands or is to be taken back.
+const MUSIC_RECHECK: u32 = 60;
 
 /// A sound's path: a `.wav` or `.ogg` file of the mod's folder, 1 to 255 bytes.
 fn sound_path(p: &str) -> ApiResult<bool> {
@@ -332,11 +354,22 @@ impl Services {
 
     /// After the frame's listeners (on the main thread, at the frame's own phase, never inside a hook): the game's
     /// stop of its music made when a mod's stop stands and none is made, taken back when none stands. A stop taken
-    /// and given back in one frame makes no call.
+    /// and given back in one frame makes no call. With nothing to change it reads nothing: no stop stands and none is
+    /// made (every frame of a game no mod stops the music in), or the stop stands as made, where it only looks once
+    /// every [`MUSIC_RECHECK`] frames whether the sound manager it was made on was replaced.
     pub(crate) fn music_step(&self) {
         let (want, told, fade_out) = {
-            let a = self.audio.borrow();
-            (a.music_stops.len() > 0, a.music_told, a.music_fade_out)
+            let mut a = self.audio.borrow_mut();
+            let want = a.music_stops.len() > 0;
+            let look = music_look(want, a.music_told.is_some(), &mut a.music_since);
+            if !look {
+                // (a stop taken and given back in one frame: no call made, and no release to tell)
+                if !want && a.music_told.is_none() {
+                    a.music_released = None;
+                }
+                return;
+            }
+            (want, a.music_told, a.music_fade_out)
         };
         let now = game_core::call::music::manager_now();
         let mut own = game_core::call::OwnThread;
@@ -361,8 +394,11 @@ impl Services {
                 }
                 self.audio.borrow_mut().music_told = None;
             }
-            // (the manager the stop stands on was replaced: make it again on the new one)
-            (true, Some(m)) if now.is_some() && now != Some(m) => self.audio.borrow_mut().music_told = None,
+            // (the manager the stop stands on was replaced, or its count of the mods' stops was put back to 0: make it
+            // again, next frame)
+            (true, Some(m)) if now.is_some() && (now != Some(m) || game_core::call::music::mods_count() == Some(0)) => {
+                self.audio.borrow_mut().music_told = None;
+            }
             _ => {}
         }
     }
@@ -735,6 +771,20 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         (s, id, sound)
+    }
+
+    #[test]
+    fn the_music_step_looks_only_when_a_stop_is_to_be_made_or_taken_back_and_once_a_second_while_it_stands() {
+        let mut since = 0;
+        // (no stop stands and none is made: never, however many frames)
+        assert!((0..1000).all(|_| !music_look(false, false, &mut since)));
+        // (a stop to make, or one to take back: that frame)
+        assert!(music_look(true, false, &mut since));
+        assert!(music_look(false, true, &mut since));
+        // (the stop stands as made: one look in MUSIC_RECHECK frames, for a replaced sound manager)
+        let looks: Vec<bool> = (0..2 * MUSIC_RECHECK).map(|_| music_look(true, true, &mut since)).collect();
+        assert_eq!(looks.iter().filter(|&&l| l).count(), 2);
+        assert!(looks[MUSIC_RECHECK as usize - 1] && looks[2 * MUSIC_RECHECK as usize - 1]);
     }
 
     /// One audio frame (20 ms) mixed: a 10 ms voice has ended after it.

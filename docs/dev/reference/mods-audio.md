@@ -80,6 +80,14 @@ the last. s0 is the fade in seconds, s1 left 0 (measured from the audio: s0 fade
 picks up partway in; s1 2.0, what the nodes pass for FadeType 1, cut it at once and restarted it from its opening); the
 call goes on the main thread with its floats through `CallOpts::floats`. The flows start more often than they stop, so the mods' stops are on the count no event takes down.
 
-The API holds one game stop for every mod's `MusicStop`s together (32 at most): the first calls the stop, the last released (or the mod's
-stop) calls the start. `musicStopped` reads both counts, as `QuerySoundIsInGameBgmSuspend` (0x82b08750) does. The fake
+The start lets the music play only when both counts are 0 after it (`f_80468fd0` adds the two, each held at 0 or
+more), so a mod's release during an event that stopped the music only lowers +0x4c0, and the event's own start brings
+the music back.
+
+The API holds one game stop for every mod's `MusicStop`s together (32 at most). `stopMusic` and `release()` only take
+and give back a hold; `Services::music_step`, a frame step after `writes_apply_step` (main thread, outside every hook),
+makes the game's stop when the first hold stands and its start when the last is gone, so a hold taken and given back in
+one frame makes no call. Its cost per frame: with no hold standing it reads nothing of the game; while the stop stands
+as made it looks once every 60 frames whether the sound manager was replaced or its +0x4c0 put back to 0, and makes the
+stop again if so. `musicStopped` reads both counts, as `QuerySoundIsInGameBgmSuspend` (0x82b08750) does. The fake
 game keeps the two counts itself (`music::fake_manager`, `fake_event_stop`).

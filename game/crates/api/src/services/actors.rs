@@ -235,7 +235,6 @@ pub(crate) struct ActorsService {
 /// A mod's hold on Link's speed rate (`player.setSpeedRate`): the core's mod speed rate while it lasts.
 struct SpeedHold {
     owner: ModId,
-    rate: f32,
     live: LiveKey,
 }
 
@@ -439,9 +438,9 @@ impl Services {
         self.speed_rate_take(main, cx.mod_id, rate, play)
     }
 
-    /// [`Self::player_set_speed_rate`] with whether the game is in play given: the rate's bounds, then the holder
-    /// (another mod's hold is ArgumentError naming it), then play (false outside it); the same mod's call changes its
-    /// rate.
+    /// [`Self::player_set_speed_rate`] with whether the game is in play given: the rate's bounds, then play (false
+    /// outside it, whoever holds the rate), then the holder (another mod's hold is ArgumentError naming it); the same
+    /// mod's call changes its rate.
     fn speed_rate_take(&self, main: &MainThread, id: &ModId, rate: f64, play: bool) -> ApiResult<bool> {
         let (lo, hi) = (game_core::debug::SPEED_RATE_MIN, game_core::debug::SPEED_RATE_MAX);
         if !(f64::from(lo)..=f64::from(hi)).contains(&rate) {
@@ -449,20 +448,17 @@ impl Services {
         }
         #[allow(clippy::cast_possible_truncation, reason = "0.25 to 4, checked above")]
         let rate = rate as f32;
-        if let Some(h) = self.actors.borrow().speed_hold.as_ref()
-            && &h.owner != id
-        {
-            return Err(ApiError::argument(format!(
-                "Link's speed rate is held by another mod ({}): it stays as that mod set it",
-                h.owner
-            )));
-        }
         if !play {
             return Ok(false);
         }
-        if let Some(h) = self.actors.borrow_mut().speed_hold.as_mut() {
+        if let Some(h) = self.actors.borrow().speed_hold.as_ref() {
+            if &h.owner != id {
+                return Err(ApiError::argument(format!(
+                    "Link's speed rate is held by another mod ({}): it stays as that mod set it",
+                    h.owner
+                )));
+            }
             // (this mod's own hold: its rate changed, its live effect stands)
-            h.rate = rate;
             game_core::debug::set_mod_speed_rate(Some(rate));
             return Ok(true);
         }
@@ -470,7 +466,7 @@ impl Services {
         let live = self.live_add(main, id, "Link's speed rate (player.setSpeedRate)".into(), move |s, _| {
             s.speed_rate_drop(&owner);
         });
-        self.actors.borrow_mut().speed_hold = Some(SpeedHold { owner: id.clone(), rate, live });
+        self.actors.borrow_mut().speed_hold = Some(SpeedHold { owner: id.clone(), live });
         game_core::debug::set_mod_speed_rate(Some(rate));
         host_sys::log::info(&format!("mods: {id}: holds Link's speed rate ({rate}x)"));
         Ok(true)
@@ -1704,6 +1700,10 @@ mod tests {
         assert_eq!(e.class, ErrorClass::Argument);
         assert!(e.message.contains("local/a"), "names the holder: {}", e.message);
         assert_eq!(game_core::debug::mod_speed_rate(), 2.0, "b's call changed nothing");
+        // (a load, say: b's call is false, as any call outside play, not an error; a's hold stays)
+        assert!(!s.speed_rate_take(&main, &b, 0.5, false).unwrap(), "outside play: false, a holding");
+        assert!(!s.speed_rate_take(&main, &a, 3.0, false).unwrap(), "the holder's own call too");
+        assert_eq!(game_core::debug::mod_speed_rate(), 2.0, "a's hold survives the load");
         assert!(s.speed_rate_take(&main, &a, 0.25, true).unwrap(), "the holder changes its rate");
         assert_eq!(game_core::debug::mod_speed_rate(), 0.25);
         assert!(s.speed_rate_drop(&b).is_none(), "b holds none to clear");

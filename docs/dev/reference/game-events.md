@@ -87,12 +87,18 @@ which Link's update (`player.update`, the Debug tab's tools: `Tools::player_spee
 Movement speed (`speed_percent`, an input movie's while one plays): `combined_speed_rate`, kept from 0.25 to 4. While
 that is not 1 his update notes his character controller, and the four speed sites (`player.speedMove`,
 `player.speedMoveOther` in metres a frame, `player.speedSet`, `player.speedSetComponent` in metres a second) scale the
-speed the game sets on that controller (`cct_speed`), only while the player steers him (`hos_move_stick_held`, set in
-`host/nn_hid.c` from the stick before the mods' pad filters, `hos_pad_hook`: a stick a mod's filter alone pushes is
-not counted) and
-only a speed of 15 m/s or less (a ledge climb's frame sets some 55). Movement speed alone is as it was: 100 to 400%,
-never below 1, never capped. The API keeps which mod holds the rate (`api::services::actors`, `speed_hold`), one at a
-time, its release a live effect undone when the mod stops.
+speed the game sets on that controller (`cct_speed`), only while the player steers him and only a speed of 15 m/s or
+less (a ledge climb's frame sets some 55). Movement speed alone is as it was: 100 to 400%, never below 1, never
+capped; with it at 100% and no mod's rate, `combined_speed_rate` returns 1 at once. The API keeps which mod holds the
+rate (`api::services::actors`, `speed_hold`), one at a time, its release a live effect undone when the mod stops; a
+call outside play is false before the holder is looked at. A mod's rate is not logged at Link's update (a mod may
+change it every frame); the API logs the hold and the release.
+
+"Steers him" is `hos_move_stick_held` (`host/nn_hid.c`). On a live read it is set from the stick **before** the mods'
+pad filters (`hos_pad_hook`), so a stick only a mod's `input.pad.intercept` pushes does not count. While an input
+recording records or plays, a frame's later reads and every played read take the frame's stick from the recording
+(`hos_input_movie_begin`), which is the stick as recorded **after** the filters: there a filter's stick counts. A
+recording keeps Movement speed's percent (knob 36), not a mod's rate: in a replay the mod holds its rate again, live.
 
 ## textShown
 

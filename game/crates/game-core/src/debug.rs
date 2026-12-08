@@ -115,7 +115,12 @@ pub fn mod_speed_rate() -> f32 {
 /// Link's speed rate from Movement speed's `percent` and a mod's `rate`: their product, from [`SPEED_RATE_MIN`] to
 /// [`SPEED_RATE_MAX`] (Movement speed alone, 100 to 400%, is never changed by the bounds).
 #[must_use]
+#[allow(clippy::float_cmp, reason = "1 exactly is no mod's rate, as set_mod_speed_rate stores it")]
 pub fn combined_speed_rate(percent: i32, rate: f32) -> f32 {
+    // (the default, Movement speed at 100% and no mod's rate: his own speed, nothing worked out)
+    if percent == 100 && rate == 1.0 {
+        return 1.0;
+    }
     #[allow(clippy::cast_precision_loss, reason = "a percent from 100 to 400")]
     let cheat = percent as f32 / 100.0;
     (cheat * rate).clamp(SPEED_RATE_MIN, SPEED_RATE_MAX)
@@ -360,13 +365,12 @@ struct Flight {
     yaw: f32,
 }
 
-/// What Link's update's tools keep: travel's, the flight's, and the last Movement speed and mod speed rate logged.
+/// What Link's update's tools keep: travel's, the flight's, and the last Movement speed logged.
 #[derive(Debug)]
 struct Tools {
     travel: Traveller,
     flight: Flight,
     speed_logged: i32,
-    mod_rate_logged: f32,
 }
 
 impl Tools {
@@ -385,7 +389,6 @@ impl Tools {
                 yaw: 0.0,
             },
             speed_logged: 100,
-            mod_rate_logged: 1.0,
         }
     }
 }
@@ -570,22 +573,18 @@ impl Tools {
     /// Movement speed and a mod's speed rate (`game_player_speed`): Link's controller and the rate for [`cct_speed`],
     /// which scales the forward speed the game sets on it. (The controller's speed rate beside it, +476, is no use: the
     /// game sets it again before each step.)
-    #[allow(clippy::float_cmp, reason = "1 exactly is his own speed; a rate logged is compared with the one held")]
+    /// (A mod's rate is not logged here: a mod may change it every frame; the API logs its hold and its release.)
+    #[allow(clippy::float_cmp, reason = "1 exactly is his own speed")]
     fn player_speed(&mut self, components: u64) {
         let percent = speed_percent();
-        let mod_rate = mod_speed_rate();
-        let rate = combined_speed_rate(percent, mod_rate);
+        let rate = combined_speed_rate(percent, mod_speed_rate());
         let controller = if rate != 1.0 { player_controller(components).unwrap_or(0) } else { 0 };
         SPEED_CONTROLLER.store(controller, Ordering::Relaxed);
         SPEED_NOW.store(rate.to_bits(), Ordering::Relaxed);
         if percent != self.speed_logged {
             log::info(&format!("cheats: movement speed {percent}%"));
         }
-        if mod_rate != self.mod_rate_logged {
-            log::info(&format!("mod-api: Link's speed rate {mod_rate}x (with Movement speed {rate}x)"));
-        }
         self.speed_logged = percent;
-        self.mod_rate_logged = mod_rate;
     }
 
     /// Mark, Return and the flight: Link moved through the game's own move of his character controller.

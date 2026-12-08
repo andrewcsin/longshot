@@ -101,10 +101,13 @@ double): his walk, run and swim, the speeds the game gives his character control
 Movement speed scales them, from his next update until `clearSpeedRate` or the mod stopping (a reload too). Movement \
 speed and this rate multiply, the two together kept from 0.25 to 4 times his own (Movement speed at 300% and a rate \
 of 2 make 4). Only while the player steers him (the left stick, or the movement keys, as the player holds them: a \
-stick only a mod's `input.pad.intercept` filter pushes does not count): a scene's walk, a cutscene's and a ledge \
-climb keep their pace, as does any one speed above 15 m/s; his animations keep theirs (`setAnimRate`). \
-0.25 to 4. One mod holds it at once (another's call is ArgumentError naming it); a call again from the same mod \
-changes its rate. Taken in play only: false outside it. Once taken it holds across maps and loads."""
+stick only a mod's `input.pad.intercept` filter pushes does not count; while an input recording plays, or for a \
+recorded frame's later reads, the recorded stick counts, which is the stick after the mods' filters): a scene's \
+walk, a cutscene's and a ledge climb keep their pace, as does any one speed above 15 m/s; his animations keep theirs \
+(`setAnimRate`). An input recording keeps Movement speed's percent, not this rate: a mod holds it again in a replay \
+as it does live. 0.25 to 4. Taken in play only: false outside it, whoever holds it. One mod holds it at once \
+(another's call in play is ArgumentError naming it); a call again from the same mod changes its rate. Once taken it \
+holds across maps and loads."""
 params = [{ name = "rate", type = "number", doc = "The speed factor, 0.25 to 4." }]
 returns = { type = "bool", doc = "True when the rate is held from Link's next update; false outside play." }
 throws = ["ArgumentError"]

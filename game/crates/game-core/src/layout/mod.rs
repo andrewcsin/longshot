@@ -19,6 +19,7 @@ pub mod heart_protection;
 pub mod invincible;
 pub mod items;
 pub mod menus;
+pub mod music;
 pub mod nav;
 pub mod output;
 pub mod pad;

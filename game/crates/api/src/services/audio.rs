@@ -46,8 +46,14 @@ pub(crate) struct AudioService {
     voices: Slots<u64>,
     ducks: Slots<(u32, LiveKey)>,
     /// The mods' stops of the game's music (`stopMusic`): each one's fade and live entry. The game counts one stop for
-    /// them all (made at the first, taken back after the last).
+    /// them all, made and taken back after the frame's listeners ([`Services::music_step`]).
     music_stops: Slots<(f32, LiveKey)>,
+    /// The fade out: the fade of the stop taken while none stood.
+    music_fade_out: f32,
+    /// The fade back in, and its mod: the last stop released.
+    music_released: Option<(ModId, f32)>,
+    /// The sound manager the game's stop was made on, while it stands.
+    music_told: Option<u64>,
     placed: BTreeMap<u64, Placed>,
     groups_holder: Option<ModId>,
     view: Option<([f64; 3], [f64; 3])>,
@@ -116,6 +122,9 @@ impl Default for AudioService {
             voices: Slots::new(HandleType::Voice, audio_mix::VOICES * 4),
             ducks: Slots::new(HandleType::Duck, audio_mix::DUCKS),
             music_stops: Slots::new(HandleType::MusicStop, MUSIC_STOPS),
+            music_fade_out: 0.0,
+            music_released: None,
+            music_told: None,
             placed: BTreeMap::new(),
             groups_holder: None,
             view: None,
@@ -310,22 +319,52 @@ impl Services {
         Some(live)
     }
 
-    /// A mod's stop of the music given back: after the last, the game's music plays again, over that stop's fade.
+    /// A mod's stop of the music given back: after the last, the game's music plays again (at the frame's
+    /// [`Services::music_step`]), over that stop's fade.
     fn music_give(&self, id: &ModId, h: Handle) -> Option<LiveKey> {
         let mut a = self.audio.borrow_mut();
         let (fade, live) = a.music_stops.remove(id, h)?;
         if a.music_stops.len() == 0 {
-            drop(a);
-            if !game_core::call::music::start(&mut game_core::call::OwnThread, fade).unwrap_or(false) {
-                host_sys::log::warn("mods: the game's music could not be let play again (no sound manager)");
-            } else {
-                let after = game_core::call::music::suspended();
-                host_sys::log::info(&format!(
-                    "mods: {id}: the last stop of the game's music released (stopped after: {after:?})"
-                ));
-            }
+            a.music_released = Some((id.clone(), fade));
         }
         Some(live)
+    }
+
+    /// After the frame's listeners (on the main thread, at the frame's own phase, never inside a hook): the game's
+    /// stop of its music made when a mod's stop stands and none is made, taken back when none stands. A stop taken
+    /// and given back in one frame makes no call.
+    pub(crate) fn music_step(&self) {
+        let (want, told, fade_out) = {
+            let a = self.audio.borrow();
+            (a.music_stops.len() > 0, a.music_told, a.music_fade_out)
+        };
+        let now = game_core::call::music::manager_now();
+        let mut own = game_core::call::OwnThread;
+        match (want, told) {
+            (true, None) => {
+                if now.is_some() && game_core::call::music::stop(&mut own, fade_out).unwrap_or(false) {
+                    self.audio.borrow_mut().music_told = now;
+                }
+            }
+            (false, Some(m)) => {
+                let released = self.audio.borrow_mut().music_released.take();
+                let fade = released.as_ref().map_or(0.0, |r| r.1);
+                // (the manager the stop was made on is gone: nothing to take back)
+                if now == Some(m) && !game_core::call::music::start(&mut own, fade).unwrap_or(false) {
+                    host_sys::log::warn("mods: the game's music could not be let play again (no sound manager)");
+                } else if now == Some(m) {
+                    let after = game_core::call::music::suspended();
+                    let who = released.map_or_else(|| "a mod".to_string(), |r| r.0.to_string());
+                    host_sys::log::info(&format!(
+                        "mods: {who}: the last stop of the game's music released (stopped after: {after:?})"
+                    ));
+                }
+                self.audio.borrow_mut().music_told = None;
+            }
+            // (the manager the stop stands on was replaced: make it again on the new one)
+            (true, Some(m)) if now.is_some() && now != Some(m) => self.audio.borrow_mut().music_told = None,
+            _ => {}
+        }
     }
 
     fn duck_drop(&self, id: &ModId, h: Handle) -> Option<LiveKey> {
@@ -434,6 +473,10 @@ impl AudioApi for Services {
         #[allow(clippy::cast_possible_truncation, reason = "checked: 0 to 10 seconds, the game's f32")]
         let fade = fade as f32;
         let id = cx.mod_id.clone();
+        if game_core::call::music::manager_now().is_none() {
+            return Err(ApiError::context("the game's music cannot be stopped now (its sound is not up yet)"));
+        }
+        // (the game's stop is made after the frame's listeners, by music_step: never from inside a hook's listener)
         let h = {
             let mut a = self.audio.borrow_mut();
             let first = a.music_stops.len() == 0;
@@ -443,11 +486,7 @@ impl AudioApi for Services {
                 )));
             };
             if first {
-                drop(a);
-                if !game_core::call::music::stop(&mut game_core::call::OwnThread, fade).unwrap_or(false) {
-                    self.audio.borrow_mut().music_stops.remove(&id, h);
-                    return Err(ApiError::context("the game's music cannot be stopped now (its sound is not up yet)"));
-                }
+                a.music_fade_out = fade;
             }
             h
         };

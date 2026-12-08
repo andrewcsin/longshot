@@ -2,37 +2,40 @@
 //! `…StartInGameBgm` steps do (the behaviour-tree nodes `OneShotSoundStopInGameBgm` 0x8296dd20 and
 //! `OneShotSoundStartInGameBgm` 0x8296d4e0; build e0f3ccfa).
 //!
-//! The sound manager (`[0x84dfa6b0]`) keeps the music suspended while either of two counts is above 0 (+0x4c0,
-//! +0x4c2: what `QuerySoundIsInGameBgmSuspend` reads). Its stop (`f_83375fa0(manager, 2, 0, which, 0, s0, s1)`) adds 1
-//! to one of them (`which` 1: +0x4c2, 0: +0x4c0) and suspends the music at the first; its start
-//! (`f_80468fd0(manager, 2, 0, which, s0, s1)`) takes 1 away (never below 0) and lets the music play at the last. The
+//! The sound manager (`[music.manager]`) keeps the music suspended while either of two counts is above 0
+//! ([`layout::COUNT_MODS`], [`layout::COUNT_EVENTS`]: what `QuerySoundIsInGameBgmSuspend` reads). Its stop
+//! (`music.stop(manager, 2, 0, which, 0)`, build e0f3ccfa's `f_83375fa0`) adds 1 to one of them (`which` 1: the events',
+//! 0: the mods') and suspends the music at the first; its start (`music.start(manager, 2, 0, which)`, `f_80468fd0`)
+//! takes 1 away (never below 0) and lets the music play at the last. The
 //! flows' steps use +0x4c2, and start more often than they stop (48 starts that a stop need not precede), so a mod's
 //! stop counts on +0x4c0, which no event step takes down. s0 is the fade, out for the stop and in for the start
 //! (measured from the game's audio, 2026-12-07: s0 2.0 fades over about 2 s, and the start then picks the music up
 //! partway in; with s0 0 and s1 2.0, what the nodes' FadeType 1 passes in s1, the music cut at once and restarted from
 //! its opening). s1 is left 0.
 
-use guest::{CallOpts, GameFn};
+use guest::CallOpts;
 
 use super::{Caller, GameCallError};
+use crate::layout::music as layout;
+use crate::locations::Location;
 use crate::mem;
 
-/// The holder of the sound manager: the manager is `[this]`.
-const MANAGER: u64 = 0x84df_a6b0;
-/// `(manager, 2, 0, which, 0, s0, s1)`: one more stop.
-const STOP: GameFn = GameFn(0x8337_5fa0);
-/// `(manager, 2, 0, which, s0, s1)`: one stop fewer.
-const START: GameFn = GameFn(0x8046_8fd0);
-/// The two counts (i16 each): +0x4c0, the one a mod's stop uses, and +0x4c2, the events'.
-const COUNT_MODS: u64 = 0x4c0;
-const COUNT_EVENTS: u64 = 0x4c2;
-/// `which` for +0x4c0.
-const WHICH_MODS: u64 = 0;
 /// The longest fade a mod may ask for, in seconds (the flows use 2).
 pub const FADE_MAX: f32 = 10.0;
 
 fn manager() -> Option<u64> {
-    mem::read_ptr(MANAGER, 0).filter(|&m| m != 0)
+    mem::read_ptr(Location::music_manager.addr(), 0)
+}
+
+/// The game's sound manager now (a stop or start can be made), `None` before the game's sound is up: a stop made on one
+/// manager is taken back on the same one only.
+#[must_use]
+pub fn manager_now() -> Option<u64> {
+    #[cfg(feature = "fake")]
+    if FAKE.get().is_some() {
+        return Some(1);
+    }
+    manager()
 }
 
 /// Whether this build has the music's stop and start (the fake game has its own).
@@ -42,7 +45,7 @@ pub fn available() -> bool {
     if FAKE.get().is_some() {
         return true;
     }
-    STOP.exists() && START.exists()
+    Location::music_manager.addr() != 0 && Location::music_stop.func().is_some() && Location::music_start.func().is_some()
 }
 
 #[cfg(feature = "fake")]
@@ -72,32 +75,33 @@ pub fn suspended() -> Option<bool> {
         return Some(i32::from(m) + i32::from(e) > 0);
     }
     let m = manager()?;
-    let (mods, events) = (mem::read::<i16>(m, COUNT_MODS)?, mem::read::<i16>(m, COUNT_EVENTS)?);
+    let (mods, events) = (layout::COUNT_MODS.read(m)?, layout::COUNT_EVENTS.read(m)?);
     Some(i32::from(mods) + i32::from(events) > 0)
 }
 
 /// One more stop of the music, faded out over `fade` seconds (0: at once). `false` with no sound manager.
 pub fn stop(caller: &mut impl Caller, fade: f32) -> Result<bool, GameCallError> {
-    call(caller, STOP, true, fade)
+    call(caller, Location::music_stop, true, fade)
 }
 
 /// One stop fewer, the music faded back in over `fade` seconds once no stop is left. `false` with no sound manager.
 pub fn start(caller: &mut impl Caller, fade: f32) -> Result<bool, GameCallError> {
-    call(caller, START, false, fade)
+    call(caller, Location::music_start, false, fade)
 }
 
-fn call(caller: &mut impl Caller, f: GameFn, stop: bool, fade: f32) -> Result<bool, GameCallError> {
+fn call(caller: &mut impl Caller, at: Location, stop: bool, fade: f32) -> Result<bool, GameCallError> {
     let fade = fade.clamp(0.0, FADE_MAX);
     #[cfg(feature = "fake")]
     if let Some((m, e)) = FAKE.get() {
         FAKE.set(Some((if stop { m + 1 } else { (m - 1).max(0) }, e)));
-        let _ = (caller, f, fade);
+        let _ = (caller, at, fade);
         return Ok(true);
     }
+    let f = super::func(at)?;
     let Some(m) = manager() else { return Ok(false) };
     let opts = CallOpts { floats: Some([fade, 0.0, 0.0, 0.0]), ..CallOpts::default() };
     // (the stop takes a fifth argument, 0 as the flows' commonest; the start reads four)
-    let args: &[u64] = if stop { &[m, 2, 0, WHICH_MODS, 0] } else { &[m, 2, 0, WHICH_MODS] };
+    let args: &[u64] = if stop { &[m, 2, 0, layout::WHICH_MODS, 0] } else { &[m, 2, 0, layout::WHICH_MODS] };
     caller.call_with(f, opts, args)?;
     Ok(true)
 }
@@ -109,12 +113,26 @@ mod tests {
     use host_sys::fake;
 
     const MGR: u64 = 0x9000_0000;
+    /// The slot `music.manager` names, and the stop and start (fake addresses).
+    const SLOT: u64 = 0x9100_0000;
+    const STOP: u64 = 0x9100_0100;
+    const START: u64 = 0x9100_0200;
 
     fn manager_up() {
         fake::reset();
-        fake::map(MANAGER & !0xfff, 0x1000);
+        crate::locations::fake::reset();
+        crate::locations::fake::set(Location::music_manager, SLOT);
+        crate::locations::fake::set(Location::music_stop, STOP);
+        crate::locations::fake::set(Location::music_start, START);
+        fake::map(SLOT, 0x1000);
         fake::map(MGR, 0x1000);
-        fake::write_u64(MANAGER, MGR);
+        fake::write_u64(SLOT, MGR);
+        fake::add_function(STOP, |_| CallResult::default());
+        fake::add_function(START, |_| CallResult::default());
+    }
+
+    fn manager_up_now() -> bool {
+        manager_now().is_some()
     }
 
     #[test]
@@ -123,7 +141,7 @@ mod tests {
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         for (f, name) in [(STOP, "stop"), (START, "start")] {
             let s2 = seen.clone();
-            fake::add_function(f.0, move |a| {
+            fake::add_function(f, move |a| {
                 s2.borrow_mut().push((name, a.to_vec(), fake::last_floats()));
                 CallResult::default()
             });
@@ -142,15 +160,22 @@ mod tests {
     fn suspended_is_either_count_above_0_and_no_manager_is_none() {
         manager_up();
         assert_eq!(suspended(), Some(false));
-        fake::write(MGR + COUNT_EVENTS, &1i16.to_le_bytes());
+        fake::write(MGR + layout::COUNT_EVENTS.offset(), &1i16.to_le_bytes());
         assert_eq!(suspended(), Some(true));
-        fake::write(MGR + COUNT_EVENTS, &0i16.to_le_bytes());
-        fake::write(MGR + COUNT_MODS, &2i16.to_le_bytes());
+        fake::write(MGR + layout::COUNT_EVENTS.offset(), &0i16.to_le_bytes());
+        fake::write(MGR + layout::COUNT_MODS.offset(), &2i16.to_le_bytes());
         assert_eq!(suspended(), Some(true));
-        fake::write_u64(MANAGER, 0);
+        fake::write_u64(SLOT, 0);
         assert_eq!(suspended(), None);
         let mut raw = guest::Ctx::zeroed();
         let mut g = guest::GuestCtx::new(&mut raw);
         assert_eq!(stop(&mut g, 0.0), Ok(false), "no manager: no call");
+        // (a build that names no music locations: not available, and a stop is no call)
+        manager_up();
+        assert!(available() && manager_up_now());
+        crate::locations::fake::set(Location::music_start, 0);
+        assert!(!available());
+        crate::locations::fake::set(Location::music_manager, 0);
+        assert!(!manager_up_now());
     }
 }

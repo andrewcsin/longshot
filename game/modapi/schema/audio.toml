@@ -71,9 +71,9 @@ name = "stopMusic"
 since = "0.1"
 permission = "audio.game"
 contexts = ["mod"]
-doc = """Stops the game's own music, as its cutscenes' music steps do (the field's, the towns', the dungeons' tracks suspended, faded out over `fade`), until the MusicStop is released or the mod stops: then it plays again, faded back in, once no mod and no event holds it. Every mod's stops count together, apart from the game's events' own: an event letting its music play again does not end a mod's stop. No claim. The game's sounds and a mod's own sounds play on."""
+doc = """Stops the game's own music, as its cutscenes' music steps do (the field's, the towns', the dungeons' tracks suspended, faded out over `fade`), until the MusicStop is released or the mod stops: then it plays again, faded back in, once no mod and no event holds it. Every mod's stops count together, apart from the game's events' own: an event letting its music play again does not end a mod's stop. The fade out is the fade of the stop taken while none stood; the fade back in is the fade of the stop released last. The game's stop is made and taken back after the frame's `update` listeners, so `musicStopped` changes the next frame. No claim. The game's sounds and a mod's own sounds play on."""
 params = [
-  { name = "options", type = "MusicStopOptions", optional = true, doc = "Its fade, out and back in; left out, at once." },
+  { name = "options", type = "MusicStopOptions", optional = true, doc = "Its fade: the music's fade out when it is the first stop, its fade back in when it is the last released; left out, at once." },
 ]
 returns = { type = "MusicStop", doc = "The stop, standing until it is released or the mod stops." }
 throws = ["LimitError", "ArgumentError", "ContextError"]

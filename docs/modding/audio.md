@@ -167,15 +167,21 @@ narration.play();                                                   // ...back u
 before the fight): the game's own stop, not a volume, so the music is suspended and picks up again when let go.
 
 ```js
+import { after } from "longshot/game";
+
 const quiet = audio.stopMusic({ fade: 2 });   // the music fades out over 2 s...
-bell.play();                                  // ...the mod's own sound in the silence...
-quiet.release();                              // ...and later, the music fades back in
+after(2, () => bell.play());                  // ...the mod's own sound once it is quiet...
+after(10, () => quiet.release());             // ...and later the music fades back in, over 2 s
 ```
 
 - `audio.stopMusic({ fade })`: a **MusicStop**, the mod's resource; needs `audio.game`. `fade` is 0 (at once, left out)
-  to 10 s, for the fade out and the fade back in. While any stop stands, the mod's or another's, the music stays
-  stopped; when the last is released (`stop.release()`, a `using` block's end, the mod's stop) it plays again. At most
-  32 stand at once, every mod's together (`LimitError`). Outside the game's play (no sound manager yet) it throws `ContextError`.
+  to 10 s. While any stop stands, the mod's or another's, the music stays stopped; when the last is released
+  (`stop.release()`, a `using` block's end, the mod's stop) it plays again. The game's stop is made, and taken back,
+  after the frame's `update` listeners, so `musicStopped()` changes the next frame, and a stop taken and released in
+  one frame does nothing. At most 32 stand at once, every mod's together (`LimitError`). Outside the game's play (no
+  sound manager yet) it throws `ContextError`.
+- **Which fade**: the music fades out over the fade of the stop taken while none stood (the first), and back in over
+  the fade of the stop released last. Stops taken while the music is already stopped do not change its fade out.
 - The game's events stop the music too, on a count of their own: a mod's stop never lets the music play during an
   event that stopped it, and an event's start never lets it play while a mod's stop stands.
 - `audio.musicStopped()` (`state.read`): whether the music is stopped now, by a mod or by the game.

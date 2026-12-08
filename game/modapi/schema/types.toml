@@ -2370,7 +2370,7 @@ since = "0.1"
 options = true
 doc = "The options of `audio.stopMusic`: each may be left out. A field this version does not have is an ArgumentError."
 fields = [
-  { name = "fade", type = "Seconds", doc = "How long the music fades out, and back in at its release: 0 to 10 seconds (the game's cutscenes use 2); left out, 0, at once." },
+  { name = "fade", type = "Seconds", doc = "How long the music fades out when this is the first stop standing, and back in when it is the last released: 0 to 10 seconds (the game's cutscenes use 2); left out, 0, at once." },
 ]
 
 [[handle]]

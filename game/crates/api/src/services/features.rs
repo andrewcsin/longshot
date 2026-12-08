@@ -367,8 +367,16 @@ fn host_own(name: &str) -> Option<bool> {
     if name == "has" || OWN.contains(&name) {
         return Some(true);
     }
-    // Independent item slots depend on the build's inventory sites, the audio groups on the mix.
-    if matches!(name, "content.item.independentSlot" | "audio.setGroupVolume" | "audio.duck") {
+    // Independent item slots depend on the build's inventory sites, the audio groups on the mix, the music's stop on its
+    // named locations.
+    if matches!(
+        name,
+        "content.item.independentSlot"
+            | "audio.setGroupVolume"
+            | "audio.duck"
+            | "audio.stopMusic"
+            | "audio.musicStopped"
+    ) {
         return None;
     }
     // (a saved flag of the content stage: Preview until a run shows a save keeping one)

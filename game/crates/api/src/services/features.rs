@@ -33,7 +33,8 @@ const SPEED_SITES: [&str; 4] =
     ["player.speedMove", "player.speedMoveOther", "player.speedSet", "player.speedSetComponent"];
 
 /// Whether this build places the site `site` ([`game_sites::placed`]); a unit test may stand a placement of its own in
-/// for this thread ([`tests::with_placed`]), as no fake build places some of a feature's sites and not others.
+/// for this thread (`with_placed` in this file's tests), as no fake build places some of a feature's sites and not
+/// others.
 fn placed(site: &str) -> bool {
     #[cfg(test)]
     if let Some(p) = tests::PLACED.with(std::cell::Cell::get) {

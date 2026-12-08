@@ -10,7 +10,10 @@ and range, and a short deny list covers flags a mod must not write blind") and 1
 [Plan](https://git.magicbean.dev/MagicBeanDev/Longshot/wiki/Modding-API-Plan).
 
 > **Status:** written and tested without the game (the fake game, and the runtime with a scripted game); **not yet run
-> in the game.** What a game run has to confirm is listed [at the end](#not-yet-checked-in-the-game).
+> in the game**, but for `player.setSpeedRate` and `clearSpeedRate`: run in the game on Windows (walk, run and swim
+> at 2x and 0.5x and after the clear, with the Cheats mod's Movement speed too, another mod's call refused, the hold
+> let go when its mod stopped; Linux and the Steam Deck not yet). What a game run has to confirm for the rest is
+> listed [at the end](#not-yet-checked-in-the-game).
 
 ## What a mod can write
 

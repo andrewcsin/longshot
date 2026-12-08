@@ -211,11 +211,24 @@ mod tests {
     }
 
     #[test]
-    fn a_mark_is_refused_while_the_game_plays_the_profile() {
+    fn a_mark_is_refused_while_the_save_journal_cannot_be_read() {
+        let s = Scratch::new("progress-journal-unread");
+        let file = s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
+        // (a file where the folder should be: read_dir fails, and what it holds is not known)
+        s.write("saves/save-work", b"not a folder");
+        let before = fs::read(&file).unwrap();
+        let a = SaveProgressMarkArgs { slot: 0, line: line("Piece of Heart: Cliff Chest") };
+        assert_eq!(save_progress_mark(s.path(), &a).unwrap_err().code, "refused");
+        assert_eq!(fs::read(&file).unwrap(), before, "the save untouched");
+    }
+
+    #[test]
+    fn a_mark_is_refused_while_the_profiles_saves_are_held() {
         let s = Scratch::new("progress-playing");
         let file = s.write("saves/save/u/slot_00/progress.sav", progress::blank_save(&every_value(), &[]));
         let before = fs::read(&file).unwrap();
-        let playing = build_core::lock::ProfileLock::take(s.path()).unwrap().expect("the lock");
+        // (the game's run holds it from the builder's play, and the launcher's import, copy or mark holds it too)
+        let playing = build_core::lock::SaveLock::take(s.path()).unwrap().expect("the lock");
         let a = SaveProgressMarkArgs { slot: 0, line: line("Piece of Heart: Cliff Chest") };
         let e = save_progress_mark(s.path(), &a).unwrap_err();
         assert_eq!(e.code, "refused");

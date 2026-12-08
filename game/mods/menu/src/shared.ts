@@ -3,7 +3,7 @@
 import { styles } from "longshot/ui";
 import * as host from "longshot/settings-host";
 import type { SettingsHostDecl } from "longshot/settings-host";
-import { t } from "longshot/i18n";
+import { lang, t } from "longshot/i18n";
 import log from "longshot/log";
 import { laidOut } from "./view.ts";
 import type { Asking, View } from "./view.ts";
@@ -31,10 +31,10 @@ const trCache = new Map<string, string>();
 /** A page's declarations laid out with the menu's tabs and pages, in the menu's language (kept by the store with them,
  *  once a generation: one function for every reader of a page, so they share it). */
 export const lay = (decls: SettingsHostDecl[], page: string): SettingsHostDecl[] => {
-  const back = t("Back");
-  if (back !== trLocale) {
+  const cur = lang();
+  if (cur !== trLocale) {
     trCache.clear();
-    trLocale = back;
+    trLocale = cur;
   }
   return laidOut(decls, (english) => {
     let s = trCache.get(english);

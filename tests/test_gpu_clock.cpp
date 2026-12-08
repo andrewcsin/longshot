@@ -76,6 +76,7 @@ static_assert(sizeof(union drm_amdgpu_ctx) == 16, "vk_gpu_clock.cpp's Ctx");
 static_assert(offsetof(struct drm_amdgpu_ctx_in, op) == 0 && offsetof(struct drm_amdgpu_ctx_in, flags) == 4 &&
                   offsetof(struct drm_amdgpu_ctx_in, ctx_id) == 8 && offsetof(struct drm_amdgpu_ctx_in, priority) == 12,
               "vk_gpu_clock.cpp's CtxIn");
+static_assert(offsetof(union drm_amdgpu_ctx_out, alloc.ctx_id) == 0, "vk_gpu_clock.cpp's CtxOut: the context's number first");
 #define HAVE_AMDGPU_HEADER 1
 #endif
 

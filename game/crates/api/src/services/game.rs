@@ -435,12 +435,13 @@ impl GameApi for Services {
 
     fn close_message(&self, cx: &mut CallCx<'_>, options: &CloseMessageOptions) -> ApiResult<bool> {
         cx.main()?;
-        // (in play and during events: a conversation's or a cutscene's box is the one a mod most often closes)
-        if !matches!(self.game_mode(), GameMode::Play | GameMode::Movie) {
-            return Ok(false);
+        // (accepted now, made after the frame's listeners, as a write is: a later listener still sees the box up)
+        let accepted = self.message_close_allowed()
+            && game_core::call::message::shown(&mut game_core::call::OwnThread).unwrap_or(false);
+        if accepted {
+            *self.message_close.borrow_mut() = Some((cx.mod_id.clone(), options.instant.unwrap_or(false)));
         }
-        let mut own = game_core::call::OwnThread;
-        Ok(game_core::call::message::close(&mut own, options.instant.unwrap_or(false)).unwrap_or(false))
+        Ok(accepted)
     }
 
     fn message_shown(&self, cx: &mut CallCx<'_>) -> ApiResult<bool> {
@@ -450,6 +451,25 @@ impl GameApi for Services {
 }
 
 impl Services {
+    /// Whether a message box may be closed now: in play or during an event (a conversation's or a cutscene's box is
+    /// the one a mod most often closes), never while the pause menu holds the game.
+    fn message_close_allowed(&self) -> bool {
+        matches!(self.game_mode(), GameMode::Play | GameMode::Movie)
+            && !game_core::pause::types().is_some_and(|held| held & game_core::pause::MENU_TYPES != 0)
+    }
+
+    /// After the frame's listeners (beside the writes): the `closeMessage` accepted this frame, made when its mod
+    /// still runs, the game still allows it and the box is still up.
+    pub(crate) fn message_close_step(&mut self) {
+        let Some((id, instant)) = self.message_close.get_mut().take() else { return };
+        if !self.runs(&id) || !self.message_close_allowed() {
+            return;
+        }
+        if let Err(e) = game_core::call::message::close(&mut game_core::call::OwnThread, instant) {
+            host_sys::log::warn(&format!("mod runtime: {id}: closeMessage not made: {e}"));
+        }
+    }
+
     /// A mod's count taken away (it gave another, or stopped): its live effect's key, if it had one.
     fn provided_give(&self, id: &ModId) -> Option<LiveKey> {
         let mut p = self.provided.borrow_mut();

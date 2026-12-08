@@ -557,6 +557,7 @@ fn the_message_box_closes_in_play_and_events() {
 import log from "longshot/log";
 let n = 0;
 let shownAt = -1;
+let closedAt = -1;
 update.on(() => {
   const mode = state().mode;
   if (mode === "title") {
@@ -565,11 +566,20 @@ update.on(() => {
   }
   n += 1;
   if (n === 1) log.info(`none ${messageShown()} ${closeMessage()}`);
+  if (closedAt > 0 && n === closedAt + 1) {
+    log.info(`next ${messageShown()}`);
+    closedAt = -1;
+  }
   if (messageShown() && shownAt < 0) shownAt = n;
   if (shownAt > 0 && n === shownAt + 1) {
-    log.info(`up ${mode} ${messageShown()} ${closeMessage({ instant: true })} ${messageShown()}`);
+    log.info(`up ${mode} ${closeMessage({ instant: true })} ${messageShown()}`);
     shownAt = -1;
+    closedAt = n;
   }
+});
+// (a later listener of the same frame: the close is made after the frame's listeners, so it still sees the box up)
+update.on(() => {
+  if (closedAt > 0 && n === closedAt) log.info(`later ${messageShown()}`);
 });"#,
     );
     s.write(
@@ -580,14 +590,26 @@ update.on(() => {
     await game.frames(2);
     game.showText("Hey!");
     await game.frames(3);
+    // (the pause menu held, the mode still play: refused, the box stays up)
+    game.setGamePaused(true);
+    game.showText("Paused");
+    await game.frames(3);
+    game.setGamePaused(false);
+    await game.frames(3);
     game.setState({ mode: "movie" });
     game.showText("Listen!");
     await game.frames(3);
-    game.showText("Watch out!");
     game.toTitle();
     await game.frames(1);
-    const said = game.logs.map((l) => l.text).filter((t) => /^(title|none|up) /.test(t));
-    assert.deepEqual(said.slice(0, 4), ["none false false", "up play true true false", "up movie true true false", "title false"]);
+    const said = game.logs.map((l) => l.text).filter((t) => /^(title|none|up|later|next) /.test(t));
+    assert.deepEqual(said, [
+      "none false false",
+      "up play true true", "later true", "next false",
+      "up play false true", "later true", "next true",
+      "up play true true", "later true", "next false",
+      "up movie true true", "later true", "next false",
+      "title false",
+    ]);
   },
 };"#,
     );

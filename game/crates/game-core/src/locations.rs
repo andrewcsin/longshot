@@ -357,6 +357,14 @@ locations! {
     saves_managerOf = "saves.managerOf",
     /// An autosave asked of the save manager.
     saves_request = "saves.request",
+    /// The slot holding the message box's type, for a layout's cast: `[this]` the type.
+    message_boxType = "message.boxType",
+    /// The message box type's one-time static-init guard: `[this]` the guard byte, bit 0 once it has run.
+    message_boxTypeGuard = "message.boxTypeGuard",
+    /// The slot holding the message system: `[[this]]` the close's first argument.
+    message_system = "message.system",
+    /// The message box closed as `EventCloseMessageDialog` closes it: `(system, instant)`.
+    message_close = "message.close",
 }
 
 /// How many named locations there are.

@@ -202,6 +202,9 @@ pub struct Services {
     removed_features: RefCell<Vec<String>>,
     /// Preview features a fake game has ([`Services::set_previews_on`]).
     previews_on: RefCell<Vec<String>>,
+    /// A `closeMessage` accepted this frame (its mod, instant), made after the frame's listeners
+    /// ([`Services::message_close_step`]).
+    pub(crate) message_close: RefCell<Option<(ModId, bool)>>,
     disk: Arc<dyn Disk>,
 }
 
@@ -279,6 +282,7 @@ impl Services {
             saves: RefCell::default(),
             removed_features: RefCell::default(),
             previews_on: RefCell::default(),
+            message_close: RefCell::default(),
             disk: Arc::clone(&cfg.disk),
         }
     }

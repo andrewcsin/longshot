@@ -157,9 +157,12 @@ permission = "state.write"
 contexts = ["mod"]
 doc = """Closes the message box on screen as the game's own `EventCloseMessageDialog` step closes it: played out, or at \
 once. In play and during events (a conversation, a cutscene: `state().mode` `movie`), where the event's flow goes \
-on as if the player had closed the box; false elsewhere (the title, a load, the pause menu) and when no box is up."""
+on as if the player had closed the box; false elsewhere (the title, a load, the pause menu) and when no box is up, \
+and nothing is closed then. True says the close was accepted: like a write, it is made after the frame's `update` \
+listeners (when the box is still up and the game still allows it), so `messageShown` answers true until the next \
+frame."""
 params = [{ name = "options", type = "CloseMessageOptions", optional = true, doc = "Played out, or at once." }]
-returns = { type = "bool", doc = "True when a box was up and its close was started." }
+returns = { type = "bool", doc = "True when a box was up and its close was accepted." }
 
 [[function]]
 name = "messageShown"

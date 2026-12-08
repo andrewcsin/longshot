@@ -27,6 +27,16 @@ fn player_has(bit: u32) -> bool {
     game_core::player::features() & bit == bit
 }
 
+/// Where the game sets Link's controller's speed, each path of his walk, run and swim: `player.setSpeedRate` scales
+/// them all, so it is here only when every one is placed (a build placing some would leave some paths unscaled).
+const SPEED_SITES: [&str; 4] =
+    ["player.speedMove", "player.speedMoveOther", "player.speedSet", "player.speedSetComponent"];
+
+/// Whether every site of `sites` is placed, by `placed`.
+fn all_placed(sites: &[&str], placed: impl Fn(&str) -> bool) -> bool {
+    sites.iter().all(|s| placed(s))
+}
+
 fn actors_have(f: Actors) -> bool {
     game_core::actors::features().contains(f)
 }
@@ -130,10 +140,9 @@ fn sites_of(name: &str) -> &'static [&'static str] {
             &["actors.pose", "actors.poseInline", "actors.poseLoop", "actors.poseCall", "actors.poseCallOther"]
         }
         "actors.freeze" => &["actors.hold"],
-        // (Link's speed rate scales the speeds the game sets on his controller at these sites, as Movement speed does)
-        "player.setSpeedRate" | "player.clearSpeedRate" => {
-            &["player.speedMove", "player.speedMoveOther", "player.speedSet", "player.speedSetComponent"]
-        }
+        // (Link's speed rate scales the speeds the game sets on his controller at these sites, as Movement speed does:
+        //  all four are needed, `named_with` checks that; any one here only lets that check run)
+        "player.setSpeedRate" | "player.clearSpeedRate" => &SPEED_SITES,
         "actors.play" | "actors.expression" | "actors.setAnimVar" | "actors.stopAnimation" => &["actors.animate"],
         "actors.setAnimRate" | "actors.clearAnimRate" => &["actors.animAdvance"],
         "actors.setAnimationRules" | "actors.clearAnimationRules" | "actors.animated" => &["actors.animPlay"],
@@ -217,7 +226,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         }
         "player.setPosition" => player_has(game_core::player::field::PRESENT) && actors_have(Actors::WRITE_POS),
         "player.provideStat" => player_has(game_core::player::field::PIECES),
-        "player.setSpeedRate" | "player.clearSpeedRate" => player_has(game_core::player::field::PRESENT),
+        "player.setSpeedRate" | "player.clearSpeedRate" => {
+            player_has(game_core::player::field::PRESENT) && all_placed(&SPEED_SITES, game_sites::placed)
+        }
         "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
         | "world.setState" => true,
         // (the closest-point call, the manager's variable and the update's site found in this build: game_core::nav)
@@ -421,9 +432,13 @@ mod tests {
         // (Link's air peak: the reset is made at the actors' write site; the read needs none of these)
         assert_eq!(sites_of("player.resetAirPeak"), ["actors.write"]);
         assert!(sites_of("player.state.airPeakY").is_empty());
-        // (Link's speed rate: the sites where the game sets his controller's speed, Movement speed's)
-        assert_eq!(sites_of("player.setSpeedRate")[0], "player.speedMove");
-        assert_eq!(sites_of("player.clearSpeedRate").len(), 4);
+        // (Link's speed rate: the sites where the game sets his controller's speed, Movement speed's; all four needed,
+        //  a build placing some of them has the feature absent)
+        assert_eq!(sites_of("player.setSpeedRate"), SPEED_SITES);
+        assert_eq!(sites_of("player.clearSpeedRate"), SPEED_SITES);
+        assert!(all_placed(&SPEED_SITES, |_| true));
+        assert!(!all_placed(&SPEED_SITES, |s| s != "player.speedSetComponent"), "three of four placed: absent");
+        assert!(!all_placed(&SPEED_SITES, |s| s == "player.speedMove"), "one of four placed: absent");
         assert!(sites_of("actors.spawn").is_empty() && sites_of("log.info").is_empty());
         // (a blocked hit is told from the game's guard function alone, not the actors' update)
         assert_eq!(sites_of("actors.guarded"), ["actors.guard"]);

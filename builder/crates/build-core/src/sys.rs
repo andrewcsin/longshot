@@ -585,7 +585,7 @@ mod imp {
         // clang++.exe is a small driver whose compiler is a child. Without it the gate counted a running job's whole
         // need on top of the free memory, which already lacks what the job holds, and learnt no peak)
         // (the process list kept 100 ms: the gate asks for every running job at each decision)
-        tree_sum(pid, &list(pid), held)
+        tree_sum(pid, &list(pid, false), held)
     }
 
     /// [`tree_resident`] for a compiler: None when no child of `pid` is counted, even in a list read just now (the
@@ -593,7 +593,7 @@ mod imp {
     /// each process's peak committed memory, not its working set: Windows trims working sets when the memory runs
     /// low, and a peak learnt from a trimmed reading would let the gate admit too many compilers next build.
     pub(super) fn compiler_resident(pid: u32) -> Option<u64> {
-        compiler_sum(pid, &list(pid), held_peak)
+        compiler_sum(pid, &list(pid, true), held_peak)
     }
 
     /// [`tree_sum`] only when it counts a child of `pid` (one listed but ended since, or not its own, is none).
@@ -601,23 +601,32 @@ mod imp {
         tree(pid, all, held).filter(|&(_, children)| children > 0).map(|(bytes, _)| bytes)
     }
 
-    /// The process list (each pid and its parent's) for `pid`'s tree: the one kept, else one read now.
-    fn list(pid: u32) -> Vec<(u32, u32)> {
+    /// The process list (each pid and its parent's) for `pid`'s tree: the one kept, else one read now. Without the
+    /// console hosts: every compiler the builder starts has one (no window, [`tie`]), which is no compiler.
+    fn list(pid: u32, compiler: bool) -> Vec<(u32, u32)> {
         type Pairs = Option<(std::time::Instant, Vec<(u32, u32)>)>; // (when it was read; each pid and its parent's)
         static LIST: std::sync::Mutex<Pairs> = std::sync::Mutex::new(None);
         let mut list = LIST.lock().unwrap_or_else(|p| p.into_inner());
-        if !list.as_ref().is_some_and(|(at, all)| current(*at, all, pid)) {
-            let pairs = processes().into_iter().map(|(p, parent, _)| (p, parent)).collect();
+        if !list.as_ref().is_some_and(|(at, all)| current(*at, all, pid, compiler)) {
+            let pairs = processes()
+                .into_iter()
+                .filter(|(_, _, name)| !name.eq_ignore_ascii_case("conhost.exe"))
+                .map(|(p, parent, _)| (p, parent))
+                .collect();
             *list = Some((std::time::Instant::now(), pairs));
         }
         list.as_ref().map(|(_, all)| all.clone()).unwrap_or_default()
     }
 
     /// Whether a process list read at `at` (each pid and its parent's) still serves for `pid`'s tree: under 100 ms
-    /// old, and showing a child of `pid` (one that shows none may be from before the compiler or its child started:
-    /// read again, else a short compile learns the driver's few MB as its peak).
-    pub(super) fn current(at: std::time::Instant, all: &[(u32, u32)], pid: u32) -> bool {
-        at.elapsed() < std::time::Duration::from_millis(100) && all.iter().any(|&(_, parent)| parent == pid)
+    /// old, and showing `pid`; for a `compiler`'s peak, showing a child of `pid` (one that shows none may be from
+    /// before the compiler or its child started: read again, else a short compile learns the driver's few MB as its
+    /// peak). The gate's reading of what a job holds needs no child: a job with none (the shader preparation's game)
+    /// would read the list again at each of the gate's decisions, and one read before the child started counts less
+    /// held, the careful side.
+    pub(super) fn current(at: std::time::Instant, all: &[(u32, u32)], pid: u32, compiler: bool) -> bool {
+        at.elapsed() < std::time::Duration::from_millis(100)
+            && all.iter().any(|&(p, parent)| if compiler { parent == pid } else { p == pid })
     }
 
     /// What `pid` and every process under it in `all` hold, each read by `held`. None when `all` does not list
@@ -1232,9 +1241,14 @@ mod tests {
         assert_eq!(imp::compiler_sum(1, &[(1, 0), (4, 9)], held), None, "the driver without its compiler: no peak");
         assert_eq!(imp::compiler_sum(1, &[], held), None, "no list read: no peak");
         let now = Instant::now();
-        assert!(imp::current(now, &all, 1));
-        assert!(!imp::current(now, &[(1, 0)], 1), "no child shown: read again, its compiler may have started since");
-        assert!(!imp::current(now, &[], 1), "no list read: read again");
-        assert!(!imp::current(now - Duration::from_millis(200), &all, 1), "older than 100 ms");
+        assert!(imp::current(now, &all, 1, true));
+        assert!(
+            !imp::current(now, &[(1, 0)], 1, true),
+            "no child shown: read again, its compiler may have started since"
+        );
+        assert!(imp::current(now, &[(1, 0)], 1, false), "what a job with no child holds: the list kept serves");
+        assert!(!imp::current(now, &[(4, 9)], 1, false), "a list from before it started: read again");
+        assert!(!imp::current(now, &[], 1, true), "no list read: read again");
+        assert!(!imp::current(now - Duration::from_millis(200), &all, 1, false), "older than 100 ms");
     }
 }

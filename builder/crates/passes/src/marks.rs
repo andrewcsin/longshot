@@ -39,16 +39,157 @@ impl std::ops::AddAssign for MarkStats {
     }
 }
 
-/// `f` with the page marks of each group of stores shared, provably stack-derived marks dropped, and
-/// loop-invariant marks hoisted out of single-block self-loops; what it did.
+/// `f` with the page marks of each group of stores shared, provably stack-derived marks dropped (across blocks
+/// and callee-saved calls), and loop-invariant marks hoisted out of single-block self-loops; what it did.
 pub fn share_marks(f: &mut Function) -> MarkStats {
     let mut stats = MarkStats::default();
     let nb = f.block_count();
-    for b in 0..nb {
-        stats += share_in(f, BlockId(b as u32));
+    let entry_frames = compute_frame_states(f);
+    for (b, &frame) in entry_frames.iter().enumerate() {
+        stats += share_in(f, BlockId(b as u32), frame);
     }
     hoist_self_loop_marks(f, nb);
     stats
+}
+
+/// Whether instruction `i` (`Op::Mark`) belongs to a plain guest store (STR, STP, ST1..ST4, DC ZVA), as opposed
+/// to an ordered, atomic, or exclusive store which keeps its own mark.
+fn is_plain_store_mark(f: &Function, insts: &[Value], i: usize) -> bool {
+    i > 0 && matches!(f.inst(insts[i - 1]).op, Op::Store { space: Space::Guest, order: None, .. })
+}
+
+/// Inter-block stack frame state relative to function-entry SP.
+///
+/// Invariant for `Known`: `sp_cur <= sp_hi <= 0`, `sp_hi - sp_cur <= MAX_STACK_FRAME`, and any `regs[r] = Some(off)`
+/// means `X(r)` holds `entry_SP + off`.
+#[allow(clippy::large_enum_variant)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameState {
+    Unreached,
+    Known { sp_cur: i64, sp_hi: i64, regs: [Option<i64>; 31] },
+    Unknown,
+}
+
+impl FrameState {
+    fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (FrameState::Unreached, x) | (x, FrameState::Unreached) => x,
+            (FrameState::Unknown, _) | (_, FrameState::Unknown) => FrameState::Unknown,
+            (
+                FrameState::Known { sp_cur: c1, sp_hi: h1, regs: r1 },
+                FrameState::Known { sp_cur: c2, sp_hi: h2, regs: r2 },
+            ) => {
+                if c1 != c2 {
+                    return FrameState::Unknown;
+                }
+                let regs = std::array::from_fn(|r| if r1[r] == r2[r] { r1[r] } else { None });
+                FrameState::Known { sp_cur: c1, sp_hi: h1.min(h2), regs }
+            }
+        }
+    }
+}
+
+fn step_frame_block(f: &Function, b: BlockId, state: FrameState) -> FrameState {
+    let FrameState::Known { mut sp_cur, sp_hi, mut regs } = state else {
+        return state;
+    };
+    let mut vals: HashMap<Value, i64> = HashMap::new();
+    let constant = |f: &Function, v: Value| match f.inst(v).op {
+        Op::Const { ty: Type::I64, value } => Some(value as u64 as i64),
+        _ => None,
+    };
+    for &v in &f.block(b).insts {
+        match f.inst(v).op {
+            Op::Get(Loc::Sp) => {
+                vals.insert(v, sp_cur);
+            }
+            Op::Get(Loc::X(reg)) => {
+                if let Some(off) = regs[usize::from(reg)] {
+                    vals.insert(v, off);
+                }
+            }
+            Op::Bin(BinOp::Add, a, k) => {
+                if let (Some(&off), Some(k)) = (vals.get(&a), constant(f, k))
+                    && let Some(next) = off.checked_add(k)
+                {
+                    vals.insert(v, next);
+                }
+            }
+            Op::Bin(BinOp::Sub, a, k) => {
+                if let (Some(&off), Some(k)) = (vals.get(&a), constant(f, k))
+                    && let Some(next) = off.checked_sub(k)
+                {
+                    vals.insert(v, next);
+                }
+            }
+            Op::Set(Loc::Sp, val) => {
+                if let Some(&new_sp) = vals.get(&val) {
+                    if new_sp < sp_cur {
+                        if sp_hi.checked_sub(new_sp).is_some_and(|frame| frame <= MAX_STACK_FRAME) {
+                            sp_cur = new_sp;
+                        } else {
+                            return FrameState::Unknown;
+                        }
+                    } else if new_sp <= sp_hi {
+                        sp_cur = new_sp;
+                    } else {
+                        return FrameState::Unknown;
+                    }
+                } else {
+                    return FrameState::Unknown;
+                }
+            }
+            Op::Set(Loc::X(reg), val) => {
+                regs[usize::from(reg)] = vals.get(&val).copied();
+            }
+            ref op if op.is_pure() => {}
+            Op::Get(_) | Op::Set(..) | Op::Load { .. } | Op::Store { .. } | Op::Mark { .. } => {}
+            ref op if op.exposes_state() => {
+                if op.keeps_callee_saved() {
+                    regs[..19].fill(None);
+                    regs[30] = None;
+                } else {
+                    return FrameState::Unknown;
+                }
+            }
+            _ => {}
+        }
+    }
+    FrameState::Known { sp_cur, sp_hi, regs }
+}
+
+fn compute_frame_states(f: &Function) -> Vec<FrameState> {
+    let nb = f.block_count();
+    let succs = f.succs();
+    let mut in_state = vec![FrameState::Unreached; nb];
+    let mut out_state = vec![FrameState::Unreached; nb];
+    in_state[f.start.0 as usize] = FrameState::Known { sp_cur: 0, sp_hi: 0, regs: [None; 31] };
+    for &e in &f.entries {
+        if e != f.start {
+            in_state[e.0 as usize] = FrameState::Unknown;
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in 0..nb {
+            if in_state[b] == FrameState::Unreached {
+                continue;
+            }
+            let out = step_frame_block(f, BlockId(b as u32), in_state[b]);
+            if out != out_state[b] {
+                out_state[b] = out;
+                for &s in &succs[b] {
+                    let joined = in_state[s].join(out);
+                    if joined != in_state[s] {
+                        in_state[s] = joined;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    in_state
 }
 
 /// Hoist loop-invariant `Op::Mark`s out of single-block self-loops (no calls, SVCs, fences or atomics inside the loop).
@@ -125,12 +266,9 @@ fn hoist_self_loop_marks(f: &mut Function, nb: usize) {
                     }
                 }
                 Op::Mark { addr, bytes } => {
-                    let plain_store = i > 0
-                        && matches!(
-                            f.inst(insts[i - 1]).op,
-                            Op::Store { addr: a, space: Space::Guest, order: None, .. } if a == addr
-                        );
-                    if plain_store && let Some(&(r, off)) = inv.get(&addr) {
+                    if is_plain_store_mark(f, &insts, i)
+                        && let Some(&(r, off)) = inv.get(&addr)
+                    {
                         drop_idx[i] = true;
                         if seen.insert((r, off, bytes)) {
                             hoisted.push((r, off, bytes));
@@ -206,22 +344,41 @@ struct Run {
 }
 
 impl Run {
-    /// The group of `key` done, its shared mark (if it has one) placed before instruction `at`.
+    /// The group of `key` done, its shared marks (greedily clustered into `<= SPAN` windows) placed before instruction `at`.
     fn flush(&mut self, key: (u8, u32), at: usize) {
-        let Some(g) = self.groups.remove(&key) else { return };
+        let Some(mut g) = self.groups.remove(&key) else { return };
         self.stats.stores += g.marks.len();
-        let lo = g.marks.iter().map(|&(_, o, _)| o).min().expect("a group has a mark");
-        let hi = g.marks.iter().map(|&(_, o, n)| o + i64::from(n)).max().expect("a group has a mark");
-        if g.marks.len() < 2 || hi - lo > SPAN {
+        if g.marks.len() < 2 {
             return;
         }
-        for &(i, _, _) in &g.marks {
-            self.dropped[i] = true;
+        g.marks.sort_by_key(|&(_, off, bytes)| (off, bytes));
+        let mut idx = 0;
+        while idx < g.marks.len() {
+            let start = idx;
+            let lo = i128::from(g.marks[start].1);
+            let mut hi = lo + i128::from(g.marks[start].2);
+            idx += 1;
+            while idx < g.marks.len() {
+                let next_hi = i128::from(g.marks[idx].1) + i128::from(g.marks[idx].2);
+                let cand_hi = hi.max(next_hi);
+                if cand_hi - lo > i128::from(SPAN) {
+                    break;
+                }
+                hi = cand_hi;
+                idx += 1;
+            }
+            let count = idx - start;
+            if count >= 2 {
+                for &(mark_i, _, _) in &g.marks[start..idx] {
+                    self.dropped[mark_i] = true;
+                }
+                let bytes = u32::try_from(hi - lo).expect("a span of 4 KB at most");
+                let offset = i64::try_from(lo).expect("cluster offset fits i64");
+                self.before.entry(at).or_default().push(Shared { base: g.base, offset, bytes });
+                self.stats.groups += 1;
+                self.stats.grouped += count;
+            }
         }
-        let bytes = u32::try_from(hi - lo).expect("a span of 4 KB at most");
-        self.before.entry(at).or_default().push(Shared { base: g.base, offset: lo, bytes });
-        self.stats.groups += 1;
-        self.stats.grouped += g.marks.len();
     }
 
     fn flush_all(&mut self, at: usize) {
@@ -239,7 +396,7 @@ struct SpOrigin {
     offset: i64,
 }
 
-fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
+fn share_in(f: &mut Function, b: BlockId, entry_frame: FrameState) -> MarkStats {
     let insts = f.block(b).insts.clone();
     let mut run = Run {
         groups: BTreeMap::new(),
@@ -249,11 +406,16 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
     };
     let mut epoch = [0u32; 31];
     let mut origin: HashMap<Value, Origin> = HashMap::new();
+    let mut reg_origin: [Option<Origin>; 31] = [None; 31];
     let mut sp_epoch = 0u32;
-    let mut sp_cur = 0i64;
-    let mut sp_hi = 0i64;
+    let (mut sp_cur, mut sp_hi, mut sp_reg) = match entry_frame {
+        FrameState::Known { sp_cur, sp_hi, regs } => {
+            let sr = std::array::from_fn(|r| regs[r].map(|offset| SpOrigin { epoch: 0, offset }));
+            (sp_cur, sp_hi, sr)
+        }
+        FrameState::Unreached | FrameState::Unknown => (0i64, 0i64, [None; 31]),
+    };
     let mut sp_origin: HashMap<Value, SpOrigin> = HashMap::new();
-    let mut sp_reg: [Option<SpOrigin>; 31] = [None; 31];
     let mut dropped_sp = 0usize;
     let constant = |f: &Function, v: Value| match f.inst(v).op {
         Op::Const { ty: Type::I64, value } => Some(value as u64 as i64),
@@ -271,7 +433,14 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
                 {
                     sp_origin.insert(v, so);
                 }
-                origin.insert(v, Origin { reg, epoch: epoch[usize::from(reg)], base: v, offset: 0 });
+                let o = if let Some(ro) = reg_origin[usize::from(reg)] {
+                    ro
+                } else {
+                    let fresh = Origin { reg, epoch: epoch[usize::from(reg)], base: v, offset: 0 };
+                    reg_origin[usize::from(reg)] = Some(fresh);
+                    fresh
+                };
+                origin.insert(v, o);
             }
             Op::Bin(BinOp::Add, a, k) => {
                 if let (Some(so), Some(k)) = (sp_origin.get(&a).copied(), constant(f, k))
@@ -279,8 +448,10 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
                 {
                     sp_origin.insert(v, SpOrigin { epoch: so.epoch, offset });
                 }
-                if let (Some(o), Some(k)) = (origin.get(&a).copied(), constant(f, k)) {
-                    origin.insert(v, Origin { offset: o.offset.wrapping_add(k), ..o });
+                if let (Some(o), Some(k)) = (origin.get(&a).copied(), constant(f, k))
+                    && let Some(offset) = o.offset.checked_add(k)
+                {
+                    origin.insert(v, Origin { offset, ..o });
                 }
             }
             Op::Bin(BinOp::Sub, a, k) => {
@@ -289,8 +460,10 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
                 {
                     sp_origin.insert(v, SpOrigin { epoch: so.epoch, offset });
                 }
-                if let (Some(o), Some(k)) = (origin.get(&a).copied(), constant(f, k)) {
-                    origin.insert(v, Origin { offset: o.offset.wrapping_sub(k), ..o });
+                if let (Some(o), Some(k)) = (origin.get(&a).copied(), constant(f, k))
+                    && let Some(offset) = o.offset.checked_sub(k)
+                {
+                    origin.insert(v, Origin { offset, ..o });
                 }
             }
             Op::Set(Loc::Sp, val) => {
@@ -305,11 +478,12 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
                             sp_cur = 0;
                             sp_hi = 0;
                         }
-                    } else {
+                    } else if so.offset <= sp_hi {
                         sp_cur = so.offset;
-                        if sp_cur > sp_hi {
-                            sp_hi = sp_cur;
-                        }
+                    } else {
+                        sp_epoch += 1;
+                        sp_cur = 0;
+                        sp_hi = 0;
                     }
                 } else {
                     sp_epoch += 1;
@@ -318,15 +492,13 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
                 }
             }
             Op::Set(Loc::X(reg), val) => {
-                // (the register's next value: its reads from here are another group's; the old value's group goes on,
-                // its base still the value it was)
+                // (preserve Origin through constant-offset updates and copies such as post-increment `[x19], #32`)
                 epoch[usize::from(reg)] += 1;
+                reg_origin[usize::from(reg)] = origin.get(&val).copied();
                 sp_reg[usize::from(reg)] = sp_origin.get(&val).copied().filter(|so| so.epoch == sp_epoch);
             }
             Op::Mark { addr, bytes } => {
-                let plain_store = i > 0
-                    && matches!(f.inst(insts[i - 1]).op,
-                        Op::Store { addr: a, space: Space::Guest, order: None, .. } if a == addr);
+                let plain_store = is_plain_store_mark(f, &insts, i);
                 if plain_store
                     && let Some(so) = sp_origin.get(&addr).copied()
                     && so.epoch == sp_epoch
@@ -350,9 +522,23 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
             ref op if op.is_pure() => {}
             Op::Get(_) | Op::Set(..) | Op::Load { order: None, .. } | Op::Store { order: None, .. } => {}
             // (calls, SVCs, fences, atomics and exclusives end the run: its marks go before them)
-            _ => {
+            ref op => {
                 run.flush_all(i);
-                sp_reg = [None; 31];
+                reg_origin = [None; 31];
+                for e in &mut epoch {
+                    *e += 1;
+                }
+                if op.exposes_state() {
+                    if op.keeps_callee_saved() {
+                        sp_reg[..19].fill(None);
+                        sp_reg[30] = None;
+                    } else {
+                        sp_epoch += 1;
+                        sp_cur = 0;
+                        sp_hi = 0;
+                        sp_reg = [None; 31];
+                    }
+                }
             }
         }
     }

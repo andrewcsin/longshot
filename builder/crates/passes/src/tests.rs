@@ -53,11 +53,19 @@ fn stores_through_one_register_share_a_mark_over_their_span() {
 }
 
 #[test]
-fn the_register_written_between_ends_the_group() {
+fn constant_offset_update_stays_in_group_and_unknown_write_ends_it() {
+    // Known constant increment `add x0, x0, #1` keeps the run's origin: [0..8) and [9..17) coalesce to [17].
     let mut f = lowered(&[Some(STR_X1_X0), Some(ADD_X0_1), Some(STR_X2_X0_8)]);
     share_marks(&mut f);
     f.verify().unwrap();
-    assert_eq!(marks(&f), [8, 8], "{f}");
+    assert_eq!(marks(&f), [17], "{f}");
+
+    // Unknown register overwrite `mov x0, x3` (orr x0, xzr, x3) ends the group: [8, 8].
+    const MOV_X0_X3: u32 = 0xaa03_03e0;
+    let mut g = lowered(&[Some(STR_X1_X0), Some(MOV_X0_X3), Some(STR_X2_X0_8)]);
+    share_marks(&mut g);
+    g.verify().unwrap();
+    assert_eq!(marks(&g), [8, 8], "{g}");
 }
 
 #[test]
@@ -695,4 +703,87 @@ fn the_passes_keep_every_ordered_access_and_barrier_in_order() {
     assert!(plain(&f), "ldr xzr, [x1] lowers to a load\n{f}");
     simplify(&mut f);
     assert!(!plain(&f), "the passes drop a dead plain load\n{f}");
+}
+
+#[test]
+fn stp_and_post_increment_stores_coalesce_into_one_mark() {
+    const STP_X1_X2_X0: u32 = 0xa900_0801; // stp x1, x2, [x0]
+    const STP_X3_X4_X0_16: u32 = 0xa901_1003; // stp x3, x4, [x0, #16]
+    let mut f = lowered(&[Some(STP_X1_X2_X0), Some(STP_X3_X4_X0_16)]);
+    assert_eq!(marks(&f), [16, 16]);
+    share_marks(&mut f);
+    f.verify().unwrap();
+    assert_eq!(marks(&f), [32], "consecutive STP stores should share one 32-byte mark: {f}");
+
+    // Post-increment pair stores: stp q0, q1, [x0], #32 ; stp q2, q3, [x0], #32
+    const STP_Q0_Q1_X0_POST32: u32 = 0xac81_0400; // stp q0, q1, [x0], #32
+    const STP_Q2_Q3_X0_POST32: u32 = 0xac81_0c02; // stp q2, q3, [x0], #32
+    let mut g = lowered(&[Some(STP_Q0_Q1_X0_POST32), Some(STP_Q2_Q3_X0_POST32)]);
+    assert_eq!(marks(&g), [32, 32]);
+    share_marks(&mut g);
+    g.verify().unwrap();
+    assert_eq!(marks(&g), [64], "post-increment STP stores should share one 64-byte mark: {g}");
+}
+
+#[test]
+fn distant_offsets_in_one_group_pack_into_separate_4kb_clusters() {
+    const STR_X1_X0_8192: u32 = 0xf910_0001; // str x1, [x0, #8192]
+    const STR_X2_X0_8200: u32 = 0xf910_0402; // str x2, [x0, #8200]
+    let mut f = lowered(&[Some(STR_X1_X0), Some(STR_X2_X0_8), Some(STR_X1_X0_8192), Some(STR_X2_X0_8200)]);
+    share_marks(&mut f);
+    f.verify().unwrap();
+    assert_eq!(marks(&f), [16, 16], "two distant pairs should pack into two 16-byte marks: {f}");
+}
+
+#[test]
+fn inter_block_fp_and_callee_saved_stack_stores_drop_marks_across_calls() {
+    let mut f = Function::new(PC);
+    let b0 = f.start;
+    let b1 = f.add_block(PC + 32);
+    // Prologue in b0: SP -= 128; X29 = SP; X19 = SP + 32; X0 = SP + 16
+    let sp0 = f.push(b0, Op::Get(Loc::Sp));
+    let k128 = f.push(b0, Op::Const { ty: Type::I64, value: 128 });
+    let sp1 = f.push(b0, Op::Bin(BinOp::Sub, sp0, k128));
+    f.push(b0, Op::Set(Loc::Sp, sp1));
+    f.push(b0, Op::Set(Loc::X(29), sp1));
+    let k32 = f.push(b0, Op::Const { ty: Type::I64, value: 32 });
+    let x19_v = f.push(b0, Op::Bin(BinOp::Add, sp1, k32));
+    f.push(b0, Op::Set(Loc::X(19), x19_v));
+    let k16 = f.push(b0, Op::Const { ty: Type::I64, value: 16 });
+    let x0_v = f.push(b0, Op::Bin(BinOp::Add, sp1, k16));
+    f.push(b0, Op::Set(Loc::X(0), x0_v));
+    f.terminate(b0, Term::Jump(mir::Edge::new(mir::Dest::Block(b1), false)));
+
+    // In b1: guest call preserves SP, X29, X19 but clobbers X0.
+    f.push(b1, Op::Call { target: PC + 0x1000 });
+    let val = f.push(b1, Op::Get(Loc::X(1)));
+    let fp = f.push(b1, Op::Get(Loc::X(29)));
+    let k8 = f.push(b1, Op::Const { ty: Type::I64, value: 8 });
+    let fp8 = f.push(b1, Op::Bin(BinOp::Add, fp, k8));
+    f.push(b1, Op::Store { addr: fp8, value: val, space: mir::Space::Guest, order: None });
+    f.push(b1, Op::Mark { addr: fp8, bytes: 8 });
+
+    let x19 = f.push(b1, Op::Get(Loc::X(19)));
+    f.push(b1, Op::Store { addr: x19, value: val, space: mir::Space::Guest, order: None });
+    f.push(b1, Op::Mark { addr: x19, bytes: 16 });
+
+    // Caller-saved X0 after call is no longer known to be on the stack -> must KEEP its mark!
+    let x0 = f.push(b1, Op::Get(Loc::X(0)));
+    f.push(b1, Op::Store { addr: x0, value: val, space: mir::Space::Guest, order: None });
+    f.push(b1, Op::Mark { addr: x0, bytes: 8 });
+    f.terminate(b1, Term::Return);
+
+    f.verify().unwrap();
+    share_marks(&mut f);
+    f.verify().unwrap();
+    let b1_marks: Vec<u32> = f
+        .block(b1)
+        .insts
+        .iter()
+        .filter_map(|&v| match f.inst(v).op {
+            Op::Mark { bytes, .. } => Some(bytes),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(b1_marks, [8], "FP and X19 stack marks should drop across block & call, X0 must stay: {f}");
 }

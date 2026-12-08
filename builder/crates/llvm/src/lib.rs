@@ -1614,39 +1614,55 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         let (first, first_page) = (self.temp(), self.temp());
         self.line(format!("{first} = lshr i64 {a}, 12"));
         self.line(format!("{first_page} = and i64 {first}, {pages}"));
-        let (end, last, last_page) = (self.temp(), self.temp(), self.temp());
-        self.line(format!("{end} = add i64 {a}, {}", bytes - 1));
-        self.line(format!("{last} = lshr i64 {end}, 12"));
-        self.line(format!("{last_page} = and i64 {last}, {pages}"));
-        let done = if self.m.opts.mark_bitmap {
-            // (only a store that writes a page the GPU maps marks: host/mark_bitmap.c's bit per page, of its first
-            // page or its last (a shared mark may start on a CPU page and end on a GPU one))
-            let mut on = Vec::new();
-            for page in [&first_page, &last_page] {
-                let (byte_at, byte_p, byte, shift, shift8, bits, bit) =
-                    (self.temp(), self.temp(), self.temp(), self.temp(), self.temp(), self.temp(), self.temp());
-                self.line(format!("{byte_at} = lshr i64 {page}, 3"));
-                self.line(format!("{byte_p} = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 {byte_at}"));
-                self.line(format!("{byte} = load i8, ptr {byte_p}, align 1"));
-                self.line(format!("{shift} = and i64 {page}, 7"));
-                self.line(format!("{shift8} = trunc i64 {shift} to i8"));
-                self.line(format!("{bits} = lshr i8 {byte}, {shift8}"));
-                self.line(format!("{bit} = trunc i8 {bits} to i1"));
-                on.push(bit);
-            }
-            let either = self.temp();
-            self.line(format!("{either} = or i1 {}, {}", on[0], on[1]));
-            let (yes, done) = (self.fresh_label(), self.fresh_label());
-            self.line(format!("br i1 {either}, label %{yes}, label %{done}"));
-            self.label(&yes);
-            Some(done)
-        } else {
-            None
+        let emit_last_page = |w: &mut Self| -> String {
+            let (end, last, last_page) = (w.temp(), w.temp(), w.temp());
+            w.line(format!("{end} = add i64 {a}, {}", bytes - 1));
+            w.line(format!("{last} = lshr i64 {end}, 12"));
+            w.line(format!("{last_page} = and i64 {last}, {pages}"));
+            last_page
         };
-        for page in [first_page, last_page] {
-            let p = self.temp();
-            self.line(format!("{p} = getelementptr inbounds i8, ptr @a64_dirty, i64 {page}"));
-            self.line(format!("store atomic i8 1, ptr {p} release, align 1"));
+        let emit_bitmap_bit = |w: &mut Self, page: &str| -> String {
+            let (byte_at, byte_p, byte, shift, shift8, bits, bit) =
+                (w.temp(), w.temp(), w.temp(), w.temp(), w.temp(), w.temp(), w.temp());
+            w.line(format!("{byte_at} = lshr i64 {page}, 3"));
+            w.line(format!("{byte_p} = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 {byte_at}"));
+            w.line(format!("{byte} = load i8, ptr {byte_p}, align 1"));
+            w.line(format!("{shift} = and i64 {page}, 7"));
+            w.line(format!("{shift8} = trunc i64 {shift} to i8"));
+            w.line(format!("{bits} = lshr i8 {byte}, {shift8}"));
+            w.line(format!("{bit} = trunc i8 {bits} to i1"));
+            bit
+        };
+        let (done, precomputed_last) = if self.m.opts.mark_bitmap {
+            // (host/mark_bitmap.c sets the guard page (guest >> 12) - 1 before every GPU mapping, so any mark with
+            // bytes <= 4096 spans at most two adjacent pages and only needs to test first_page on the hot path;
+            // last_page is sunk into the GPU-mapped branch)
+            let (cond, pre_last) = if bytes <= 4096 {
+                (emit_bitmap_bit(self, &first_page), None)
+            } else {
+                let lp = emit_last_page(self);
+                let b0 = emit_bitmap_bit(self, &first_page);
+                let b1 = emit_bitmap_bit(self, &lp);
+                let either = self.temp();
+                self.line(format!("{either} = or i1 {b0}, {b1}"));
+                (either, Some(lp))
+            };
+            let (yes, done) = (self.fresh_label(), self.fresh_label());
+            let unlikely = self.m.unlikely();
+            self.line(format!("br i1 {cond}, label %{yes}, label %{done}, !prof {unlikely}"));
+            self.label(&yes);
+            (Some(done), pre_last)
+        } else {
+            (None, None)
+        };
+        let p0 = self.temp();
+        self.line(format!("{p0} = getelementptr inbounds i8, ptr @a64_dirty, i64 {first_page}"));
+        self.line(format!("store atomic i8 1, ptr {p0} release, align 1"));
+        if bytes > 1 {
+            let last_page = precomputed_last.unwrap_or_else(|| emit_last_page(self));
+            let p1 = self.temp();
+            self.line(format!("{p1} = getelementptr inbounds i8, ptr @a64_dirty, i64 {last_page}"));
+            self.line(format!("store atomic i8 1, ptr {p1} release, align 1"));
         }
         if let Some(done) = done {
             self.line(format!("br label %{done}"));

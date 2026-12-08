@@ -32,9 +32,14 @@ fn player_has(bit: u32) -> bool {
 const SPEED_SITES: [&str; 4] =
     ["player.speedMove", "player.speedMoveOther", "player.speedSet", "player.speedSetComponent"];
 
-/// Whether every site of `sites` is placed, by `placed`.
-fn all_placed(sites: &[&str], placed: impl Fn(&str) -> bool) -> bool {
-    sites.iter().all(|s| placed(s))
+/// Whether this build places the site `site` ([`game_sites::placed`]); a unit test may stand a placement of its own in
+/// for this thread ([`tests::with_placed`]), as no fake build places some of a feature's sites and not others.
+fn placed(site: &str) -> bool {
+    #[cfg(test)]
+    if let Some(p) = tests::PLACED.with(std::cell::Cell::get) {
+        return p(site);
+    }
+    game_sites::placed(site)
 }
 
 fn actors_have(f: Actors) -> bool {
@@ -176,7 +181,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         return false;
     }
     let sites = sites_of(name);
-    if !sites.is_empty() && !sites.iter().any(|s| game_sites::placed(s)) {
+    if !sites.is_empty() && !sites.iter().any(|s| placed(s)) {
         return false;
     }
     if let Some(own) = host_own(name) {
@@ -227,7 +232,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "player.setPosition" => player_has(game_core::player::field::PRESENT) && actors_have(Actors::WRITE_POS),
         "player.provideStat" => player_has(game_core::player::field::PIECES),
         "player.setSpeedRate" | "player.clearSpeedRate" => {
-            player_has(game_core::player::field::PRESENT) && all_placed(&SPEED_SITES, game_sites::placed)
+            player_has(game_core::player::field::PRESENT) && SPEED_SITES.iter().all(|s| placed(s))
         }
         "player.setAge" | "world" | "world.destinations" | "world.travel" | "world.states" | "world.state"
         | "world.setState" => true,
@@ -402,6 +407,38 @@ fn host_own(name: &str) -> Option<bool> {
 mod tests {
     use super::*;
 
+    /// Whether a site is placed, as a test says.
+    type Placement = fn(&str) -> bool;
+
+    thread_local! {
+        /// A placement standing in for this build's site table, on this thread ([`with_placed`]).
+        pub(super) static PLACED: std::cell::Cell<Option<Placement>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// `f` run with `placed` standing in for the build's site table on this thread.
+    fn with_placed<T>(placed: Placement, f: impl FnOnce() -> T) -> T {
+        PLACED.with(|c| c.set(Some(placed)));
+        let out = f();
+        PLACED.with(|c| c.set(None));
+        out
+    }
+
+    /// `player.setSpeedRate` and `clearSpeedRate` are here only when every site where the game sets Link's
+    /// controller's speed is placed: with three of the four (or one) the feature is absent, as some of his movement
+    /// would go unscaled; with all four it is here (Link's fields are this game's, `player::features`).
+    #[test]
+    fn links_speed_rate_needs_all_four_speed_sites() {
+        let here = |name| named(name, FeatureKind::Function, false, Drawn::default());
+        for name in ["player.setSpeedRate", "player.clearSpeedRate"] {
+            assert!(with_placed(|_| true, || here(name)), "{name}: all four placed");
+            assert!(!with_placed(|s| s != "player.speedSetComponent", || here(name)), "{name}: three of four");
+            assert!(!with_placed(|s| s == "player.speedMove", || here(name)), "{name}: one of four");
+            assert!(!with_placed(|_| false, || here(name)), "{name}: none");
+        }
+        // (Movement speed's own sites are the same four: a build placing all of them has both)
+        assert!(with_placed(|s| SPEED_SITES.contains(&s), || here("player.setSpeedRate")));
+    }
+
     #[test]
     fn the_hosts_own_services_are_always_here_and_preview_ones_absent() {
         assert_eq!(host_own("log.info"), Some(true));
@@ -436,9 +473,6 @@ mod tests {
         //  a build placing some of them has the feature absent)
         assert_eq!(sites_of("player.setSpeedRate"), SPEED_SITES);
         assert_eq!(sites_of("player.clearSpeedRate"), SPEED_SITES);
-        assert!(all_placed(&SPEED_SITES, |_| true));
-        assert!(!all_placed(&SPEED_SITES, |s| s != "player.speedSetComponent"), "three of four placed: absent");
-        assert!(!all_placed(&SPEED_SITES, |s| s == "player.speedMove"), "one of four placed: absent");
         assert!(sites_of("actors.spawn").is_empty() && sites_of("log.info").is_empty());
         // (a blocked hit is told from the game's guard function alone, not the actors' update)
         assert_eq!(sites_of("actors.guarded"), ["actors.guard"]);

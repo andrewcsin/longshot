@@ -99,7 +99,7 @@ function PowerMenu({ go }: { go: Go }) {
   };
   const options = [t("Save"), t("Restart"), t("Quit")];
   return (
-    <ChoiceBase banner name="power" style={own.banner} focusKey="@power" label={options.join(" / ")}
+    <ChoiceBase banner name="power" style={own.banner} focusKey="@power" label={t("Exit")}
       options={options} value={-1} onChange={pick} />
   );
 }

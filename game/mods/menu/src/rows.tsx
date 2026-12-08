@@ -1,7 +1,7 @@
 // A page's rows, each drawn as the game declares it (longshot/settings-host), from the store's rows
 // (longshot/settings-host/store): a line reads its own row (useRow) and is drawn again only when that row changes.
 
-import { Text, memo, styles, useMemo } from "longshot/ui";
+import { Text, memo, styles, useMemo, useState } from "longshot/ui";
 import type { StyleRef, UiNode } from "longshot/ui";
 import { Button, Checkbox, Checklist, Choice, Column, Field, Keybind, Link, Note, PickList, Progress, Row, Section, Slider,
   TextInput } from "longshot/ui/kit";
@@ -10,10 +10,10 @@ import * as host from "longshot/settings-host";
 import type { SettingsHostDecl, SettingsHostRow } from "longshot/settings-host";
 import { keptRow, useDecls, useRow, useRows, useStatus, useStatusOf } from "longshot/settings-host/store";
 import { t } from "longshot/i18n";
-import { BIND, CHOICES, FIXED_RESOLUTION_DEFAULT, RECORDING_ROWS, UPSCALER, askingOf, bindValue, countPageOf, fitHelp,
-  helpOf, isFullScaleUpscaler, micTexts, nativeUpscalerOf, ownedOf, pageKeys, pageLines, pickPage, resolutionChoices,
-  resolutionStopValues, rowState, shownOrder, snapRenderResolution, swapOf, upscalerEngine, upscalerEngines,
-  upscalerLabels, valueKeyOf, valuesOf } from "./view.ts";
+import { BIND, CHOICES, CUSTOM_OUTPUT_SIZE, FIXED_RESOLUTION_DEFAULT, RECORDING_ROWS, UPSCALER, askingOf, bindValue,
+  countPageOf, fitHelp, helpOf, isFullScaleUpscaler, micTexts, nativeUpscalerOf, ownedOf, pageKeys, pageLines, pickPage,
+  resolutionChoices, resolutionStopValues, rowState, shownOrder, snapRenderResolution, swapOf, upscalerEngine,
+  upscalerEngines, upscalerLabels, valueKeyOf, valuesOf } from "./view.ts";
 import { lay, set, settle, st, textsOf, withNote } from "./shared.ts";
 import type { Go } from "./shared.ts";
 
@@ -36,6 +36,9 @@ interface RowProps {
   readonly hasDlss?: boolean;
   /** A search led to it: its input takes the focus (true, else not given). */
   readonly focus?: true;
+  /** The Output resolution's: Custom output size's declaration, its field drawn under the row while the value is
+   *  Custom or Custom was just picked (OutputResRow). */
+  readonly custom?: SettingsHostDecl;
 }
 
 /** A press of the row: asked first when it has a question. */
@@ -106,6 +109,63 @@ function UpscalerRow({ d, s, style, focus }: RowProps) {
           set(d, d.notPickable.includes(v) && native !== null && !d.notPickable.includes(native) ? native : v);
         }} />
     </Field>
+  );
+}
+
+/** The Output resolution row: Custom first, then each picture once, the most pixels first (the game's `shownOrder`; the
+ *  entries of a picture it leaves out are `notPickable`). An entry left out that is the value stands for its picture:
+ *  the listed one of it is not shown then. Custom output size's field is drawn under it while the value is Custom, and
+ *  once Custom with no size yet (left out too, offered all the same) is picked: its field takes the focus, to type one.
+ *  (Here, not by the game's hideWhen: only the menu knows Custom was just picked.) */
+function OutputResRow({ d, s, style, focus, custom }: RowProps) {
+  // (Custom picked with no size: while the value it was picked at stays, a size made or another chosen ends it)
+  const [askedAt, setAskedAt] = useState<number | null>(null);
+  const asked = askedAt === s.value;
+  const help = helpOf(d, s);
+  const disabled = s.fixed || s.locked !== "";
+  // (Custom: the order's first, there once the game lists its sizes)
+  const order = d.shownOrder ?? [];
+  const customValue = order.length > 0 ? order[0] : undefined;
+  const listed = valuesOf(d, CHOICES, s.value) ?? [];
+  const all = customValue !== undefined && !listed.includes(customValue) ? [...listed, customValue] : listed;
+  const allTexts = textsOf(d, all);
+  const mine = allTexts[all.indexOf(s.value)];
+  const left = d.notPickable.includes(s.value) && s.value !== customValue;
+  const keep = all.map((v, i) => !left || v === s.value || allTexts[i] !== mine);
+  const values = all.filter((_, i) => keep[i]);
+  const texts = allTexts.filter((_, i) => keep[i]);
+  const shown = shownOrder(d, values);
+  const index = Math.max(shown.indexOf(asked && customValue !== undefined ? customValue : s.value), 0);
+  const isCustom = customValue !== undefined && s.value === customValue;
+  const cs = useRow(custom?.key ?? d.key);
+  return (
+    <>
+      <Field label={d.label} style={style}>
+        <Choice label={d.label} focusKey={d.key} autoFocus={focus} help={help} disabled={disabled}
+          options={shownOrder(d, values, texts)} value={index} onReset={() => set(d, d.default)}
+          onChange={(i) => {
+            const v = shown[i];
+            if (v === undefined)
+              return;
+            // (Custom with no size: its field asks for one; nothing set yet)
+            if (v === customValue && d.notPickable.includes(v)) {
+              setAskedAt(s.value);
+              return;
+            }
+            setAskedAt(null);
+            if (v !== s.value)
+              set(d, v);
+          }} />
+      </Field>
+      {custom && cs && (asked || isCustom) ? (
+        <Field label={custom.label}>
+          <TextInput label={custom.label} focusKey={custom.key} autoFocus={asked && !isCustom ? true : undefined}
+            help={helpOf(custom, cs)} disabled={disabled || cs.fixed || cs.locked !== ""}
+            value={isCustom ? cs.text : ""} placeholder={t("None")}
+            onSubmit={(text) => settle(custom.key, host.putText(custom.key, text))} />
+        </Field>
+      ) : null}
+    </>
   );
 }
 
@@ -248,7 +308,7 @@ function SettingLineOf(props: RowProps): UiNode {
         }} />;
     case "choice": {
       const RowComp = props.hasDlss && d.key === "resolution" && d.lo === 0 && d.hi === 9 ? ResolutionRow
-        : d.key === "dlss" && d.lo === 0 ? UpscalerRow : ChoiceRow;
+        : d.key === "dlss" && d.lo === 0 ? UpscalerRow : d.key === OUTPUT_RES ? OutputResRow : ChoiceRow;
       if (d.verb) {
         // (a choice a press acts on: its verb a row of its own under it)
         return (
@@ -447,11 +507,14 @@ function NoRecordings({ d }: { d: SettingsHostDecl }) {
   );
 }
 
+/** The Output resolution: its line draws Custom output size's field (OutputResRow). */
+const OUTPUT_RES = "output_res";
+
 /** A row's line: its row (useRow), drawn again only when that row changed or its declaration did. */
-function RowLineOf({ d, go, bind, hasDlss, focus }: { d: SettingsHostDecl; go: Go; bind?: "keys" | "pad";
-  hasDlss?: boolean; focus?: true }): UiNode {
+function RowLineOf({ d, go, bind, hasDlss, focus, custom }: { d: SettingsHostDecl; go: Go; bind?: "keys" | "pad";
+  hasDlss?: boolean; focus?: true; custom?: SettingsHostDecl }): UiNode {
   const s = rowState(d, useRow(d.key));
-  return s ? <SettingLine d={d} s={s} go={go} bind={bind} hasDlss={hasDlss} focus={focus} /> : null;
+  return s ? <SettingLine d={d} s={s} go={go} bind={bind} hasDlss={hasDlss} focus={focus} custom={custom} /> : null;
 }
 const RowLine = memo(RowLineOf);
 
@@ -503,7 +566,8 @@ function PageRowsOf({ decls, page, go, bind, target }: { decls: readonly Setting
     wanted ||= focus === true && section !== null;
     const line = key === "microphone_level" ? <MicLine key={key} d={l.row} />
       : key === "no_recordings" ? <NoRecordings key={key} d={l.row} />
-      : <RowLine key={key} d={l.row} go={go} bind={bind} hasDlss={hasDlss} focus={focus} />;
+      : <RowLine key={key} d={l.row} go={go} bind={bind} hasDlss={hasDlss} focus={focus}
+        custom={key === OUTPUT_RES ? decls.find((x) => x.key === CUSTOM_OUTPUT_SIZE) : undefined} />;
     (section ?? out).push(line);
   }
   flush();

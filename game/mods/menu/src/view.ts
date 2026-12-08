@@ -866,6 +866,10 @@ export function rowState(d: SettingsHostDecl, s: SettingsHostRow | null): Settin
   return null;
 }
 
+/** Custom output size: drawn by the Output resolution's row, under it, while that is Custom or Custom was just picked
+ *  (rows.tsx OutputResRow), never as a line of its own. */
+export const CUSTOM_OUTPUT_SIZE = "custom_output_size";
+
 /** A page's lines in order: a section (its heading) once it has a row shown, then each row shown. */
 export type Line = { readonly heading: SettingsHostDecl } | { readonly row: SettingsHostDecl; readonly state: SettingsHostRow };
 
@@ -882,7 +886,7 @@ export function pageLines(decls: readonly SettingsHostDecl[], page: string,
       pending = d;
       continue;
     }
-    if (d.kind === "tab" || d.kind === "page" || picked.has(d.key))
+    if (d.kind === "tab" || d.kind === "page" || picked.has(d.key) || d.key === CUSTOM_OUTPUT_SIZE)
       continue;
     const s = rowState(d, stateOf(d.key));
     if (!s || !s.shown)

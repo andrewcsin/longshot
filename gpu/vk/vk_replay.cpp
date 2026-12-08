@@ -30,7 +30,6 @@
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
-#include <utility>
 
 #include "vk_rt.h"
 #include "vk_temporal.h"
@@ -8441,11 +8440,17 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
     presenter.copy_done_at = 0;
     presenter.gate_value = gate;   // (the present gate: present_gate_arm, presenter_loop signals it)
     presenter.game_at = present_shown_at;   // (do_present's, on this thread: the game's present of this frame)
-    // (the game's wait in its present: the render thread's job's; without Threaded rendering this is the game's own thread,
-    // and its wait at present_image's drain for the present before, that present's pacing included, is its wait: the pacer
-    // lets go on it. Taken once: a present handed over without that drain, frame generation's present_commit, gets 0)
-    presenter.game_wait = async_on() ? present_shown_wait : std::exchange(present_drain_wait, 0);
     presenter.pace_period = pace_cap_period();
+    // (the game's wait in its present: the render thread's job's; without Threaded rendering this is the game's own thread,
+    // and its wait at present_image's drain for the present before (that present's pacing included) is its wait where it
+    // missed its cap: present_pace.h own_thread_wait. The pacer lets go on it)
+    if (async_on()) {
+        presenter.game_wait = present_shown_wait;
+    } else {
+        static int64_t game_last = 0;   // (the game's present handed over before, under presenter.mu; 0 not known)
+        presenter.game_wait = present_pace::own_thread_wait(present_drain_wait, present_shown_at, game_last, presenter.pace_period);
+        game_last = present_shown_at;
+    }
     presenter.wait_back = present_wait_back(trial.generation != 0);
     presenter.cv.notify_all();
 }

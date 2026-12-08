@@ -178,12 +178,21 @@ def check_source():
     in_order("DrmStart::open", opened, "::open(node_path, O_RDWR | O_CLOEXEC)", "fd < 0", "fstat(fd, &st) != 0",
              "!S_ISCHR(st.st_mode)", "st.st_rdev != makedev((unsigned)props.renderMajor, (unsigned)props.renderMinor)",
              "fd >= 0", "::close(fd);", "return -1;", "return fd;")
+    if squash(opened).count("close(") != 1:   # (the node's file closed only where it is not the node: the start asks on it)
+        raise SystemExit("DrmStart::open: closes the file other than when it is not the node")
     # (each request's answer heeded: a refusal answers false, before the answer that it was made)
-    in_order("DrmStart::context", body(drm, "bool context(int fd, uint32_t& id) const {"), "a.in.op = kOpAllocCtx;",
-             "ioctl(fd, kIoctlAmdgpuCtx, &a) != 0", "return false;", "id = a.out.alloc.ctx_id;", "return true;")
-    in_order("DrmStart::state", body(drm, "static bool state(int fd, uint32_t id, unsigned pstate) {"),
-             "a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = pstate;", "ioctl(fd, kIoctlAmdgpuCtx, &a) != 0",
-             "return false;", "return true;")
+    context = body(drm, "bool context(int fd, uint32_t& id) const {")
+    in_order("DrmStart::context", context, "a.in.op = kOpAllocCtx;",
+             "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0)", "return false;", "id = a.out.alloc.ctx_id;", "return true;")
+    state = body(drm, "static bool state(int fd, uint32_t id, unsigned pstate) {")
+    in_order("DrmStart::state", state, "a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = pstate;",
+             "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0)", "return false;", "return true;")
+    for where, code in (("DrmStart::context", context), ("DrmStart::state", state)):
+        if "close(" in squash(code):   # (a refusal answers false and the start closes the file, once)
+            raise SystemExit(where + ": closes the file the start goes on asking on")
+    # (the level read again after the start's request, from the level's path: the log says what the driver took)
+    need("DrmStart::held", body(drm, "void held(const gpu_clock::Choice& c, const char* level) const {"),
+         ["read_line(path, now, sizeof now);"])
     need("DrmStart::close", body(drm, "static void close(int fd) {"), ["::close(fd);"])
     need("DrmStart::adapt", body(drm, "void adapt(int fd, uint32_t id, unsigned pstate) const {"),
          ["adapt_start(fd, id, path, pstate);"])
@@ -211,7 +220,7 @@ def check_source():
                        "return read_line(path.data(), out, n);"])
     asks = body(io, "bool set(unsigned state) {")
     in_order("DrmIo::set", asks, "q.in.op = kOpSetStablePstate, q.in.ctx_id = id, q.in.flags = state;",
-             "ioctl(fd, kIoctlAmdgpuCtx, &q) == 0", "return true;", "err = errno;", "return false;")
+             "if (ioctl(fd, kIoctlAmdgpuCtx, &q) == 0)", "return true;", "err = errno;", "return false;")
     # (the descriptor as the ioctl's argument alone: start's, 0 among them, is valid; nothing in set() decides on it)
     if len(re.findall(r"\bfd\b", asks)) != 1:
         raise SystemExit("DrmIo::set: the descriptor used other than as the ioctl's: " + asks)

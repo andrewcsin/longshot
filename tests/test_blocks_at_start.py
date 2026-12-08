@@ -116,7 +116,7 @@ uint64_t texture_pool_kept{};
 uint64_t image_block() { return 128ull << 20; }
 const char* compact_env;
 const char* prealloc_env;   // (RX_VK_IMAGE_PREALLOC's text: the image_prealloc_blocks setting is it plus one)
-const char* block_env;   // (RX_VK_IMAGE_BLOCK_MB's text: the image_block_mb setting, which image_block() above returns when set)
+const char* block_env;   // (RX_VK_IMAGE_BLOCK_MB's text: the image_block_mb setting; image_block() above stands for it at 128)
 struct { int image_prealloc_blocks, image_block_mb; } settings;
 const auto& settings_start() {
     settings.image_prealloc_blocks = prealloc_env ? std::atoi(prealloc_env) + 1 : 0;
@@ -175,6 +175,8 @@ int main(int argc, char** argv) {
         CHECK(sampled->info.memoryTypeIndex == 7 && sampled->info.blockSize == image_block());
         // (the images' pool, compacted: the scratch images and DLSS's in blocks of 8 MB, unless image_block_mb is set)
         CHECK(utility->info.blockSize == (compact && !block_set ? 8ull << 20 : image_block()));
+        // (and only beside those 8 MB blocks does create_image give a bigger image a memory object of its own)
+        CHECK(image_pool_small == (compact && !block_set));
         // (RX_VK_MEMORY_PRIORITY: no pool is left at VMA's zero, the lowest. The textures' own pool is under the rest with
         // the switch on; the images' pool, the textures' too with RX_VK_COMPACT=0, stays where the driver puts memory)
         CHECK(utility->info.priority == 0.5f);

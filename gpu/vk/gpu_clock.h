@@ -116,18 +116,23 @@ inline bool looked_at(const Facts& f) {
 /// Forest -5.8 %; Deck OLED, 15 W, 3 pairs each, 2026-12-05). The sign is the time the game waits for the GPU (WaitSpan:
 /// nvnSyncWait's and the frame limiter's waits, overlapping waits once, and the frame limiter's that hands the wait back
 /// after a part of it too; with the recorder thread, the Deck's Auto, they hold its waits for work not yet recorded too, as
-/// they did when measured), as a share of the time (measured as the host's "GPU waits in 5 s" line sums them: at the standard state
-/// Kokiri Forest's were 14.4-15.4 %, Hyrule Field's 6.3-7.1 % and Market's 5.5-5.9 %; RECHECK). At the peak the scenes overlap
-/// (Kokiri 7.4-8.0 %, Hyrule 5.5-8.0 %), so the peak cannot tell when the standard would do: it is left now and then for a
-/// try of the standard, held longer after each try that came straight back. A tick about every half second (step), the
-/// times in ns from any one clock, and the waits' running total. Each tick counts alike in its look, however late it came,
-/// and its share only up to kTickCap: a burst of waits (a load, a hitch) of up to a second, wherever it falls, does not move
-/// the clock in a steady scene whose own share is under 8.3 % (it caps at most two ticks of one look and one of the next:
-/// Hyrule Field's 7.1 % gives 11.05 % and 9.1 %; a wait counts in the tick it ends in, so right under that line one
-/// that ends just past a tick can tip it). A longer burst, or one over an uneven share, may: the peak for its hold, as by
-/// default (30 s; up to 240 s during a try after a scene that waited for the GPU). A wait counts whole in the tick it ends
-/// in: a frame that waits for the GPU in many short waits (Kokiri Forest: ~18 of ~4 ms a tick) is seen as it is; one wait
-/// longer than a tick, a frame under 2 fps, is capped to a tick's 15 %
+/// they did when measured), as a share of the time. At the standard state, 2026-12-05, as the host's "GPU waits in 5 s"
+/// line sums them: Kokiri Forest 14.4-15.4 %, Hyrule Field 6.3-7.1 %, Market 5.5-5.9 %. Rechecked 2026-12-08 with this
+/// signal on main efa57d9d (one run a scene and the runs of #3487's comment 116156; no wait began while another was
+/// under way, so the span was the sum): the looks that moved to the peak read Kokiri Forest 10.3-14.0 % and Hyrule
+/// Field 10.1-14.3 %, and Market 3.4-6.6 % a 5 s piece, at the standard throughout. Hyrule Field now waits for the GPU
+/// as Kokiri Forest does: the peak, with tries of the standard (the standard held there, 2026-12-07: -2.6 % fps, better
+/// lows). At the peak the scenes overlap (Kokiri 7.4-8.0 %, Hyrule 5.5-8.0 %), so the peak cannot tell when the
+/// standard would do: it is left now and then for a try of the standard, held longer after each try that came straight
+/// back. A tick about every half second (step), the times in ns from any one clock, and the waits' running total. Each
+/// tick counts alike in its look, however late it came, and its share only up to kTickCap: a burst of waits (a load, a
+/// hitch) of up to a second, wherever it falls, does not move the clock in a steady scene whose own share is under 8.3
+/// % (it caps at most two ticks of one look and one of the next: a scene at 7.1 %, Hyrule Field's on 2026-12-05, gives
+/// 11.05 % and 9.1 %; a wait counts in the tick it ends in, so right under that line one that ends just past a tick can
+/// tip it). A longer burst, or one over an uneven share, may: the peak for its hold, as by default (30 s; up to 240 s
+/// during a try after a scene that waited for the GPU). A wait counts whole in the tick it ends in: a frame that waits
+/// for the GPU in many short waits (Kokiri Forest: ~18 of ~4 ms a tick) is seen as it is; one wait longer than a tick,
+/// a frame under 2 fps, is capped to a tick's 15 %
 struct Adapt {
     static constexpr int64_t kSettleNs = 500'000'000;        // (after a change: not looked at, the frames in flight)
     static constexpr int kLookTicks = 4;                     // (one look: this many ticks, about 2 s)

@@ -518,7 +518,7 @@ int main() {
         }
         expect(busy.first(gpu_clock::PEAK) == 5'500'000'000, "adaptive: a long tick's waits count whole, up to the cap");
     }
-    {   // (a second of 60 % waits over a scene's 8.3 %, the most Adapt's comment says it holds for (Hyrule Field's is 7.1 %),
+    {   // (a second of 60 % waits over a scene's 8.3 %, the most Adapt's comment says it holds for (Hyrule Field's was 7.1 % on 2026-12-05),
         // wherever it falls within the ticks: every 50 ms of offset)
         bool held = true;
         for (int64_t off = -500'000'000; off < 1'000'000'000; off += 50'000'000) {   // (from 19.5 s: either side of a look's end)

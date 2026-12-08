@@ -1392,7 +1392,8 @@ void hos_display_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_
     ReleaseSRWLockExclusive(&pop_lock);
     if (to && !PostMessageW(to, WM_APP + 18, 0, 0)) {
         /* (not posted, its thread's queue full: no paint will clear fresh, so it is cleared here and the next picture
-           posts again; none was on its way, as fresh was clear before this one) */
+           posts again; none was on its way, as fresh was clear before this one. This picture is not painted: the
+           window keeps the one before until the next comes) */
         AcquireSRWLockExclusive(&pop_lock);
         Pop *p = pop_of_window(to);
         if (p) p->fresh = 0;
@@ -1412,6 +1413,27 @@ static const uint8_t *pop_take(Pop *p, uint32_t *pw, uint32_t *ph) {
     return p->spare;
 }
 
+/* (its window's thread) the DIB a picture of pw x ph is premultiplied into, kept while its size holds and made again,
+   the old one deleted, when the size changed (a larger picture never goes into a smaller DIB); NULL when it could not
+   be made, tried again at the next picture */
+static uint8_t *pop_dib(Pop *p, HDC mem, uint32_t pw, uint32_t ph) {
+    if (p->dib && p->dw == pw && p->dh == ph) {
+        GdiFlush();   /* (GDI done with it before it is written again) */
+        return (uint8_t *)p->dib_bits;
+    }
+    if (p->dib) DeleteObject(p->dib);
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = (LONG)pw, bi.bmiHeader.biHeight = -(LONG)ph;   /* (top-down) */
+    bi.bmiHeader.biPlanes = 1, bi.bmiHeader.biBitCount = 32, bi.bmiHeader.biCompression = BI_RGB;
+    p->dib_bits = NULL;
+    p->dib = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &p->dib_bits, NULL, 0);
+    if (p->dib && !p->dib_bits) DeleteObject(p->dib), p->dib = NULL;
+    p->dw = p->dib ? pw : 0, p->dh = p->dib ? ph : 0;
+    return p->dib ? (uint8_t *)p->dib_bits : NULL;
+}
+
 /* (its window's thread) the newest picture put on the layered window, which takes its size; shown the first time */
 static void pop_paint(HWND w) {
     uint32_t pw = 0, ph = 0;
@@ -1427,31 +1449,18 @@ static void pop_paint(HWND w) {
     pic = pop_take(p, &pw, &ph);
     ReleaseSRWLockExclusive(&pop_lock);
     /* (spare, the DIB and shown are this thread's alone: popouts_sync, which frees them, runs on it too) */
-    if (pic) {
-        if (!p->dib || p->dw != pw || p->dh != ph) {   /* (made again only when its size changed) */
-            if (p->dib) DeleteObject(p->dib);
-            BITMAPINFO bi;
-            memset(&bi, 0, sizeof bi);
-            bi.bmiHeader.biSize = sizeof bi.bmiHeader;
-            bi.bmiHeader.biWidth = (LONG)pw, bi.bmiHeader.biHeight = -(LONG)ph;   /* (top-down) */
-            bi.bmiHeader.biPlanes = 1, bi.bmiHeader.biBitCount = 32, bi.bmiHeader.biCompression = BI_RGB;
-            p->dib_bits = NULL;
-            p->dib = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &p->dib_bits, NULL, 0);
-            p->dw = p->dib && p->dib_bits ? pw : 0, p->dh = p->dib && p->dib_bits ? ph : 0;
+    uint8_t *d = pic ? pop_dib(p, mem, pw, ph) : NULL;
+    if (d) {
+        /* (premultiplied as Windows takes it: no colour above its alpha, which an sRGB image's encoding can leave at an
+           edge's partly covered pixels) */
+        const uint8_t *s = pic;
+        for (size_t i = 0, n = (size_t)pw * ph; i < n; i++, s += 4, d += 4) {
+            const uint8_t a = s[3];
+            d[0] = s[0] < a ? s[0] : a, d[1] = s[1] < a ? s[1] : a, d[2] = s[2] < a ? s[2] : a, d[3] = a;
         }
-        if (p->dib && p->dib_bits) {
-            /* (premultiplied as Windows takes it: no colour above its alpha, which an sRGB image's encoding can leave at
-               an edge's partly covered pixels) */
-            const uint8_t *s = pic;
-            uint8_t *d = (uint8_t *)p->dib_bits;
-            for (size_t i = 0, n = (size_t)pw * ph; i < n; i++, s += 4, d += 4) {
-                const uint8_t a = s[3];
-                d[0] = s[0] < a ? s[0] : a, d[1] = s[1] < a ? s[1] : a, d[2] = s[2] < a ? s[2] : a, d[3] = a;
-            }
-            bmp = p->dib;
-            first = !p->shown;
-            p->shown = 1;
-        }
+        bmp = p->dib;
+        first = !p->shown;
+        p->shown = 1;
     }
     if (bmp) {
         HGDIOBJ old = SelectObject(mem, bmp);

@@ -247,7 +247,10 @@ def check_popouts(c, cxx, tmp):
     c.true("host/display.c: a pop-out's picture is swapped out under the lock and premultiplied after it is let go "
            "(a present handing the next picture never waits for the per-pixel loop)",
            "pic = pop_take(p, &pw, &ph);" in held and "for (size_t i = 0" not in held
-           and "const uint8_t *s = pic;" in paint and "free(p->pix), free(p->spare);" in win)
+           and "const uint8_t *s = pic;" in paint and "pop_dib(p, mem, pw, ph)" in paint)
+    sync = block(win, "static void popouts_sync(void) {")
+    c.true("host/display.c: a closed pop-out frees both its buffers and deletes its DIB",
+           "free(p->pix), free(p->spare);" in sync and "if (p->dib) DeleteObject(p->dib);" in sync)
     c.true("host/display.c: a pop-out window's close hides it and tells UI, never ends the game",
            "p->close = 1" in proc and "hos_window_closed_exit" not in proc)
     # (a text field in a pop-out takes Ctrl+V and Shift+Insert as the game window's does: the clipboard's first line)

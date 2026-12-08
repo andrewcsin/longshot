@@ -54,13 +54,42 @@ pub fn action(live: i32) -> (i32, bool) {
 
 /// The action the game took at Link's update, for a recording (0 none).
 pub fn action_taken(action: i32) {
+    action_taken_at(action, None);
+}
+
+/// [`action_taken`], with the teleport's own arrival (a mod's entrance: its map and start position) when it had one.
+pub fn action_taken_at(action: i32, arrival: Option<(&str, &str)>) {
     #[cfg(not(feature = "fake"))]
-    // SAFETY: a value call.
-    unsafe {
-        crate::ffi::hos_input_movie_action_taken(action);
+    {
+        let own = arrival.and_then(|(m, a)| Some((std::ffi::CString::new(m).ok()?, std::ffi::CString::new(a).ok()?)));
+        let (m, a) = own.as_ref().map_or((std::ptr::null(), std::ptr::null()), |(m, a)| (m.as_ptr(), a.as_ptr()));
+        // SAFETY: m and a are null or NUL-terminated strings that outlive the call.
+        unsafe {
+            crate::ffi::hos_input_movie_action_taken_at(action, m, a);
+        }
     }
     #[cfg(feature = "fake")]
-    let _ = action;
+    let _ = (action, arrival);
+}
+
+/// The arrival recorded with the action [`action`] gave last (a playback's teleport to a mod's entrance): its map and
+/// start position, once; `None` for none.
+#[must_use]
+pub fn action_entrance() -> Option<(String, String)> {
+    #[cfg(not(feature = "fake"))]
+    {
+        let (mut m, mut a) = ([0u8; 64], [0u8; 128]);
+        // SAFETY: both buffers are locals of the sizes given.
+        let has = unsafe {
+            crate::ffi::hos_input_movie_action_entrance(m.as_mut_ptr().cast(), 64, a.as_mut_ptr().cast(), 128)
+        };
+        let text = |b: &[u8]| String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]).into_owned();
+        (has != 0).then(|| (text(&m), text(&a)))
+    }
+    #[cfg(feature = "fake")]
+    {
+        None
+    }
 }
 
 /// Link's position after his update, recorded as a mark or held to the recording's: where to put him back, when a

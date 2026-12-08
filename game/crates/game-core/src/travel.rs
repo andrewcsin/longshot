@@ -49,6 +49,9 @@ pub struct Arrival {
 /// the start position (`NextStartPos`) and the event that plays on arrival (`BootEventName`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entrance {
+    /// The map the start position and event are named in (the asker's): a teleport that goes to another map (the
+    /// other age's, Link's age known only when it is sent) is refused, [`Refusal::EntranceElsewhere`].
+    pub map: String,
     /// The start position in the map; `None`, the destination's.
     pub start: Option<String>,
     /// The event that plays on arrival; `None`, the destination's, or none with a start position of the asker's
@@ -380,6 +383,9 @@ pub enum Refusal {
     /// No destination of that number.
     #[error("no such destination")]
     NoSuchDestination,
+    /// The asker's entrance is named in another map than the one Link's age goes to (the map it goes to).
+    #[error("the entrance is another map's: Link's age goes to {0}")]
+    EntranceElsewhere(&'static str),
     /// The last request is less than 8 s old.
     #[error("another teleport is still in progress (one every 8 s)")]
     InProgress,
@@ -416,7 +422,8 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// A stable number for the refusal: 1 no such destination ... 12 a recording plays.
+    /// A stable number for the refusal: 1 no such destination ... 12 a recording plays, 13 an entrance
+    /// of another map.
     #[must_use]
     pub fn code(&self) -> u32 {
         match self {
@@ -432,6 +439,7 @@ impl Refusal {
             Refusal::AgeUnknown => 10,
             Refusal::AgeNotWritten => 11,
             Refusal::RecordingPlays => 12,
+            Refusal::EntranceElsewhere(_) => 13,
         }
     }
 }
@@ -538,6 +546,8 @@ struct Teleport {
     pending: Option<&'static str>,
     /// The last request is an age switch's the game answered 0, and has not taken yet.
     age_wait: Option<AgeWait>,
+    /// The arrival the last request sent was given (a mod's entrance), which the follow-up sends again with it.
+    arrive: Option<Entrance>,
 }
 
 /// What Link's update keeps for travel: the teleport's state, the guest memory of its strings, and the refreshes'
@@ -546,8 +556,6 @@ struct Teleport {
 #[derive(Debug)]
 pub struct Traveller {
     last: Teleport,
-    /// The arrival of the teleport being made, when its asker gave one (kept for the request sent again).
-    arrive: Option<Entrance>,
     /// The request's strings (guest memory that stays): 0 until first needed.
     strings: u64,
     inventory_next: i64,
@@ -580,8 +588,8 @@ impl Traveller {
                 resent: false,
                 pending: None,
                 age_wait: None,
+                arrive: None,
             },
-            arrive: None,
             strings: 0,
             inventory_next: 0,
             probed: false,
@@ -609,17 +617,18 @@ impl Traveller {
         index: usize,
         arrive: Option<Entrance>,
     ) -> Result<Sent, Refusal> {
-        self.arrive = arrive;
-        self.teleport_as(g, actor, index, None)
+        self.teleport_as(g, actor, index, None, arrive)
     }
 
-    /// [`teleport`](Self::teleport), to the map of the age `child` says, or of Link's own when `None`.
+    /// [`teleport`](Self::teleport), to the map of the age `child` says, or of Link's own when `None`, arriving at
+    /// `arrive` when given. The arrival is kept with the request only once it is sent (the follow-up sends it again).
     fn teleport_as(
         &mut self,
         g: &mut GuestCtx<'_>,
         actor: u64,
         index: usize,
         child: Option<bool>,
+        arrive: Option<Entrance>,
     ) -> Result<Sent, Refusal> {
         let d = DESTINATIONS.get(index).ok_or(Refusal::NoSuchDestination)?;
         let now = host_sys::time::now_ns();
@@ -650,6 +659,13 @@ impl Traveller {
             log::info(&format!("cheats: teleport {index} has no {age} map"));
             return Err(if child { Refusal::NoChildMap } else { Refusal::NoAdultMap });
         };
+        // (an entrance is its own map's: Link's age, known now, may go to the other age's map of the destination)
+        if let Some(e) = &arrive
+            && e.map != to.map
+        {
+            log::info(&format!("cheats: teleport to {} refused: the entrance is {}'s", to.map, e.map));
+            return Err(Refusal::EntranceElsewhere(to.map));
+        }
 
         // The event reads its string arguments after this request returns, so they live in memory that stays.
         if self.strings == 0 {
@@ -662,7 +678,7 @@ impl Traveller {
         let _ = mem::write_bytes(strings, 0, &[0u8; layout::STRINGS_SIZE as usize]);
         let _ = mem::write_bytes(strings, 0, &with_nul(to.map));
         // (owned: the log at the end says what was sent)
-        let (start, boot) = match &self.arrive {
+        let (start, boot) = match &arrive {
             Some(e) => {
                 let start = e.start.as_deref().unwrap_or(to.start);
                 let fallback = if e.start.is_some() { "" } else { to.boot };
@@ -673,7 +689,7 @@ impl Traveller {
         if start.len() > ENTRANCE_NAME_MAX || boot.len() > ENTRANCE_NAME_MAX {
             return Err(Refusal::NoSuchDestination);
         }
-        if self.arrive.is_some() {
+        if arrive.is_some() {
             log::info(&format!("cheats: teleport to {} at the asker's entrance \"{start}\" (event \"{boot}\")", to.map));
         }
         let _ = mem::write_bytes(strings, layout::STRINGS_START_AT, &with_nul(&start));
@@ -738,6 +754,7 @@ impl Traveller {
         self.last.pending = ok.then_some(to.map);
         self.last.answer = answer;
         self.last.age_wait = None;
+        self.last.arrive = arrive;
         log::info(&format!(
             "cheats: teleport {age} to {} at {} (boot {}, event {event}, starter {}): request {}, result {answer:#x}",
             to.map,
@@ -774,8 +791,8 @@ impl Traveller {
             if child { "child" } else { "adult" },
             if child { "adult" } else { "child" },
         ));
-        self.arrive = None; // (an age switch arrives where the destination does)
-        let sent = self.teleport_as(g, actor, target, Some(!child)).inspect_err(|_| {
+        // (an age switch arrives where the destination does)
+        let sent = self.teleport_as(g, actor, target, Some(!child), None).inspect_err(|_| {
             log::info("cheats: age toggle not made, the map change was not requested");
         })?;
         if sent.accepted {
@@ -842,7 +859,9 @@ impl Traveller {
             self.last.requested_at = 0;
             let destination = self.last.destination;
             let wait = self.last.age_wait.take();
-            let sent = self.teleport_as(g, actor, destination, wait.map(|w| w.child));
+            // (the same request: its own arrival with it)
+            let arrive = self.last.arrive.take();
+            let sent = self.teleport_as(g, actor, destination, wait.map(|w| w.child), arrive);
             self.last.resent = true; // (teleport set it for a new request: this one is the same)
             match sent {
                 Ok(sent) if sent.accepted => {
@@ -1088,10 +1107,11 @@ fn event_arg(arg: u64, name: &str, value: EventArg) -> bool {
 pub struct Ticket(pub i32);
 
 /// What was asked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ask {
-    /// A teleport to the destination of that number.
-    Teleport(usize),
+    /// A teleport to the destination of that number, arriving where its asker said when given (moved out with the
+    /// ask when Link's update takes it).
+    Teleport(usize, Option<Entrance>),
     /// The age switch, to the adult (`true`) or the child. The age wanted is checked when it is taken (the asker's
     /// sample of Link's age can be old): Link already that age, nothing is done.
     Age {
@@ -1205,25 +1225,10 @@ pub fn ask_teleport(index: usize) -> Option<Ticket> {
     ask_teleport_at(index, None)
 }
 
-/// The arrival a teleport's asker gave, by its ask's ticket ([`ask_teleport_at`]).
-static ARRIVAL: Mutex<Option<(Ticket, Entrance)>> = Mutex::new(None);
-
-/// [`ask_teleport`], arriving at `arrive` when given (`world.travel`'s entrance) instead of the destination's.
+/// [`ask_teleport`], arriving at `arrive` when given (`world.travel`'s entrance) instead of the destination's: the
+/// entrance goes with the ask, so a later ask cannot take it from one taken.
 pub fn ask_teleport_at(index: usize, arrive: Option<Entrance>) -> Option<Ticket> {
-    if index >= DESTINATIONS.len() {
-        return None;
-    }
-    // (held over the ask, so Link's update, taking it, finds its arrival: the taker locks the queue, then this)
-    let mut arrival = lock(&ARRIVAL);
-    let t = ask(Ask::Teleport(index));
-    *arrival = arrive.map(|e| (t, e));
-    Some(t)
-}
-
-/// The arrival given with the ask `t`, taken (once).
-pub(crate) fn arrival_of(t: Ticket) -> Option<Entrance> {
-    let mut arrival = lock(&ARRIVAL);
-    if arrival.as_ref().is_some_and(|(at, _)| *at == t) { arrival.take().map(|(_, e)| e) } else { None }
+    (index < DESTINATIONS.len()).then(|| ask(Ask::Teleport(index, arrive)))
 }
 
 /// Asks for the age switch to the adult (`true`) or the child (`hos_game_age_ask`), as a teleport is asked.
@@ -2002,14 +2007,14 @@ mod tests {
     #[test]
     fn the_queue_keeps_one_ask_and_its_outcome() {
         let mut q = BridgeQueue::new();
-        let first = q.ask(Ask::Teleport(2));
+        let first = q.ask(Ask::Teleport(2, None));
         let second = q.ask(Ask::Age { adult: true });
         assert_eq!(q.state(first), TicketState::Gone, "replaced by a later ask");
         assert_eq!(q.state(second), TicketState::Waiting);
         assert_eq!(q.take(), Some((second, Ask::Age { adult: true })));
         assert_eq!(q.take(), None);
         assert_eq!(q.state(second), TicketState::Waiting, "being taken");
-        let third = q.ask(Ask::Teleport(5));
+        let third = q.ask(Ask::Teleport(5, None));
         q.finish(second, Outcome::AlreadyThatAge);
         assert_eq!(q.state(second), TicketState::Done(Outcome::AlreadyThatAge));
         q.cancel(third);
@@ -2382,19 +2387,52 @@ mod tests {
     }
 
     #[test]
-    fn a_travels_own_entrance_goes_with_its_ask_and_only_its_ask() {
-        // (the one test of this binary that asks of the shared queue)
-        let at = || Entrance { start: Some("ClearJabuJabu".into()), boot: None };
-        let t = ask_teleport_at(0, Some(at())).expect("a ticket");
-        assert_eq!(arrival_of(Ticket(t.0.wrapping_add(7))), None, "another ask's ticket finds none");
-        assert_eq!(arrival_of(t), Some(at()), "its ask finds it");
-        assert_eq!(arrival_of(t), None, "taken once");
-        let plain = ask_teleport(0).expect("a ticket");
-        assert_eq!(arrival_of(plain), None, "a plain teleport arrives where the destination does");
-        let _ = ask_teleport_at(0, Some(at())).expect("a ticket");
-        let later = ask_teleport(0).expect("a ticket");
-        assert_eq!(arrival_of(later), None, "a later ask replaces an entrance not taken yet");
-        assert_eq!(ask_teleport_at(DESTINATIONS.len(), Some(at())), None, "no such destination");
-        cancel(later);
+    fn a_taken_asks_entrance_stays_its_own() {
+        let at = Entrance { map: "JabuJabu".into(), start: Some("ClearJabuJabu".into()), boot: None };
+        let mut q = BridgeQueue::new();
+        let a = q.ask(Ask::Teleport(0, Some(at.clone())));
+        let taken = q.take().expect("taken");
+        // (another ask while A is being made: A keeps its entrance, moved out with it)
+        let b = q.ask(Ask::Teleport(0, None));
+        assert_eq!(taken, (a, Ask::Teleport(0, Some(at.clone()))));
+        assert_eq!(q.take(), Some((b, Ask::Teleport(0, None))), "a plain teleport arrives where the destination does");
+        // (a later ask replaces one not taken yet, its entrance with it)
+        let _ = q.ask(Ask::Teleport(0, Some(at)));
+        let c = q.ask(Ask::Teleport(1, None));
+        assert_eq!(q.take(), Some((c, Ask::Teleport(1, None))));
+        assert_eq!(ask_teleport_at(DESTINATIONS.len(), None), None, "no such destination");
+    }
+
+    #[test]
+    fn a_named_travels_resend_keeps_its_entrance_after_a_refused_call() {
+        let game = AgeGame::new(true, false, true);
+        // (answered 0 and nothing reserved: the follow-up sends the request again)
+        game.answer.set(0);
+        let mut t = Traveller::new();
+        let d = DESTINATIONS.iter().position(|d| d.arrival(true).is_some()).expect("a child destination");
+        let to = DESTINATIONS[d].arrival(true).expect("its map");
+        let at = Entrance { map: to.map.into(), start: Some("ClearJabuJabu".into()), boot: None };
+        let sent = |t: &Traveller| {
+            let text = |off: u64| {
+                let b = fake::read(t.strings + off, 64);
+                String::from_utf8_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(64)]).into_owned()
+            };
+            (text(layout::STRINGS_START_AT), text(layout::STRINGS_BOOT_AT))
+        };
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[31] = AgeGame::SP;
+        assert!(t.teleport_at(&mut GuestCtx::new(&mut raw), 0, d, Some(at.clone())).is_ok());
+        assert_eq!(sent(&t), ("ClearJabuJabu".to_owned(), String::new()), "the entrance, and no event");
+        // (a plain teleport and an age switch within the 8 s guard: refused, the first request's entrance kept)
+        assert_eq!(t.teleport(&mut GuestCtx::new(&mut raw), 0, d), Err(Refusal::InProgress));
+        assert_eq!(game.switch(&mut t), Err(Refusal::InProgress));
+        game.follow(&mut t);
+        assert_eq!(game.requests.get(), 2, "sent again");
+        assert_eq!(sent(&t), ("ClearJabuJabu".to_owned(), String::new()), "sent again at its own entrance");
+        // (an entrance named in another map than the one Link's age goes to: refused at the send, naming that map)
+        fake::advance(TELEPORT_GAP_NS);
+        let other = Entrance { map: "SomewhereElse".into(), ..at };
+        assert_eq!(t.teleport_at(&mut GuestCtx::new(&mut raw), 0, d, Some(other)), Err(Refusal::EntranceElsewhere(to.map)));
+        assert_eq!(game.requests.get(), 2, "nothing sent");
     }
 }

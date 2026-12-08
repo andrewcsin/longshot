@@ -130,6 +130,8 @@ typedef struct {
     int32_t opt_rec[MOVIE_OPTIONS];     /* (recording: the options last written) */
     uint32_t opt_rec_have;
     uint32_t actions_given, actions_dropped;
+    /* (the arrival of the action given last, empty for none: hos_input_movie_action_entrance) */
+    char given_map[MOVIE_ENTRANCE_MAP], given_at[MOVIE_ENTRANCE_AT];
     /* (a playback started at run time, before its start: Link taken to the recording's age and map first, through the
        Debug tab's age switch and teleport (movie_prep_step); prep 1 while that goes on) */
     int prep, want_child, want_dest, prep_tries, prep_step, prep_ticket;   /* (prep_step: 1 the age switch, 2 the teleport) */
@@ -764,21 +766,46 @@ int hos_input_movie_action(int live, int *dropped) {
             S.actions_dropped++, *dropped = 1;
         }
         const MovieAction *a = S.held ? NULL : movie_tape_action(&S.tape, movie_hook_frame());
-        if (a) r = a->a, S.actions_given++;
+        S.given_map[0] = S.given_at[0] = 0;
+        if (a) {
+            r = a->a, S.actions_given++;
+            memcpy(S.given_map, a->map, sizeof S.given_map), memcpy(S.given_at, a->at, sizeof S.given_at);
+        }
     }
     ReleaseSRWLockExclusive(&movie_lock);
     return r;
 }
 
-/* (after the Debug tools acted: the action the game took, recorded; 0 none) */
-void hos_input_movie_action_taken(int a) {
-    if (!a || !__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;
+/* The arrival recorded with the action hos_input_movie_action gave last (a teleport to a mod's entrance): 1 with its
+   map and start position, taken (once); 0 for none, or when nothing plays. */
+int hos_input_movie_action_entrance(char *map, int map_cap, char *at, int at_cap) {
+    if (movie_mode_now() != MOVIE_PLAY || map_cap <= 0 || at_cap <= 0) return 0;
     AcquireSRWLockExclusive(&movie_lock);
-    if (S.rec && movie_on() && !S.held) {
-        char line[96];
-        movie_write(line, movie_action_line(line, sizeof line, movie_hook_frame(), a));
+    const int has = S.given_map[0] && S.given_at[0];
+    if (has) {
+        snprintf(map, (size_t)map_cap, "%s", S.given_map), snprintf(at, (size_t)at_cap, "%s", S.given_at);
+        S.given_map[0] = S.given_at[0] = 0;
     }
     ReleaseSRWLockExclusive(&movie_lock);
+    return has;
+}
+
+/* (after the Debug tools acted: the action the game took, recorded with its own arrival when it had one (map and at
+   both given); 0 none) */
+void hos_input_movie_action_taken_at(int a, const char *map, const char *at) {
+    if (!a || !__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;
+    const int own = map && at && map[0] && at[0] && strlen(map) < MOVIE_ENTRANCE_MAP && strlen(at) < MOVIE_ENTRANCE_AT;
+    AcquireSRWLockExclusive(&movie_lock);
+    if (S.rec && movie_on() && !S.held) {
+        char line[96 + MOVIE_ENTRANCE_MAP + MOVIE_ENTRANCE_AT];
+        const uint32_t f = movie_hook_frame();
+        movie_write(line, own ? movie_action_line_at(line, sizeof line, f, a, map, at) : movie_action_line(line, sizeof line, f, a));
+    }
+    ReleaseSRWLockExclusive(&movie_lock);
+}
+
+void hos_input_movie_action_taken(int a) {
+    hos_input_movie_action_taken_at(a, NULL, NULL);
 }
 
 /* (under movie_lock, started: Link's first update after a load, gap frames without one) */

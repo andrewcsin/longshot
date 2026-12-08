@@ -593,14 +593,15 @@ impl WorldApi for Services {
     }
 
     fn travel(&self, cx: &mut CallCx<'_>, map: &str, options: &TravelOptions, promise: Promise) -> ApiResult<()> {
-        // (a name the request's strings hold: up to 127 bytes, printable ASCII, as the game's own names are)
+        // (a name the request's strings hold: 1 to 127 letters, digits, _ - or ., as the game's own names are; nothing an
+        // input recording's line would have to escape)
         let name = |what: &str, v: &Option<String>| -> ApiResult<Option<String>> {
             let Some(v) = v else { return Ok(None) };
             let max = game_core::travel::ENTRANCE_NAME_MAX;
-            if v.is_empty() || v.len() > max || !v.bytes().all(|b| b.is_ascii_graphic()) {
+            if v.is_empty() || v.len() > max || !v.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)) {
                 let shown: String = v.chars().take(80).collect();
                 return Err(ApiError::argument(format!(
-                    "a travel's {what} is a name of 1 to {max} letters, digits or marks, given {shown:?}"
+                    "a travel's {what} is a name of 1 to {max} ASCII letters, digits, _ - or ., given {shown:?}"
                 )));
             }
             Ok(Some(v.clone()))
@@ -627,8 +628,9 @@ impl WorldApi for Services {
                 format!("{shown:?} is no destination's map (world.destinations() lists them)"),
             ));
         };
+        // (the entrance is the named map's: checked again when the travel is sent, Link's age known then)
         let arrive = (entrance.is_some() || event.is_some())
-            .then_some(game_core::travel::Entrance { start: entrance, boot: event });
+            .then(|| game_core::travel::Entrance { map: map.to_owned(), start: entrance, boot: event });
         // A travel goes to the map of Link's age. An entrance or event is the named map's own: in the other age's map
         // it may not be there, and an arrival event that is not there never plays, so the screen stays black after the
         // load. Such a travel is refused (done false), not sent.

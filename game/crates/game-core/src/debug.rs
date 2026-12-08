@@ -458,6 +458,8 @@ impl Tools {
         // its asker)
         let mut bridge: Option<Ticket> = None;
         let mut bridge_adult: Option<bool> = None;
+        // (a teleport's own arrival, a mod's entrance: moved out with its ask)
+        let mut arrive: Option<travel::Entrance> = None;
         if code == 0
             && let Some((ticket, ask)) = travel::take()
         {
@@ -467,7 +469,10 @@ impl Tools {
                     code = AGE_ACTION;
                     bridge_adult = Some(adult);
                 }
-                Ask::Teleport(i) => code = Action::Teleport(i).code(),
+                Ask::Teleport(i, at) => {
+                    code = Action::Teleport(i).code();
+                    arrive = at;
+                }
             }
         }
         // (issue 1113) an input recording's playback gives the recording's actions at their frame and takes none of
@@ -477,6 +482,11 @@ impl Tools {
         code = given;
         if dropped && let Some(t) = bridge.take() {
             travel::finish(t, Outcome::Refused(Refusal::RecordingPlays));
+            arrive = None;
+        }
+        // (a playback's teleport: the arrival recorded with it, as the live one was)
+        if let Some((map, start)) = host_sys::movie::action_entrance() {
+            arrive = Some(travel::Entrance { map, start: Some(start), boot: None });
         }
         if code != live {
             bridge_adult = None; // (the recording's age switch: a switch, as it was taken)
@@ -510,8 +520,7 @@ impl Tools {
                 }
             }
             Some(Action::Teleport(i)) => {
-                let arrive = bridge.and_then(travel::arrival_of);
-                let r = self.travel.teleport_at(g, actor, i, arrive);
+                let r = self.travel.teleport_at(g, actor, i, arrive.clone());
                 if let Some(t) = bridge {
                     travel::finish(t, Outcome::of(r));
                 }
@@ -520,7 +529,12 @@ impl Tools {
             Some(Action::SetHour(h)) => set_time(g, h),
             Some(Action::Mark | Action::Return) | None => {}
         }
-        host_sys::movie::action_taken(taken); // (recording: the action at its frame)
+        // (recording: the action at its frame, a teleport with its own arrival when it had one)
+        let own = match (action, &arrive) {
+            (Some(Action::Teleport(_)), Some(travel::Entrance { map, start: Some(start), .. })) => Some((map.as_str(), start.as_str())),
+            _ => None,
+        };
+        host_sys::movie::action_taken_at(taken, own);
         let marking = action == Some(Action::Mark);
         let returning_asked = action == Some(Action::Return);
         if flying || marking || returning_asked {

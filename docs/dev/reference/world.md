@@ -214,22 +214,25 @@ The world step (each frame after `update`, before the Promises settle) settles e
 map, why }` once sent (with `why` when the event manager did not take it), not done when refused, replaced by a later
 travel, or not taken within 1,800 frames (30 s at 60: Link was not in play). Link arrives at the map's first entrance.
 
-A travel with `{ entrance, event }` (`game_core::travel::ask_teleport_at`) sends the same request with its own
-`NextStartPos` and `BootEventName` (each up to 127 bytes, the request's strings' room): the arrival rides beside the
-queue's ask, by its ticket, and the teleport keeps it for the request sent again. An entrance without an event plays
-none (the destination's event belongs to its own start position); an event alone keeps the destination's start. In
-the game (kokiri-start): `HyruleField_Child` at `FindCuccoStartPos` arrives 276 m from the destination's
+A travel with `{ entrance }` (`game_core::travel::ask_teleport_at`) sends the same request with its own `NextStartPos`
+(up to 127 bytes, the request's strings' room; letters, digits, `_ - .`): the arrival (`Entrance`: the map it is named
+in, the start, the event) is part of the queue's ask and moves out with it when Link's update takes it, and the
+teleport keeps it with the request once sent, for the follow-up's resend. The teleport refuses an entrance whose map is
+not the one Link's age goes to (`Refusal::EntranceElsewhere`, checked at the send, as his age may not be known at the
+ask). An input recording keeps it on the teleport's action line (`"map"`, `"at"`; a line without them is a plain
+teleport) and a playback sends it again. An entrance without an event plays none (the destination's event belongs to
+its own start position). In the game (kokiri-start): `HyruleField_Child` at `FindCuccoStartPos` arrives 276 m from the destination's
 `HyruleField_FrontOfLostWoodBridge`; a start position the map lacks is answered 0 by the event manager, twice (the
 request sent again), with nothing reserved, and Link stays; `KokiriForest_WarpFromInsideTheDekuTree` at
 `WarpFromDekuTree` played nothing (no movie frame), the arrival's own event `Dm_SY_BancChangeArrive` replaced.
 
-The destination is the map of Link's age, so `KokiriForest_Child` asked for by the adult went to `KokiriForest_Adult`
-with the child map's event; it never played there (`teleport check: ... event playing 0`) and the screen stayed black
+*Earlier experiments (historical: an `event` is refused now, below).* The destination is the map of Link's age, so
+`KokiriForest_Child` asked for by the adult went to `KokiriForest_Adult` with the child map's event; it never played
+there (`teleport check: ... event playing 0`) and the screen stayed black
 after the load (a playtest, 2026-12-07). `world.travel` (`api` `services::world`) therefore refuses an entrance or event
-with the other age's map before asking (`done: false`, `why` naming his age's map); a plain travel still takes either
-name.
+with the other age's map (`done: false`, `why` naming his age's map); a plain travel still takes either name.
 
-**`event` is refused for now** (`done: false`, `why`). No mod-chosen arrival event has started through the teleport:
+**`event` is refused for now** (`done: false`, `why`, the whole travel: nothing is asked). No mod-chosen arrival event has started through the teleport:
 not `Dm_Kokiri_0175` (adult, `WarpFromForestTemple`), not `KokiriForest_WarpFromInsideTheDekuTree`, not even
 `Dm_Kokiri_0170` at `WarpFromDekuTree_2`, the pair the game's own map change uses (game-tests `travel-event-ok`,
 2026-12-07). The map loads, no event plays, the map change's fade is never undone, and the event manager answers 0 to

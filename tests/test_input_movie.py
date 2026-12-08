@@ -608,7 +608,14 @@ int main(int argc, char **argv) {
             const int live = fr == action_at + (scramble ? 3 : 0) ? 1005 : 0;
             const int act = hos_input_movie_action(live, &dropped);
             if (act || dropped) printf("ACTION %d %d %d\n", fr, act, dropped);
-            hos_input_movie_action_taken(act);
+            {   /* (ACTIONMAP=<map>:<at>: the action taken is a teleport to a mod's entrance, recorded with it) */
+                char em[64] = {0}, ea[128] = {0};
+                if (hos_input_movie_action_entrance(em, sizeof em, ea, sizeof ea)) printf("ENTRANCE %d %s %s\n", fr, em, ea);
+                const char *am = getenv("ACTIONMAP");
+                char m2[64] = {0}, a2[128] = {0};
+                if (am && act == 1005 && sscanf(am, "%63[^:]:%127s", m2, a2) == 2) hos_input_movie_action_taken_at(act, m2, a2);
+                else hos_input_movie_action_taken(act);
+            }
             for (int call = 0; call < calls; call++)
                 if (hos_input_movie_link(pos, to)) {
                     printf("SNAP %d %g\n", fr, (double)to[0]);
@@ -667,7 +674,10 @@ def wiring():
                         ("void hos_input_movie_menu(int kind, uint64_t screen, uint64_t button, const char *key) {",
                          "if (!__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;"),
                         ("int hos_input_movie_action(int live, int *dropped) {", "*dropped = 0;"),
-                        ("void hos_input_movie_action_taken(int a) {", "if (!a || !__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;"),
+                        ("void hos_input_movie_action_taken_at(int a, const char *map, const char *at) {",
+                         "if (!a || !__atomic_load_n(&S.rec, __ATOMIC_RELAXED)) return;"),
+                        ("int hos_input_movie_action_entrance(char *map, int map_cap, char *at, int at_cap) {",
+                         "if (movie_mode_now() != MOVIE_PLAY || map_cap <= 0 || at_cap <= 0) return 0;"),
                         ("int hos_input_movie_link(const float pos[3], float to[3]) {", "if (movie_mode_now() == MOVIE_OFF) return 0;")):
         body = block(movie_c, head).split("\n")
         check(len(body) > 1 and body[1].strip().startswith(first), "%s does not return at once with neither switch set" % head)
@@ -708,8 +718,8 @@ def wiring():
                  "HOS_INPUT_SAVE"):
         check("SW(%s," % name in table, "no switch row for " + name)
     # (the Debug tools: the action the game takes goes through the recording before it is taken, and is recorded after)
-    asked, taken = debug.find("let (given, dropped) = host_sys::movie::action(live);"), debug.find("host_sys::movie::action_taken(taken);")
-    check(0 <= asked < debug.find("self.travel.teleport(g, actor, i)") < taken,
+    asked, taken = debug.find("let (given, dropped) = host_sys::movie::action(live);"), debug.find("host_sys::movie::action_taken_at(taken, own);")
+    check(0 <= asked < debug.find("host_sys::movie::action_entrance()") < debug.find("self.travel.teleport_at(g, actor, i,") < taken,
           "the Debug tools' action does not go through the recording before it is taken, or is not recorded after")
     backend = (ROOT / "host" / "rx_backend.c").read_text(encoding="utf-8")
     check("hos_input_movie_option" not in backend and "int rx_option(" not in backend,
@@ -733,14 +743,14 @@ def run(exe, env_extra, frames=150):
     env = dict(os.environ)
     for k in ("HOS_INPUT_RECORD", "HOS_INPUT_PLAY", "HOS_INPUT_FROM", "DRIFT", "SCRAMBLE", "FAKE_REALTIME", "MENUSCREEN", "TWOREADS",
               "LINKMID", "EXTRA", "VIEWDRIFT", "HOS_INPUT_SYNC", "HOS_INPUT_SYNC_MAX", "INDRIFT", "MENUREFUSE", "EXTRAHOOKS",
-              "SKIPHOOKS", "LOAD", "ACTIONAT", "CLOCKSTEP", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNROUTE", "HOS_INPUT_ROUTE",
+              "SKIPHOOKS", "LOAD", "ACTIONAT", "ACTIONMAP", "CLOCKSTEP", "FAKEOPT", "FAKEMAP", "RUNREC", "RUNPLAY", "RUNROUTE", "HOS_INPUT_ROUTE",
               "HOS_INPUT_SAVE"):
         env.pop(k, None)
     env.update(env_extra)
     r = subprocess.run([str(exe), str(frames)], text=True, capture_output=True, env=env, timeout=60)
     check(r.returncode == 0, "fixture failed:\n" + r.stdout + r.stderr)
     out = {"READ": {}, "GYRO": {}, "CAM": {}, "MENU": [], "READ2": {}, "VIEW": {}, "SNAP": {}, "COUNTS": {}, "OPT": {},
-           "ACTION": {}, "RECSTART": {}, "PLAYSTART": {}, "TELEPORT": {}}
+           "ACTION": {}, "RECSTART": {}, "PLAYSTART": {}, "TELEPORT": {}, "ENTRANCE": {}}
     logs = []
     for ln in r.stdout.splitlines():
         kind, _, rest = ln.partition(" ")
@@ -961,6 +971,19 @@ def glue(cc, tmp):
     check([(e["f"], e["id"], e["v"]) for e in mine if e.get("cmd") == "option"] == opts,
           "a recorded replay's rows: %s" % [(e["f"], e["id"], e["v"]) for e in mine if e.get("cmd") == "option"])
     print("PASS: Debug tools actions given at their frame, the player's not taken; the settings the recording's while it plays")
+
+    # a teleport to a mod's entrance: recorded with its map and start, given back with them on replay; a plain recording's
+    # teleport (the one above) gives none
+    named = tmp / "acts-named.jsonl"
+    run(exe, {"HOS_INPUT_RECORD": str(named), "ACTIONAT": "50", "ACTIONMAP": "spot04:Entrance_3"}, 150)
+    lines = [json.loads(ln) for ln in named.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    check([e for e in lines if e.get("cmd") == "action"] == [{"f": 29, "cmd": "action", "a": 1005, "map": "spot04", "at": "Entrance_3"}],
+          "the named action line: %s" % [e for e in lines if e.get("cmd") == "action"])
+    got, _ = run(exe, {"HOS_INPUT_PLAY": str(named), "SCRAMBLE": "1"}, 170)
+    check(got["ENTRANCE"] == {50: ["spot04", "Entrance_3"]}, "the replay's entrance: %s" % got["ENTRANCE"])
+    got, _ = run(exe, {"HOS_INPUT_PLAY": str(acts), "SCRAMBLE": "1"}, 170)
+    check(got["ENTRANCE"] == {} and got["ACTION"].get(50) == ["1005", "0"], "a plain recording's replay: %s %s" % (got["ENTRANCE"], got["ACTION"]))
+    print("PASS: a teleport to a mod's entrance recorded and replayed with it; a plain one with none")
 
     # a load (a teleport): Link not updated on frames 60-79 of the recording. A replay whose load takes 30 frames waits at
     # the anchor and goes on from it; one whose load takes 12 jumps to it. Either way the pads after the load are the

@@ -172,10 +172,10 @@ fn no_enum(name: &str) -> ApiError {
     ApiError::new(ErrorClass::UnknownName, format!("no Enum flag named {name:?} in this game (its GameDataList)"))
 }
 
-/// A number flag of that name: `Ok(Some)` its value, `Ok(None)` none, `Err` the game's flags are not made yet.
 /// The hash of the save caption's place, `game.state().savedPlace`'s flag.
 static CAPTION_PLACE: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| flag_hash("CaptionData.LocationName"));
 
+/// A number flag of that name: `Ok(Some)` its value, `Ok(None)` none, `Err` the game's flags are not made yet.
 fn flag_value(hash: u32) -> Result<Option<i64>, ()> {
     game_core::watch::flag_value(hash).map_err(|_| ())
 }

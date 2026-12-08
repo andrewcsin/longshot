@@ -90,7 +90,8 @@ let asked = false;
 /** Follows `names` (the catalogue's flags the game has: one it has not would have the whole list refused) with
  *  flagsChanged: one call a frame at most, with those that changed, the lines worked out again then */
 function watch(names: string[]): void {
-  if (!has("game.flagsChanged") || names.length === 0)
+  // (without items.checked a placement's done key changes unsignalled: every read stays a whole one)
+  if (!has("game.flagsChanged") || !has("items.checked") || names.length === 0)
     return;
   try {
     flagsChanged.on((e) => {

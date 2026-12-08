@@ -527,7 +527,7 @@ SW(RX_VK_LOG_WB_SKIPS, diag, bool, "no logging", "Logs the written bindings left
 SW(RX_VK_LOG_WRITEBACK, diag, bool, "off", "Logs programs binding written storage buffers of 8 MB or more, and the pools written back the most.")
 SW(RX_VK_LOG_WRITTEN, diag, bool, "off", "Logs every storage buffer range a program writes, once each, 300 at most.")
 SW(RX_VK_LOWER_SKIP, diag, string, "empty: none skipped", "Comma list of program key prefixes left unlowered, as if they did not lower, for a bisection.")
-SW(RX_VK_LOW_SPEC, attempt, bool, "off", "Opt-in low-VRAM profile: first run starts on preset 1 without upscale filter, no staging blocks kept, no capture copy helpers.")
+SW(RX_VK_LOW_SPEC, attempt, bool, "off", "Opt-in low-VRAM profile: first run starts on preset 1 without upscale filter, no staging blocks or capture hash vectors kept, no capture copy helpers.")
 SW(RX_VK_MARKERS_V205, attempt, bool, "off: markers avoid the registers the current lowering reserves", "Lowering picks marker registers as v2.0.5 did, avoiding only the native high registers: an A/B for the AMD stripes report.")
 SW(RX_VK_MEMORY_PRIORITY, attempt, string, "off: VK_EXT_memory_priority is not asked for, so all memory has the driver's 0.5", "1 gives the render targets' memory priority 1 and the sampled textures' pool 0.25 (<targets>,<textures> sets those two, for a test).")
 SW(RX_VK_MEM_CHECK, diag, bool, "off: one test of the flag at each hook", "Checks the memory sync's rules (captures, mirror syncs, GPU writes, the generation counter): breaks are counted and the first of each kind logged, with a summary line every 600 submits; a mirror sync over the GPU's writes is judged by the page's bytes (docs/dev/reference/architecture.md, The memory check).")

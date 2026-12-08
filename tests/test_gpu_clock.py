@@ -68,7 +68,7 @@ def flat(text):
     """Code as squash gives it, a block of one statement read as that statement (`{return false;}` as `return false;`)"""
     code, done = squash(text), None
     while code != done:
-        done, code = code, re.sub(r"\{([^{};\"']*;)\}", r"\1", code)
+        done, code = code, re.sub(r"\{((?:[^{};\"']|" + LITERAL.pattern + r")*;)\}", r"\1", code)
     return code
 
 
@@ -108,10 +108,10 @@ def then_only(where, text, cond, stmt):
 
 
 def log_then(where, text, cond, stmt):
-    """cond in text, its block a log line and then stmt, nothing else (no other statement, no condition inside it)"""
+    """cond in text, its block log lines and then stmt, nothing else (no other statement, no condition inside it)"""
     block = body(text, cond + " {")
-    code = squash(LITERAL.sub('""', block[block.index("{"):]))
-    if not (code.startswith("{logf(") and code.endswith(";" + squash(stmt) + "}") and code.count(";") == 2):
+    code = block[block.index("{"):]
+    if not (squash(code).startswith("{logf(") and squash(drop_log_lines(LITERAL.sub('""', code))) == "{" + squash(stmt) + "}"):
         raise SystemExit(where + ": " + cond + " no longer a log line and " + stmt + ", alone: " + block)
 
 
@@ -142,9 +142,9 @@ def shape(text):
             depth += (ch in "([{") - (ch in ")]}")
             top.append(ch if depth == 0 or ch in "([{" and depth == 1 else " ")
         named += len(re.findall(r"(?:\bbool\s+|,\s*)\w+\s*=(?!=)", "".join(top)))
-    words = re.findall(r"\b(?:if|else|switch|case|default|for|while|do|goto|return|and|or|not|bitand|bitor|xor|and_eq|or_eq|"
-                       r"xor_eq|try|catch|throw|break|continue|close)\b", code)
-    ops = re.findall(r"&&|\|\||\|=|&=|\^=|\+=|-=|\*=|/=|<<=|>>=|\+\+|--|!(?!=)|\?", code)
+    words = re.findall(r"\b(?:if|else|switch|case|default|for|while|do|goto|return|and|or|not|not_eq|bitand|bitor|xor|and_eq|"
+                       r"or_eq|xor_eq|try|catch|throw|break|continue|close|true|false|nullptr)\b", code)
+    ops = re.findall(r"&&|\|\||\|=|&=|\^=|\+=|-=|\*=|/=|<<=|>>=|\+\+|--|==|!=|<=|>=|!|\?", code)
     return (code.count(";") - sum(c.count(";") for c in conds), len(re.findall(one, code)) - named,
             dict(sorted(Counter(words).items())), dict(sorted(Counter(ops).items())))
 
@@ -258,10 +258,10 @@ def check_source():
         raise SystemExit("DrmStart::open: a check of the node joined to another by &&")
     # (each request's answer heeded: a refusal answers false, before the answer that it was made)
     context = body(drm, "bool context(int fd, uint32_t& id) const {")
-    in_order("DrmStart::context", context, "a.in.op = kOpAllocCtx;",
+    in_order("DrmStart::context", context, "Ctx a{};", "a.in.op = kOpAllocCtx;",
              "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0)", "return false;", "id = a.out.alloc.ctx_id;", "return true;")
     state = body(drm, "static bool state(int fd, uint32_t id, unsigned pstate) {")
-    in_order("DrmStart::state", state, "a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = pstate;",
+    in_order("DrmStart::state", state, "Ctx a{};", "a.in.op = kOpSetStablePstate, a.in.ctx_id = id, a.in.flags = pstate;",
              "if (ioctl(fd, kIoctlAmdgpuCtx, &a) != 0)", "return false;", "return true;")
     for where, code in (("DrmStart::context", context), ("DrmStart::state", state)):
         if "close(" in squash(code):   # (a refusal answers false and the start closes the file, once)
@@ -294,7 +294,7 @@ def check_source():
     # (DrmIo, the thread's: its clock and the waits' total in ns, 64 bits; the level read from its own copy of the path; the
     # state asked on the file and context start left open, its errno kept)
     io = body(clock, "struct DrmIo {")
-    need("DrmIo", io, ["std::array<char, kLevelPath> path;", "static int64_t now() { return gpu_clock_now(); }",
+    need("DrmIo", io, ["int fd;", "uint32_t id;", "Ctx q{};", "std::array<char, kLevelPath> path;", "static int64_t now() { return gpu_clock_now(); }",
                        "static int64_t waited() { return gpu_clock_waits.total.load(std::memory_order_relaxed); }",
                        "return read_line(path.data(), out, n);"])
     asks = body(io, "bool set(unsigned state) {")
@@ -309,12 +309,14 @@ def check_source():
     # one changes it; reformatting, braces, comments, a log line or a condition given a name does not. A reviewed change
     # of these units updates its numbers here)
     for marker, want in (
-            ("bool read_line(const char* path, char* out, size_t n) {", (5, 2, {"if": 2, "return": 2}, {"!": 1})),
-            ("struct DrmIo {", (12, 5, {"else": 1, "if": 2, "return": 5}, {})),
+            ("bool read_line(const char* path, char* out, size_t n) {",
+             (5, 2, {"false": 1, "if": 2, "nullptr": 1, "return": 2}, {"!": 1, "!=": 1})),
+            ("struct DrmIo {", (12, 5, {"else": 1, "false": 1, "if": 2, "return": 5, "true": 1}, {"==": 2})),
             ("void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {",
-             (13, 0, {"break": 4, "case": 4, "catch": 1, "do": 1, "switch": 1, "try": 1, "while": 1}, {})),
-            ("struct DrmStart {", (30, 10, {"close": 3, "if": 6, "return": 10}, {"!": 2, "||": 3})),
-            ("void gpu_clock_device_created(bool drm) {", (8, 5, {}, {}))):
+             (13, 0, {"break": 4, "case": 4, "catch": 1, "do": 1, "false": 2, "switch": 1, "true": 1, "try": 1, "while": 1}, {})),
+            ("struct DrmStart {", (30, 10, {"close": 3, "false": 3, "if": 6, "return": 10, "true": 3},
+                                   {"!": 2, "!=": 4, ">=": 1, "||": 3})),
+            ("void gpu_clock_device_created(bool drm) {", (8, 5, {"nullptr": 1}, {"==": 2}))):
         got = shape(body(clock, marker))
         if got != want:
             raise SystemExit(f"vk_gpu_clock.cpp: {marker} has another shape than reviewed (statements, assignments, words, "

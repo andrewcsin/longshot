@@ -94,6 +94,10 @@ restart waiting, why an upscaler cannot run here) and `locked`, why it is locked
 (the Output resolution preview's countdown) are in the status (`question`, `previewSeconds`, which the game fills); the menu mod asks
 them in its own words and `answer(yes)` replies.
 
+**Save.** The button `save` asks the game for an autosave (`game_core::save_now`). `status().save` says which request
+it is and how it went; `saved` only once the host committed a `progress.sav` the game began after the request, with its
+caption. The power menu's Save and Quit presses `quit` only then, and its Save and Restart `restart`.
+
 **Texts.** A text is a key and its values, never finished words: a literal is its English (`"Off"`), a formatted one
 `{ "key": "%d of %d", "vars": [3, 9] }`, each value a number, a string or a text of its own. `settings-host` gives each
 in the menu's language from the calling mod's strings, as its `t(key, vars)` would (`Services::text_for`). The menu's
@@ -266,5 +270,4 @@ mod's debug page key comes from the Mods tab's list (`mods_host::current_mod_key
 
 While `system/menu` or `system/mods-tab` does not run, the UI thread hosts the engine's fallback page in their place
 (`longshot-game/src/menu_fallback.rs`, its tree `engine:menu-fallback`, never in the mods' list): what happened, Resume,
-Restart the menu, Output resolution, Turn mods off and Quit. A built-in mod stopped by its faults starts again by itself
-once a session, 5 s later (the loader's `SYSTEM_RESTART_NS`), so the fallback stays only when it faults out again.
+Restart the menu, Output resolution, Turn mods off and Quit. A built-in mod stopped by its faults starts again by itself 5 s later (the loader's `SYSTEM_RESTART_NS`), rate-limited by a 60 s cooldown (`SYSTEM_RESTART_COOLDOWN_NS`) between automatic attempts, so the fallback stays while it waits or if it keeps faulting.

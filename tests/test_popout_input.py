@@ -138,6 +138,9 @@ static void pop_expose(Pop *p) { (void)p; }   /* (the picture shown again when u
 /* SCANCODE_VK */
 /* UI_KEY_VK */
 static int version;
+/* (hos_sdl.c's table, as the decoder reads it: no SDL2 version to ask here, so a wheel event's point is its SDL3 one) */
+static struct { void *GetVersion; } f;
+#define CALL(type, fn) ((type)f.fn)
 /* DECODER */
 /* POPOUT_EVENT */
 static void key(int vk, int repeat) {

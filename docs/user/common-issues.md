@@ -217,12 +217,13 @@ needs it, a short stutter, and it is smooth the next time you pass. You can help
 
 ### Windows, NVIDIA: it stutters on every start, in places you have seen
 
-The driver's shader cache is too small to keep them all (Longshot's take about 2 GB; the driver's default often holds
-only 1 GB, and it throws shaders out as it fills). In the launcher, **Settings → Game** shows the driver's limit under
-**NVIDIA shader cache**: press **Raise to 10 GB** (Windows may ask for an administrator). To do it yourself: open
-the **NVIDIA Control Panel**, then **Manage 3D settings**, and set **Shader Cache Size** to **Unlimited** (or 10 GB). The
-log's `vk: driver shader cache: NVIDIA's holds at most` line says what the game found. On Linux the game raises the
-driver's limit itself.
+The driver's shader cache is too small to keep them all (Longshot's take about 2 GB, and a driver with a small cache
+throws shaders out as it fills). Recent drivers' **Driver Default** holds 16 GB, so leave it unless the problem is there.
+When the launcher finds a small cache, **Settings → Game** shows its limit under **NVIDIA shader cache**: press
+**Raise to 16 GB** (Windows may ask for an administrator). To do it yourself: open the **NVIDIA Control Panel**, then
+**Manage 3D settings**, and set **Shader Cache Size** to **Unlimited** (or 100 GB). The setting is for every game, so do
+not pick a size under your driver's default. The log's `vk: driver shader cache: NVIDIA's holds at most` line says what
+the game found. On Linux the game raises the driver's limit itself.
 
 [Search stutter reports](https://git.magicbean.dev/MagicBeanDev/Longshot/issues?q=stutter)
 
@@ -272,7 +273,7 @@ button**). To open it with a DualShock 4's or DualSense's touchpad click, set th
 ### A and B are swapped, or a button does the wrong thing
 
 1. **Check the layout.** In the menu, open **Controls → Controls** and check **Layout preset**. Auto follows the first
-   controller. Nintendo puts A on the right. Xbox / PC and Swap Face put it on the bottom.
+   controller. `Nintendo` puts A on the right. Xbox / PC and Swap Face put it on the bottom.
 2. **Rebind a button** on that page: choose its row and the Gamepad or Keyboard column, press <kbd>Enter</kbd>, then the
    new button. <kbd>Esc</kbd> cancels, <kbd>Delete</kbd> clears it, and **Reset to defaults** puts them all back.
 3. **Wrong icons?** **Button prompts** on the same page picks the icons the game shows. It doesn't change what a button

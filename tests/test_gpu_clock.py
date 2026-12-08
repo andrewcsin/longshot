@@ -64,10 +64,18 @@ def squash(text):
     return "".join(out) + "".join(text[at:].split())
 
 
+def flat(text):
+    """Code as squash gives it, a block of one statement read as that statement (`{return false;}` as `return false;`)"""
+    code, done = squash(text), None
+    while code != done:
+        done, code = code, re.sub(r"\{([^{};\"']*;)\}", r"\1", code)
+    return code
+
+
 def need(where, text, needles):
-    """Each needle in text: as written, or as code (squash; a needle that is part of a literal is matched as written)"""
+    """Each needle in text: as written, or as code (flat; a needle that is part of a literal is matched as written)"""
     for needle in needles:
-        if needle not in text and squash(needle) not in squash(text):
+        if needle not in text and flat(needle) not in flat(text):
             raise SystemExit(where + " no longer has: " + needle)
 
 
@@ -126,22 +134,30 @@ def shape(text):
     code = drop_log_lines(LITERAL.sub('""', text))
     conds = re.findall(r"\bconst\s+bool\b[^;]*;", code)
     one = r"(?<![=!<>+\-*/%&|^])=(?!=)"   # (an assignment: not ==, !=, <=, >= nor a compound one)
+    # (a named condition's own `name =`s aside; an assignment inside its value counts as any other)
+    named = 0
+    for c in conds:   # (its declarators: `bool name =` and `, name =` outside any parentheses or braces)
+        depth, top = 0, []
+        for ch in c:
+            depth += (ch in "([{") - (ch in ")]}")
+            top.append(ch if depth == 0 or ch in "([{" and depth == 1 else " ")
+        named += len(re.findall(r"(?:\bbool\s+|,\s*)\w+\s*=(?!=)", "".join(top)))
     words = re.findall(r"\b(?:if|else|switch|case|default|for|while|do|goto|return|and|or|not|bitand|bitor|xor|and_eq|or_eq|"
                        r"xor_eq|try|catch|throw|break|continue|close)\b", code)
     ops = re.findall(r"&&|\|\||\|=|&=|\^=|\+=|-=|\*=|/=|<<=|>>=|\+\+|--|!(?!=)|\?", code)
-    return (code.count(";") - sum(c.count(";") for c in conds), len(re.findall(one, code)) - sum(len(re.findall(one, c)) for c in conds),
+    return (code.count(";") - sum(c.count(";") for c in conds), len(re.findall(one, code)) - named,
             dict(sorted(Counter(words).items())), dict(sorted(Counter(ops).items())))
 
 
 def in_order(where, text, *needles):
     """Each needle in text, each after the one before it"""
     need(where, text, needles)
-    at, flat = 0, squash(text)
+    at, code = 0, flat(text)
     for n in needles:
-        at = flat.find(squash(n), at)
+        at = code.find(flat(n), at)
         if at < 0:
             raise SystemExit(where + ": not in this order: " + " < ".join(needles) + " (from: " + n + ")")
-        at += len(squash(n))
+        at += len(flat(n))
 
 
 def check_source():
@@ -236,6 +252,8 @@ def check_source():
              "fd >= 0", "::close(fd);", "return -1;", "return fd;")
     if squash(opened).count("close(") != 1:   # (the node's file closed only where it is not the node: the start asks on it)
         raise SystemExit("DrmStart::open: closes the file other than when it is not the node")
+    # (and the close and the -1 under the first if, the node's check: not under another condition after it)
+    need("DrmStart::open's check", body(opened, "if ("), ["if (fd >= 0) ::close(fd);", "return -1;"])
     if re.search(r"&&|\band\b", LITERAL.sub('""', opened)):   # (any one of the four makes it not the node: none joined to another)
         raise SystemExit("DrmStart::open: a check of the node joined to another by &&")
     # (each request's answer heeded: a refusal answers false, before the answer that it was made)

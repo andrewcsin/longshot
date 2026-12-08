@@ -243,8 +243,10 @@ def check_source():
         raise SystemExit("FAIL: mirror_sync: a page kept for the GPU, one without hashes and a live one must each be forgotten")
     if not sync.index("msync_pass_flush();") < sync.index("msd_check_after(p, checks);"):
         raise SystemExit("FAIL: mirror_sync: the check reads the mirror back before the sync's own pass is recorded")
+    # (the readback refresh's forgets, one a copy into a mirror, are run by test_rb_refresh_plan.py)
     need("memory_rb_refresh", block(mem, "bool memory_rb_refresh(VkCommandBuffer up) {"), ["pp->msd.forget(r.dstOffset, r.size);"])
-    need("sparse_grow_all", block(mem, "void sparse_grow_all(const std::vector<Pool*>& pools) {"), ["p.msd.forget(c.dstOffset, c.size)"])
+    need("sparse_grow_all", block(mem, "void sparse_grow_all(const std::vector<Pool*>& pools) {"),
+         ["for (const VkBufferCopy& c : fill) shadow_forget(p, c.dstOffset, c.size), p.msd.forget(c.dstOffset, c.size);"])
     give = block(mem, "void mirror_free(Pool& p) {")
     if not give.index("p.msd.drop();") < give.index("p.mirror = VK_NULL_HANDLE"):
         raise SystemExit("FAIL: mirror_free: the state is not let go with the mirror")

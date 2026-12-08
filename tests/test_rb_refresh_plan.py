@@ -103,6 +103,9 @@ constexpr uint64_t kPageShift = 12;
 using VkBuffer = uint64_t;
 using VkCommandBuffer = uint64_t;
 struct VkBufferCopy { uint64_t srcOffset, dstOffset, size; };
+struct Forgot { const void* msd; uint64_t off, len; };
+std::vector<Forgot> forgot;   // (a refresh's forgets of a slow link's block hashes, msync_diff.h's State::forget, in order)
+struct Msd { void forget(uint64_t off, uint64_t len); };
 struct Pool {
     uint64_t lo = 0, hi = 0;
     VkBuffer buffer = 0;
@@ -112,6 +115,7 @@ struct Pool {
     bool shadow_sparse = false;   // (whole shadows here: RX_VK_SHADOW_SPARSE's, shadow_sync_copy's other path, are a device's)
     struct { uint64_t alignment = 1; } shadow_req;
     std::vector<void*> shadow_blocks;
+    Msd msd;
 };
 std::map<uint64_t, Pool> imported;
 std::atomic<uint64_t> pools_gen{1};
@@ -174,6 +178,7 @@ std::vector<uint64_t> trace;
 volatile uint64_t sink = 0;
 enum : uint64_t { T_UPLOAD = 1ull << 60, T_FULL, T_TRANSFER, T_COPY, T_SPAN, T_SPAN_END };
 void tok(uint64_t v) { if (tracing) trace.push_back(v); }
+void Msd::forget(uint64_t off, uint64_t len) { if (tracing) forgot.push_back({this, off, len}); }
 VkCommandBuffer upload_cb = 7;   // (the recording's own upload command buffer: random_runs gives each step its own)
 VkCommandBuffer upload_command_buffer() { tok(T_UPLOAD); return upload_cb; }
 void full_barrier(VkCommandBuffer cmd, const char* = nullptr) { tok(T_FULL), tok(cmd); }
@@ -216,14 +221,15 @@ bool same(const State& a, const State& b) {
 struct Out {
     bool ret;
     std::vector<uint64_t> cmds;
+    std::vector<Forgot> forgot;
     State after;
 };
 Out run(bool (*refresh)(VkCommandBuffer)) {
-    trace.clear();
+    trace.clear(), forgot.clear();
     Out o;
     refresh_runs++;
     o.ret = refresh(5);
-    o.cmds = trace;
+    o.cmds = trace, o.forgot = forgot;
     o.after = save();
     return o;
 }
@@ -376,6 +382,20 @@ Runs mirror_copies_made(const std::vector<uint64_t>& cmds, bool shadows = false)
     merge_runs(got);
     return got;
 }
+// (a slow link's syncs by blocks, msync_diff.h: every range copied into a mirror forgotten in its own pool's block hashes, so
+// the page goes whole at its next sync, and nothing else forgotten)
+bool forgot_as_copied(const Out& o) {
+    Runs got, want;   // ((the pool's msd, 0): runs)
+    for (const Forgot& f : o.forgot) got[{(uint64_t)(uintptr_t)f.msd, 0}].push_back({f.off, f.off + f.len});
+    for (const auto& [k, v] : mirror_copies_made(o.cmds))
+        for (const auto& [lo, p] : imported)
+            if (p.mirror == k.second) {
+                auto& w = want[{(uint64_t)(uintptr_t)&p.msd, 0}];
+                w.insert(w.end(), v.begin(), v.end());
+            }
+    merge_runs(got), merge_runs(want);
+    return got == want;
+}
 // (every copy into a mirror or a shadow, none elsewhere; the shadows' syncs, copies into no mirror, each after a barrier
 // recorded after every copy into its own mirror, and no copy into a mirror after a sync read it: the mirror's words in
 // before they are read)
@@ -511,6 +531,8 @@ int random_runs(uint64_t seed, int steps, bool broken) {
             CHECK(off.after.pages == before.pages && !off.ret && off.cmds.empty());
         }
         if (off.ret || must) CHECK(off.ret == !want.empty() && mirror_copies_made(off.cmds) == want);
+        CHECK(forgot_as_copied(off));   // (the plan made at every refresh; the kept one's below, unless broken)
+        if (!broken) CHECK(forgot_as_copied(on));
         // (the counters a page a page, not by the merged copies or the pools: refreshed when copied, held when joined)
         CHECK(off.after.refreshed - before.refreshed == (off.ret ? pages_of(want) : 0));
         CHECK(off.after.held - before.held == (must_plan && follow_stores_on() && mirror_upload ? pages_of(want) : 0));
@@ -539,6 +561,7 @@ int random_runs(uint64_t seed, int steps, bool broken) {
         CHECK(st_rb_plan_kept.load() == k2 && st_rb_plan_made.load() - m2 == plans);   // (check: the plan it makes, counted made)
         if (!broken) CHECK(st_rb_plan_checked.load() - c2 == kept_now);   // (compared wherever 1 keeps its plan: a joined one too)
         if (follow_stores_on() && mirror_upload) CHECK(!check.ret && check.cmds.empty());
+        CHECK(forgot_as_copied(check));
         load(off.after);
         refreshes++;
         if (!same(check, off)) {

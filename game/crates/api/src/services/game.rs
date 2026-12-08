@@ -513,8 +513,10 @@ impl Services {
             return;
         }
         let mut c = game_core::call::OwnThread;
-        if matches!(fade::state(&mut c), Ok(Some(State::Out | State::FadingOut))) {
-            let _ = fade::fade(&mut c, fade::Fade { out: false, look: None, instant: false });
+        if matches!(fade::state(&mut c), Ok(Some(State::Out | State::FadingOut)))
+            && fade::fade(&mut c, fade::Fade { out: false, look: None, instant: false }) == Ok(true)
+        {
+            host_sys::log::info(&format!("mods: {owner}: stopped with its screen fade out: the screen comes back"));
         }
     }
 }

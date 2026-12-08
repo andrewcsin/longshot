@@ -545,6 +545,24 @@ void utf8_put(std::string& out, uint32_t c) {
 
 }  // namespace
 
+/// (MkwVkHost.ui_hits, version 100) where a click in the game's picture is the UI's (MkwUiOutput.hits, in the pixels of the
+/// picture `tw` x `th` the UI laid out for), handed to the host when they changed: it tests each click at its own point,
+/// so a click that comes before the next frame is still the UI's (or the game's) by where it is. `waiting`: a press the
+/// UI was given that this output does not answer yet (the host keeps a missing left click the UI's meanwhile)
+static void tell_hits(const MkwUiOutput& out, uint32_t tw, uint32_t th, bool waiting) {
+    static std::vector<float> told;
+    static uint32_t told_w, told_h;
+    static bool told_once, told_waiting;
+    if (host->version < 100 || !host->ui_hits) return;
+    const uint32_t n = out.hits ? out.nhits : 0;
+    const bool same = told_once && tw == told_w && th == told_h && waiting == told_waiting && told.size() == (size_t)n * 4 &&
+                      (n == 0 || memcmp(told.data(), out.hits, (size_t)n * 4 * sizeof(float)) == 0);
+    if (same) return;
+    told.assign(out.hits, out.hits + (size_t)n * 4);
+    told_w = tw, told_h = th, told_waiting = waiting, told_once = true;
+    host->ui_hits(n ? told.data() : nullptr, n, tw, th, waiting ? 1u : 0u);
+}
+
 bool ui_captures_input() {
     const uint32_t a = asked.load(std::memory_order_relaxed);
     return (a & MKW_UI_OUT_FOCUS) && !(a & MKW_UI_OUT_PASS_INPUT);
@@ -606,6 +624,35 @@ static void put_key(MkwUiInput& in, std::vector<uint16_t>& keys, int vk) {
     //  (Core::page_keys): UI's own, not while a text field is typed into or a Keybind listens)
     default: break;
     }
+}
+
+/// A pop-out's presses, text and navigation repeats. The UI dispatches repeats after it handles the pointer.
+static void popout_keys(MkwUiInput& in, std::vector<uint16_t>& keys, std::vector<uint16_t>& repeats, std::string& typed,
+                        const MkwVkPopout& pop, uint32_t last) {
+    if (last & MKW_UI_OUT_TEXT) {
+        for (uint32_t i = 0; i < std::min<uint32_t>(pop.ntext, MKW_VK_POPOUT_TEXT); i++) {
+            const uint32_t c = pop.text[i];
+            if (c & HOS_TEXT_KEY) keys.push_back((uint16_t)(c & 0xFFFF));
+            else if (c >= 0x20 && c != 0x7F && !(c >= 0x80 && c < 0xA0) && c <= 0x10FFFF && !(c >= 0xD800 && c < 0xE000))
+                utf8_put(typed, c);
+        }
+        if (!keys.empty() || !typed.empty()) pad_last = false;
+        return;
+    }
+    const bool listens = (last & MKW_UI_OUT_LISTENS) != 0;
+    for (uint32_t i = 0; i < std::min<uint32_t>(pop.nkeys, MKW_VK_POPOUT_KEYS); i++)
+        if (ui_hears(pop.keys[i], listens)) put_key(in, keys, pop.keys[i]);
+    if (listens) return;
+    for (uint32_t i = 0; i < std::min<uint32_t>(pop.nrepeats, MKW_VK_POPOUT_REPEATS); i++) {
+        const uint16_t marked = pop.repeats[i];
+        if (!(marked & MKW_VK_POPOUT_REPEAT)) continue;
+        const int vk = marked & ~MKW_VK_POPOUT_REPEAT;
+        if (std::find(std::begin(kRepeatKeys), std::end(kRepeatKeys), vk) == std::end(kRepeatKeys) || !ui_hears(vk, false))
+            continue;
+        repeats.push_back((uint16_t)vk);
+        pad_last = false;
+    }
+    in.repeat_keys = repeats.data(), in.nrepeat_keys = (uint32_t)repeats.size();
 }
 
 /// The keys pressed since the last present, taken from the window's queue (so the game does not see them; but its own
@@ -671,9 +718,9 @@ void ui_tick() {
     in.dt = last_tick ? (float)std::min((now - last_tick) / 1e9, 0.25) : 1.0f / 60.0f;
     in.now_ns = host->now_ns ? host->now_ns() : 0;   // (the present on the host's clock: what a style's drift moves by)
     last_tick = now;
-    // (the pop-out windows, version 94: those the last present asked opened, closed or sized by the host, and what the
-    //  shown ones did since; their pictures read back since shown. Not headless: no desktop)
-    const bool pop_host = !dev.offscreen && host->version >= 94 && host->popouts && host->popout_show && host->popouts_able;
+    // (the pop-out windows, input updated in version 99: those the last present asked opened, closed or sized by the
+    //  host, and what the shown ones did since; their pictures read back since shown. Not headless: no desktop)
+    const bool pop_host = !dev.offscreen && host->version >= 99 && host->popouts && host->popout_show && host->popouts_able;
     const MkwVkPopout *pop_ptr = nullptr, *pop_focus = nullptr;
     MkwUiPopoutIn pop_in[8];
     uint32_t npop_in = 0;
@@ -696,6 +743,7 @@ void ui_tick() {
         ui::popouts_collect(host->popout_show);
     }
     std::vector<uint16_t> keys;
+    std::vector<uint16_t> repeats;
     std::string typed;
     char compose[256];
     int compose_caret = -1, ncompose = 0;
@@ -755,9 +803,18 @@ void ui_tick() {
             in.buttons = ptr.held & MKW_UI_BUTTONS;   // (HOS_MOUSE_* are MKW_UI_BUTTON_*)
             in.pressed = ptr.pressed & MKW_UI_BUTTONS;
             in.wheel[1] = (float)ptr.wheel;
+            if (ptr.wheel) {   // (where it turned: what it scrolls, wherever the pointer went since)
+                MkwVkPointer at = ptr;
+                at.x = ptr.wheel_x, at.y = ptr.wheel_y, at.width = ptr.wheel_width, at.height = ptr.wheel_height;
+                int wx = 0, wy = 0;
+                to_image(at, &wx, &wy);
+                in.flags |= MKW_UI_IN_WHEEL_AT;
+                in.wheel_at[0] = (float)wx, in.wheel_at[1] = (float)wy;
+            }
             if (in.pressed || ptr.wheel) pad_last = false;
         }
-        in.released = (held_buttons & ~in.buttons) | (pop_ptr ? pop_ptr->released & MKW_UI_BUTTONS & ~in.buttons : 0u);
+        in.released = (held_buttons & ~in.buttons) | (pop_ptr ? pop_ptr->released & MKW_UI_BUTTONS & ~in.buttons : 0u) |
+                      (!pop_ptr && in_game ? ptr.released & MKW_UI_BUTTONS & ~in.buttons : 0u);   // (a tap's release too)
         held_buttons = in.buttons;
         // (the keyboard's state as the system has it)
         if (front && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) in.flags |= MKW_UI_IN_SHIFT;
@@ -785,19 +842,7 @@ void ui_tick() {
             if (press) pad_last = true;
             if (pop_focus) {
                 // a popped-out window has the system's focus: its own window's keys and text (the game window has none)
-                if (last & MKW_UI_OUT_TEXT) {
-                    for (uint32_t i = 0; i < std::min<uint32_t>(pop_focus->ntext, MKW_VK_POPOUT_TEXT); i++) {
-                        const uint32_t c = pop_focus->text[i];
-                        if (c & HOS_TEXT_KEY) keys.push_back((uint16_t)(c & 0xFFFF));
-                        else if (c >= 0x20 && c != 0x7F && !(c >= 0x80 && c < 0xA0) && c <= 0x10FFFF && !(c >= 0xD800 && c < 0xE000))
-                            utf8_put(typed, c);
-                    }
-                } else {
-                    const bool listens = (last & MKW_UI_OUT_LISTENS) != 0;
-                    for (uint32_t i = 0; i < std::min<uint32_t>(pop_focus->nkeys, MKW_VK_POPOUT_KEYS); i++)
-                        if (ui_hears(pop_focus->keys[i], listens)) put_key(in, keys, pop_focus->keys[i]);
-                }
-                if (pop_focus->nkeys || pop_focus->ntext) pad_last = false;
+                popout_keys(in, keys, repeats, typed, *pop_focus, last);
             } else if (last & MKW_UI_OUT_TEXT) {
                 // a field is typed into: its characters and editing keys from the window's text input (Ctrl+V pastes)
                 uint32_t got_text[64];
@@ -846,6 +891,10 @@ void ui_tick() {
     MkwUiOutput out{};
     // (the host hands a frame's texture changes over until told they were taken: a present with no draw loses none)
     if (took_any) in.flags |= MKW_UI_IN_TAKEN, in.taken = serial_taken;
+    // (each present numbered: the output says the newest it answers, so a press handed in is known answered or not)
+    static uint64_t in_serial, press_serial;
+    in.serial = ++in_serial;
+    if (in.pressed) press_serial = in_serial;
     frame = host->ui_present(&in, tw, th, &out);
     if (ime_usable()) {
         // (the input method's windows by the field's caret, when it moved; the selection copied, on the clipboard)
@@ -857,6 +906,8 @@ void ui_tick() {
     }
     // (the cursor's shape for what is under the pointer (version 88), when it changed: the window's thread sets it)
     if (out.cursor != cursor_told && host->version >= 88 && host->cursor) host->cursor(cursor_told = out.cursor);
+    // (where a click in the picture is the UI's, when it changed: the host tests each click at its own point)
+    tell_hits(out, tw, th, press_serial > out.seen);
     // (the windows popped out, as UI asks them: handed to the host at the next tick; a shown one's pixels, its size times
     //  its scale, for its picture)
     pop_asks = pop_host ? out.popouts : nullptr, pop_nasks = pop_host && out.popouts ? out.npopouts : 0;

@@ -216,6 +216,10 @@ struct MkwUiOutput;
 // A program's first colour target blended with its own last result.
 #define GAME_HOOK_HISTORY 5
 
+// Which program is the world's lighting composite (`system/scene`'s), by which the renderer's ray tracing knows the
+// opaque world is lit.
+#define GAME_HOOK_WORLD 6
+
 // A `GameTargetShape` field that matches anything.
 #define GAME_HOOK_ANY 4294967295
 
@@ -1110,13 +1114,19 @@ uint64_t game_clock_read_lr(void);
 // (`host/nn_vi.c`'s `fps_refresh`) counts a movie as playing for a quarter second after it. Any thread.
 int64_t game_movie_seen_ns(void);
 
-// Whether a menu of the game's is up, 1 or 0: the title screen or the file select, the pause menu or the game over
-// screen. The host runs and presents them at the display's refresh (`host/nn_vi.c`'s `fps_refresh`). Any thread.
-int game_menu_up(void);
+// Whether a menu of the game's is up, 1 or 0: the title screen or the file select ([`game_core::menus::title_up`]),
+// the pause menu or the game over screen ([`game_core::pause::MENU_TYPES`]). The host runs and presents the pause menu
+// and game over at the cap, 60 at least, the display's refresh at most (`host/nn_vi.c`'s `fps_refresh`). Any thread.
+int32_t game_menu_up(void);
 
-// Whether a loading screen is up, 1 or 0: a map loads (`Sequence_IsLoadingBanc`) and the title screen, on which the flag
-// stays set, is not up. The host presents it at 60 a second at most (`host/nn_vi.c`'s `present_period`). Any thread.
-int game_loading(void);
+// Whether the title screen or the file select is up, 1 or 0 ([`game_core::menus::title_up`]): a movie plays behind it,
+// so the host presents it at 60 a second under any cap (`host/nn_vi.c`'s `fps_refresh`). Any thread.
+int32_t game_title_up(void);
+
+// Whether a loading screen is up, 1 or 0: a map loads ([`game_core::session::loading`]) and the title screen is not up,
+// on which the game's flag stays set. The host presents a loading screen at 60 a second at most (`host/nn_vi.c`'s
+// `present_period`). Any thread.
+int32_t game_loading(void);
 
 // The fast-forward multiplier the host wants this frame, in percent: 100 when the Fast-forward trigger is off or not
 // held, else the Fast-forward speed setting (150 to 400). The host calls it once per present, just before
@@ -1193,6 +1203,9 @@ void game_setting_text(const char *key, int value, char *out, size_t cap);
 // `out` writable for `cap` bytes.
 void game_settings_changed(char *out, size_t cap);
 
+// Whether the Insert menu is open, 1 or 0. Any thread.
+int game_insert_menu_open(void);
+
 // A present's start, before the renderer takes the UI's keys: the menu's keys and buttons taken and acted on
 // (`flags`: `MKW_UI_BEGIN_*`). `MKW_UI_SHELL_*`; `reserved`: eight words, a bit a virtual-key code that is the game's
 // this present.
@@ -1201,9 +1214,6 @@ void game_settings_changed(char *out, size_t cap);
 //
 // `reserved` null or writable for eight words. The renderer's presents, one at a time.
 uint32_t game_ui_begin(uint32_t flags, uint32_t *reserved);
-
-// Whether the Insert menu is open, 1 or 0. Any thread.
-int game_insert_menu_open(void);
 
 // What is up, for the control bridge's status: a JSON object into `out` (`cap` bytes; `{}` when it does not fit), its
 // length. Any thread.
@@ -1457,6 +1467,11 @@ int game_prompts_font_bind(uint8_t *otf, size_t n, int face, const int *bind);
 // close of the window for a restart (`host/hos_close.c`), any thread.
 int game_restart_via_builder(void);
 
+#if defined(_WIN32)
+// Windows window close: -1 when refused, 0 when accepted without a foreground handoff, else the builder's PID.
+int64_t game_restart_window(int foreground);
+#endif
+
 // The ReShade presets installed now, the caller's own until [`game_reshade_release`]. Any thread, after the game's
 // start.
 const struct GameReshadeList *game_reshade_presets(void);
@@ -1651,7 +1666,8 @@ const struct MkwUiFrame *game_ui_present(const struct MkwUiInput *input,
 // then the mods'). Any thread.
 void game_ui_theme(int theme);
 
-// A font the renderer has, for the UI's fallbacks; the bytes copied. Any thread.
+// A font the renderer has (the game's menu font), for the UI's fallbacks and the style's font "game"; the bytes
+// copied. Any thread.
 //
 // # Safety
 //

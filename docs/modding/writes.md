@@ -79,6 +79,12 @@ How the game takes it: a **counter** (an Int flag: life, rupees, the game's othe
 **switch** (a Bool flag) goes through the game's own setter, the one it uses itself, which also queues the save's copy
 and is applied at the game's next update. Either way the next frame reads it.
 
+**A speed rate is a hold, not a queued write.** `player.setSpeedRate` follows the first rule (taken in play only, `false`
+outside it), but nothing waits for the frame's writes: a taken call sets the rate at once, in Longshot's own state, and
+Link's next update takes it, and each update after it, across maps and loads, until it is cleared. `player.clearSpeedRate` is not a write either: it ends the mod's own hold at
+any time, in a load or on the title screen too, and his speed is his own from his next update. Neither counts toward
+the 256 writes of a frame, and the table below is the flags' and `player.set`'s.
+
 **What is refused, and how.** In this order (the game and the fake game alike):
 
 | Check | Result |

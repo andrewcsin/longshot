@@ -164,6 +164,14 @@ extern int hos_trace;
 void hos_log(const char *fmt, ...);
 void hos_log_at(int level, const char *fmt, ...);
 void hos_log_flush(void);
+/* (prepare best-effort stderr for report_crash before installing the crash filter) */
+void hos_log_crash_init(void);
+/* (if begin grants priority to this report, end drains the queue on the same deadline) */
+int hos_log_crash_begin(void);
+void hos_log_crash_end(void);
+void hos_log_crash_printf(const char *fmt, ...);
+/* (the last flush: the queue takes no line after it; Linux's ExitProcess, host/posix) */
+void hos_log_close(void);
 /* (longshot) the slow-frame recorder (host/slow_frames.c, HOS_SLOW_FRAMES): its path (NULL: off), the sampler's interval, a
    present (rx_nvn_present), a sample and a sweep's end (the all-thread samplers) */
 const char *hos_slow_frames_path(void);
@@ -238,6 +246,11 @@ uint64_t hos_thread_mask(HosThread *t);
 int hos_thread_priority(HosThread *t, int set, int value);
 int hos_thread_core(HosThread *t);
 int hos_cores(void);
+/* a guest nn::os mutex (its guest address) locked and unlocked by host code as the game's LockMutex and UnlockMutex do
+   (nn_os_sync.c; recursive for the calling guest thread; lr the guest return address, for HOS_MUTEX_WATCH): the lock
+   answers 1 when its first attempt found the mutex owned by another thread */
+int hos_guest_mutex_lock(uint64_t guest, uint64_t lr);
+void hos_guest_mutex_unlock(uint64_t guest, uint64_t lr);
 /* virtual cores (hos_thread.c, HOS_VCORES=1): a guest thread gives its core up for a block (hos_vcore_away: 1 if it
    held one, or ran without one since an escape) and takes one again after it (hos_vcore_back); checkpoints hand it to a
    better waiter that asked */

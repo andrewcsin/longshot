@@ -57,15 +57,36 @@ __attribute__((visibility("default"))) volatile int hos_posix_bridge_held;
 #include "../background_pause.h"
 int hos_window_minimized(void) { return 0; }
 
-static volatile LONG mouse_dx, mouse_dy, mouse_captured;
+static volatile LONG mouse_dx, mouse_dy;
+static LONG mouse_captured;
+
+/* (nn_hid.c, the item carousel) captured at this moment, the motion left where it is */
+int hos_mouse_captured_now(void) { return __atomic_load_n(&mouse_captured, __ATOMIC_RELAXED); }
+
 int hos_mouse_take(int32_t *dx, int32_t *dy) {
     *dx = InterlockedExchange(&mouse_dx, 0);
     *dy = InterlockedExchange(&mouse_dy, 0);
-    return mouse_captured;
+    return hos_mouse_captured_now();
 }
 
-/* (nn_hid.c) the game's menus do not take the mouse here: its capture, and with it its buttons, stay the game's */
+/* (nn_hid.c) the game's menus do not point with the mouse here (no clicks of their own, side buttons or others): a
+   game screen's mouse buttons are its controls, hos_mouse_screen_buttons */
 int hos_mouse_in_game_menu(void) { return 0; }
+
+/* (nn_hid.c) one of the game's screens is in front with the mouse let go (game_menu_mouse), the Insert menu closed: the
+   return. In `down`, the buttons pressed there and held that are the game's controls, from the window's own events: not
+   one the UI took (a click on a mod window), nor the click that took the camera's capture. One held from play as the
+   screen opened is named too, and each stays named after the screen till its own up, so the input tells that press from
+   a later one of the same button (nn_hid.c mouse_carried). Above them, shifted by 8, the buttons whose press the UI
+   took, from its down to its up, a screen in front or not: the system's button state the input reads (keys_update) is
+   published apart and later, so it keeps those out till the window says they are let go. Bit 31 says the screen; the
+   window's thread tells it */
+static volatile uint32_t screen_buttons;
+int hos_mouse_screen_buttons(uint32_t *down) {
+    const uint32_t v = __atomic_load_n(&screen_buttons, __ATOMIC_ACQUIRE);
+    *down = v & 0x1F1Fu;
+    return (v >> 31) != 0;
+}
 
 /* (mouse_native.c) motion taken and not used, put back for the next taker (the player camera's) */
 void hos_mouse_give_back(int32_t dx, int32_t dy) {
@@ -77,6 +98,8 @@ void hos_mouse_give_back(int32_t dx, int32_t dy) {
 static HosPointer pointer = HOS_POINTER_INIT;
 static int ptr_in;
 static uint32_t ptr_held;
+static float ptr_ev_x, ptr_ev_y;   /* (the pointer's point as the window's events last gave it, in their order: the wheel's,
+                                      whose event carries none on SDL2; window-thread only) */
 static int menu_open;   /* window-thread only */
 static void *window;
 /* SDL window operations run on the main thread. One game frame requests the reveal. */
@@ -86,7 +109,6 @@ void hos_display_first_frame(void) {
     if (__atomic_load_n(&launcher_window, __ATOMIC_RELAXED) == hidden)
         __atomic_compare_exchange_n(&launcher_window, &hidden, 2, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
 }
-int hos_mouse_pointer(MkwVkPointer *out) { return hos_pointer_take(&pointer, out); }
 
 /* (longshot, tests) the control bridge's pointer (hos_display_pointer): while on, its point and buttons stand for the real
    mouse's in every sample, so a click lands where the test put it whatever the real cursor does; off again with its leave */
@@ -100,8 +122,66 @@ static int hos_env_set(const char *name) {
     return v && *v;
 }
 
+/* (longshot, MkwVkHost.ui_hits, version 100) where a click in the game's picture is the UI's: its windows open there and an
+   open dropdown's options, as last drawn, in the pixels of a picture ui_hits_w x ui_hits_h. Each press and the wheel are
+   tested at their own point, once, as they come, as on Windows (host/display.c). Not while the camera has the mouse. The
+   presenting thread tells; the window's thread reads */
+static SRWLOCK ui_hits_lock = SRWLOCK_INIT;
+static float (*ui_hits_rect)[4];   /* every one the UI gave: grown to fit, never shrunk */
+static uint32_t ui_hits_n, ui_hits_cap, ui_hits_w, ui_hits_h;
+static uint32_t ui_held;   /* the buttons whose press was the UI's: their release is its too (window-thread only) */
+static uint32_t capture_down;   /* the button whose press took the camera's capture, till its up: nobody's control
+                                   (nn_hid.c arms it out), so never a game screen's either (window-thread only) */
+static int ui_waiting;   /* the UI has not answered a press it read yet (ui_hits_lock: told with the rectangles that answer) */
+static int64_t ui_press_ns;   /* when the last press was given to the UI (hos_now_ns; window-thread only) */
+#define UI_ANSWER_NS 250000000LL   /* (a UI that has not answered in this long: a stalled one; clicks go on as before) */
+void hos_display_ui_hits(const float *rects, uint32_t n, uint32_t width, uint32_t height, uint32_t waiting) {
+    if (!rects) n = 0;
+    AcquireSRWLockExclusive(&ui_hits_lock);   /* (the rectangles and the answer together: a click sees both or neither) */
+    ui_waiting = waiting != 0;
+    if (n > ui_hits_cap) {   /* (all of them, however many windows the mods have open: none dropped) */
+        void *grown = realloc(ui_hits_rect, (size_t)n * sizeof *ui_hits_rect);
+        if (grown) ui_hits_rect = (float (*)[4])grown, ui_hits_cap = n;
+        else n = ui_hits_cap;
+    }
+    for (uint32_t i = 0; i < n; i++)
+        for (int j = 0; j < 4; j++) ui_hits_rect[i][j] = rects[i * 4 + j];
+    ui_hits_n = n, ui_hits_w = width, ui_hits_h = height;
+    ReleaseSRWLockExclusive(&ui_hits_lock);
+}
+/* the renderer's read of the UI's pointer: a press it takes waits for the UI's answer, from the same step (a click
+   between the read and the mark sees it unread or waiting, never neither) */
+int hos_mouse_pointer(MkwVkPointer *out) {
+    AcquireSRWLockExclusive(&ui_hits_lock);
+    const int active = hos_pointer_take(&pointer, out);
+    if (active && out->pressed) ui_waiting = 1;   /* (until the renderer says the UI answered it) */
+    ReleaseSRWLockExclusive(&ui_hits_lock);
+    return active;
+}
+/* the UI owns a press or the wheel at the window's point (x, y) (SDL's window coordinates): the Insert menu is open, or it is
+   over one of its windows with the mouse free; `due`, when asked: a left click there that misses is still its, its answer
+   to a press it was given to come (as on Windows, host/display.c's ui_hit). One snapshot of both */
+static int ui_owns(float x, float y, int *due) {
+    if (due) *due = 0;
+    if (menu_open) return 1;
+    if (__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) return 0;
+    int ww = 0, wh = 0, hit = 0;
+    hos_sdl_window_size(window, &ww, &wh);
+    if (ww <= 0 || wh <= 0) return 0;
+    AcquireSRWLockShared(&ui_hits_lock);
+    const float px = x * (float)ui_hits_w / (float)ww, py = y * (float)ui_hits_h / (float)wh;
+    for (uint32_t i = 0; i < ui_hits_n && !hit; i++) {
+        const float *r = ui_hits_rect[i];
+        hit = px >= r[0] && px < r[2] && py >= r[1] && py < r[3];
+    }
+    if (due && !hit)
+        *due = hos_now_ns() - ui_press_ns < UI_ANSWER_NS && (ui_waiting || hos_pointer_pending_press(&pointer));
+    ReleaseSRWLockShared(&ui_hits_lock);
+    return hit;
+}
+
 /* SDL's window/mouse queries belong on the main thread, never on the renderer's pointer callback. */
-static void pointer_publish_at(float x, float y, uint32_t pressed, int wheel) {
+static void pointer_publish_with(float x, float y, uint32_t pressed, uint32_t released, int wheel) {
     int ww = 0, wh = 0, pw = 0, ph = 0;
     hos_sdl_window_size(window, &ww, &wh);
     hos_sdl_pixel_size(window, &pw, &ph);
@@ -112,15 +192,17 @@ static void pointer_publish_at(float x, float y, uint32_t pressed, int wheel) {
     const int valid = ww > 0 && wh > 0 && isfinite(px) && isfinite(py) &&
                       px >= INT32_MIN && px <= INT32_MAX && py >= INT32_MIN && py <= INT32_MAX;
     if (valid) sample.x = (int32_t)px, sample.y = (int32_t)py;
-    sample.held = ptr_held, sample.pressed = pressed, sample.wheel = wheel;
+    sample.held = ptr_held, sample.pressed = pressed, sample.released = released, sample.wheel = wheel;
     if (__atomic_load_n(&bridge_ptr_on, __ATOMIC_ACQUIRE)) {   /* (the bridge's point and buttons; the window's size still) */
         sample.x = __atomic_load_n(&bridge_ptr_x, __ATOMIC_RELAXED), sample.y = __atomic_load_n(&bridge_ptr_y, __ATOMIC_RELAXED);
         sample.held = __atomic_load_n(&bridge_ptr_held, __ATOMIC_RELAXED), sample.pressed = 0;
-        hos_pointer_publish(&pointer, sample, pw > 0 && ph > 0 && !mouse_captured);
+        hos_pointer_publish(&pointer, sample, pw > 0 && ph > 0 && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED));
         return;
     }
-    hos_pointer_publish(&pointer, sample, valid && ptr_in && !mouse_captured && hos_posix_window[0]);
+    hos_pointer_publish(&pointer, sample, valid && ptr_in && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED) &&
+                       hos_posix_window[0]);
 }
+static void pointer_publish_at(float x, float y, uint32_t pressed, int wheel) { pointer_publish_with(x, y, pressed, 0, wheel); }
 static void pointer_update(uint32_t pressed, int wheel) {
     float x = 0, y = 0;
     hos_sdl_mouse_position(&x, &y);
@@ -160,7 +242,8 @@ static void gm_focus_changed(int focused) {
 static void gm_idle_tick(void) {
     const int focused = hos_posix_window[0];
     gm_focus_changed(focused);
-    if (focused && gm_shown && !menu_open && !mouse_captured && hos_now_ns() - gm_mouse_ns >= GM_IDLE_HIDE_NS) gm_shown = 0;
+    if (focused && gm_shown && !menu_open && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED) &&
+        hos_now_ns() - gm_mouse_ns >= GM_IDLE_HIDE_NS) gm_shown = 0;
 }
 /* a move to (x, y): from the last point a move counted at, any other point while shown, more than 4 units away while hidden */
 static void gm_mouse_moved(float x, float y) {
@@ -183,7 +266,8 @@ static void cursor_apply(void) {
     gm_idle_tick();
     const int hide = !menu_open && hos_posix_window[0] && !gm_cursor_shown();
     if (hide != cursor_hidden) cursor_hidden = hide, hos_sdl_cursor(!hide);
-    const int shape = hide || mouse_captured ? 0 : __atomic_load_n(&cursor_wanted, __ATOMIC_ACQUIRE);
+    const int shape = hide || __atomic_load_n(&mouse_captured, __ATOMIC_RELAXED) ?
+                      0 : __atomic_load_n(&cursor_wanted, __ATOMIC_ACQUIRE);
     if (shape != cursor_shape_set) cursor_shape_set = shape, hos_sdl_cursor_shape(shape);
 }
 
@@ -390,7 +474,7 @@ int hos_display_pointer(int action, int x, int y, uint32_t button) {
     __atomic_store_n(&bridge_ptr_y, y, __ATOMIC_RELAXED);
     __atomic_store_n(&bridge_ptr_on, 1, __ATOMIC_RELEASE);
     sample.x = x, sample.y = y, sample.held = held;
-    hos_pointer_publish(&pointer, sample, !mouse_captured);
+    hos_pointer_publish(&pointer, sample, !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED));
     return 1;
 }
 static MkwVkMonitor window_monitors[HOS_MONITOR_MAX];
@@ -424,8 +508,8 @@ static MkwVkWindow vk_window = {MKWVK_WINDOW_VERSION, create_surface, drawable_s
 static int esc_had_capture;
 static void mouse_capture(int on) {
     if (on && HOS_SETTING(mouse_camera, 0) == 2) return;   /* (Mouse camera Off: the mouse plays no part) */
-    if (on == (int)mouse_captured) return;
-    mouse_captured = on;
+    if (on == __atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) return;
+    __atomic_store_n(&mouse_captured, on, __ATOMIC_RELAXED);
     InterlockedExchange(&mouse_dx, 0);
     InterlockedExchange(&mouse_dy, 0);
     if (on) esc_had_capture = 0;
@@ -444,7 +528,11 @@ static void set_fullscreen(int on) {
         return;
     }
     failed_logged=0;
-    fullscreen=hos_sdl_is_fullscreen(window); hos_posix_window[3]=fullscreen;
+    /* (what was asked is the state: SteamOS's Gamescope composites the game to the whole screen but never grants
+       SDL's fullscreen flag, and a menu that read the flag back would "correct" the player's own Fullscreen off
+       and save that, starting them windowed every time: issue #3498. hos_sdl_fullscreen_target already returned
+       ok, so the request stands.) */
+    fullscreen=on; hos_posix_window[3]=on;
     refresh_monitors();
     hos_log("display: %s", fullscreen ? "fullscreen (F11 for a window)" : "windowed");
 }
@@ -514,7 +602,17 @@ void hos_window_restart(void) { hos_posix_post_message(WM_APP + 9, 0, 0); }
 void hos_window_quit(void) {
     if (window) hos_posix_post_message(WM_CLOSE, 0, 0);
 }
-/* the menu opened: the mouse let go (its capture kept for later); closed: the capture back, if the window still has the focus */
+/* one of the game's own screens in front (pause, items, map, the title's; game-core's menus.rs: hos_mouse_game_menu each
+   frame one runs), window thread only; and the mouse's buttons pressed there that are its controls (screen_buttons) */
+static int game_menu_open;
+static uint32_t screen_down;
+static void screen_buttons_tell(void) {
+    if (menu_open) screen_down = 0;   /* (the Insert menu takes them; a screen closing does not: each till its up) */
+    const uint32_t v = (game_menu_open && !menu_open ? 0x80000000u : 0) | screen_down | (ui_held & ptr_held) << 8;
+    __atomic_store_n(&screen_buttons, v, __ATOMIC_RELEASE);
+}
+/* the menu opened: the mouse let go (its capture kept for later); closed: the capture back, if the window still has the focus.
+   A game screen still in front keeps it let go: the capture comes back as that closes (game_menu_mouse) */
 static int captured_before_menu;
 static void menu_mouse(int request) {
     const int open = request != 0;
@@ -522,15 +620,63 @@ static void menu_mouse(int request) {
     menu_open = open;
     if (open) {
         hos_input_clear_toggles();
-        captured_before_menu = (int)mouse_captured || (request == 2 && esc_had_capture);   /* (opened by Esc, which let it go) */
+        /* (opened by Esc, which let it go; over a game screen, which let it go first: as that one kept it) */
+        captured_before_menu = __atomic_load_n(&mouse_captured, __ATOMIC_RELAXED) || (request == 2 && esc_had_capture) ||
+                               (game_menu_open && captured_before_menu);
         esc_had_capture = 0;
         mouse_capture(0);
         hos_pointer_reset(&pointer);
         pointer_update(0, 0);
-    } else {
+    } else if (!game_menu_open) {
         if (captured_before_menu && hos_posix_window[0]) mouse_capture(1);
         captured_before_menu = 0;
     }
+    screen_buttons_tell();
+}
+/* one of the game's screens opened: a mouse the camera holds let go (its capture kept for later), so the cursor is free
+   there and a mod window takes its clicks; closed: the capture back, if the window still has the focus. The Insert menu
+   open over it decides nothing meanwhile: whichever closes last gives the capture back. As on Windows (host/display.c
+   menus_mouse), with no pointing of the game's own: its buttons stay its controls (hos_mouse_screen_buttons) */
+static void game_menu_mouse(int open) {
+    if (open == game_menu_open) return;
+    game_menu_open = open;
+    if (!menu_open) {
+        if (open) {
+            captured_before_menu = __atomic_load_n(&mouse_captured, __ATOMIC_RELAXED);
+            mouse_capture(0);
+            gm_shown = 0;   /* (hidden till the mouse is used, at once, as on Windows: a pad's player sees no cursor) */
+            /* (a press held from play is the game's: named for the screen till its up, so it goes on counting, as the
+               ocarina's song sheet needs of ZL; one the UI took is not, nor the click that took the capture) */
+            screen_down = ptr_held & ~ui_held & ~capture_down;
+        } else {
+            if (captured_before_menu && hos_posix_window[0]) mouse_capture(1);
+            captured_before_menu = 0;
+        }
+    }
+    screen_buttons_tell();
+}
+/* (game-core's menus.rs, the game's thread) one of the game's screens is in front this frame, told each frame it is;
+   frames go on with none of them in front: told to the window's thread at its next turn (game_menu_asked), once a
+   change. game_screen_in_front is whether one is: a frame that changes nothing reads it and writes nothing (no time is kept
+   here, unlike Windows' host/display.c, whose 300 ms fallback reads its time) */
+static volatile int game_menu_asked = -1;
+static volatile int game_screen_in_front;
+void hos_mouse_game_menu(void) {
+    if (__atomic_load_n(&game_screen_in_front, __ATOMIC_RELAXED)) return;   /* (a steady frame) */
+    int was = 0;
+    if (__atomic_compare_exchange_n(&game_screen_in_front, &was, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+        __atomic_store_n(&game_menu_asked, 1, __ATOMIC_RELEASE);
+}
+void hos_mouse_game_menu_gone(void) {
+    if (!__atomic_load_n(&game_screen_in_front, __ATOMIC_RELAXED)) return;   /* (none up: a steady frame) */
+    int was = 1;
+    if (__atomic_compare_exchange_n(&game_screen_in_front, &was, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+        __atomic_store_n(&game_menu_asked, 0, __ATOMIC_RELEASE);
+}
+/* (the window's thread, each turn) a screen opened or the screens closed, as the game's thread told it */
+static void game_menu_take(void) {
+    const int asked = __atomic_exchange_n(&game_menu_asked, -1, __ATOMIC_ACQ_REL);
+    if (asked >= 0) game_menu_mouse(asked);
 }
 static int sdl_ready;
 int hos_display_owns_sdl(void) { return sdl_ready; }   /* (controllers stay on this thread while it runs SDL) */
@@ -658,7 +804,30 @@ void hos_display_wait_windowless(HANDLE game) {
    corners here) and routes their events to them (popout_event), apart from the game window's. Borderless, moved by the
    title bar UI says (SDL_SetWindowHitTest); their place kept for the run, by key (Wayland: the compositor places them).
    None under gamescope (Steam Deck's Game Mode, a nested gamescope): one window is all it shows ---- */
-enum { POP_MAX = 8, POP_PLACES = 16 };
+enum { POP_MAX = 8, POP_PLACES = 16, POP_TOP_TRIES = 3 };
+/* (pop_lock) a pop-out's popOutOnTop: what its mod asks (on; each change a new ask, gen), what was last asked of SDL for
+   its window (set), and how many times SDL refused the current ask (tries) */
+typedef struct PopTop {
+    int on, set, tries;
+    uint32_t gen;
+} PopTop;
+/* (pop_lock) its mod's ask this present: a change is a new ask, with tries of its own */
+static void pop_top_ask(PopTop *t, int on) {
+    if (t->on != on) t->on = on, t->tries = 0, t->gen++;
+}
+/* (pop_lock) what this turn asks of SDL, while the window is not as last asked and that ask has tries left: 1, the value
+   (*on), its ask (*gen) and what was asked before (*was); the window is taken as asked meanwhile */
+static int pop_top_take(PopTop *t, int *on, uint32_t *gen, int *was) {
+    if (t->set == t->on || t->tries >= POP_TOP_TRIES) return 0;
+    *on = t->on, *gen = t->gen, *was = t->set, t->set = t->on;
+    return 1;
+}
+/* (pop_lock) SDL refused the value asked for gen: the window as it was before, so a later turn asks again; a try is
+   counted only for that ask while it is still the current one (a newer ask keeps its own tries). Its tries (0: none) */
+static int pop_top_refused(PopTop *t, uint32_t gen, int was) {
+    t->set = was;
+    return t->gen == gen ? ++t->tries : 0;
+}
 typedef struct Pop {
     uint64_t key;
     void *w;
@@ -667,6 +836,7 @@ typedef struct Pop {
     float size[2], drag[4];
     char title[128];
     int titled, units_w, units_h;
+    PopTop top;   /* (MKW_UI_POPOUT_ON_TOP: asked by its mod, asked of SDL) */
     float scale, density;   /* (this thread's reading, for the renderer's thread) */
     int focused, pointer_in;
     float x, y;
@@ -674,6 +844,8 @@ typedef struct Pop {
     int wheel;   /* 1/120 notches */
     uint32_t nkeys, ntext;
     uint16_t keys[MKW_VK_POPOUT_KEYS];
+    uint32_t nrepeats;
+    uint16_t repeats[MKW_VK_POPOUT_REPEATS];
     uint32_t text[MKW_VK_POPOUT_TEXT];
     uint8_t *pix;
     uint32_t pw, ph, pcap;
@@ -729,6 +901,8 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         if (nt) memcpy(t, want[a].title, nt);
         t[nt] = 0;
         if (strcmp(t, p->title)) strcpy(p->title, t), p->titled = 0, sync = 1;
+        const int top = (want[a].flags & MKW_UI_POPOUT_ON_TOP) != 0;   /* (this thread's next turn sets it on the window) */
+        pop_top_ask(&p->top, top);
     }
     for (int i = 0; i < POP_MAX; i++) {
         Pop *p = &pops[i];
@@ -742,10 +916,11 @@ int hos_display_popouts(const struct MkwUiPopoutAsk *want, uint32_t nwant, MkwVk
         g->focused = (uint32_t)p->focused, g->pointer_in = (uint32_t)(p->pointer_in || p->pressed || p->released);
         g->x = p->x, g->y = p->y, g->held = p->held, g->pressed = p->pressed, g->released = p->released;
         g->wheel = p->wheel / 120, p->wheel %= 120;
-        g->nkeys = p->nkeys, g->ntext = p->ntext;
+        g->nkeys = p->nkeys, g->ntext = p->ntext, g->nrepeats = p->nrepeats;
         memcpy(g->keys, p->keys, sizeof g->keys);
+        memcpy(g->repeats, p->repeats, sizeof g->repeats);
         memcpy(g->text, p->text, sizeof g->text);
-        p->pressed = p->released = 0, p->nkeys = p->ntext = 0;
+        p->pressed = p->released = 0, p->nkeys = p->ntext = p->nrepeats = 0;
     }
     ReleaseSRWLockExclusive(&pop_lock);
     if (sync) __atomic_store_n(&pop_sync_asked, 1, __ATOMIC_RELEASE);
@@ -837,7 +1012,10 @@ static int popout_event(const HosSdlEvent *e) {
             int vk = ui_key_vk(e->key, e->scancode);
             if (vk == VK_LSHIFT || vk == VK_RSHIFT) vk = VK_SHIFT;
             if (vk == VK_LCONTROL || vk == VK_RCONTROL) vk = VK_CONTROL;
-            if (vk && !e->repeat && !(e->mod & 0x300) && p->nkeys < MKW_VK_POPOUT_KEYS) p->keys[p->nkeys++] = (uint16_t)vk;
+            if (vk && !(e->mod & 0x300)) {
+                if (e->repeat) mkw_vk_popout_repeat(p->repeats, &p->nrepeats, (uint16_t)vk);
+                else if (p->nkeys < MKW_VK_POPOUT_KEYS) p->keys[p->nkeys++] = (uint16_t)vk;
+            }
             /* (a text field's editing keys, repeats too; UI's select all, copy, cut) */
             int edit = 0;
             if ((e->key == 'a' || e->key == 'c' || e->key == 'x') && (e->mod & 0xC0) && !(e->mod & 0x300))
@@ -868,7 +1046,10 @@ static int popout_event(const HosSdlEvent *e) {
         ReleaseSRWLockExclusive(&pop_lock);
         hos_sdl_free(t);
     }
-    return ours;
+    /* (one of a pop-out window gone: SDL2 sends a destroyed window's focus lost and leave as it goes, after popouts_turn
+       emptied its slot. No window's: not the game window's, whose close ends the game) */
+    const uint32_t game = hos_sdl_window_id(window);
+    return ours || (game && e->window != game);
 }
 
 /* this thread's turn: the windows made, closed, sized and titled as last asked; their scales read; the newest pictures shown */
@@ -930,13 +1111,15 @@ static void popouts_turn(void) {
         const float scale = hos_sdl_window_scale(w), density = hos_sdl_window_density(w);
         uint8_t *pix = NULL;
         uint32_t pw = 0, ph = 0;
-        int resize = 0, retitle = 0, first = 0, uw = 0, uh = 0;
+        int resize = 0, retitle = 0, first = 0, uw = 0, uh = 0, retop = 0, top = 0, top_was = 0;
+        uint32_t top_gen = 0;
         AcquireSRWLockExclusive(&pop_lock);
         p->scale = scale, p->density = density;
         const float k = scale / density;
         uw = (int)(p->size[0] * k + 0.5f), uh = (int)(p->size[1] * k + 0.5f);
         if (uw > 0 && uh > 0 && (uw != p->units_w || uh != p->units_h)) p->units_w = uw, p->units_h = uh, resize = 1;
         if (!p->titled) strcpy(title, p->title), p->titled = 1, retitle = 1;
+        retop = pop_top_take(&p->top, &top, &top_gen, &top_was);
         if (p->fresh && p->pix) {   /* (copied out: the blit runs without the lock; no copy: still fresh, tried next turn) */
             pix = (uint8_t *)malloc((size_t)p->pw * p->ph * 4);
             if (pix) {
@@ -948,6 +1131,25 @@ static void popouts_turn(void) {
         ReleaseSRWLockExclusive(&pop_lock);
         if (resize) hos_sdl_set_window_size(w, uw, uh);
         if (retitle) hos_sdl_set_window_title(w, title);
+        /* (popOutOnTop: asked to stay above ordinary windows, or back among them; before it is first shown. Where there is no
+           such ask (an old SDL, native Wayland) it is a window like any, said once) */
+        if (retop) {
+            static int unasked_said;
+            const int got = hos_sdl_window_on_top(w, top);
+            if (got < 0 && top && !unasked_said)
+                unasked_said = 1, hos_log("display: pop-out windows cannot be asked to stay on top here (video driver %s, or no "
+                                          "SDL_SetWindowAlwaysOnTop): they stay windows like any", hos_sdl_video_driver());
+            else if (!got) {   /* (refused: the window as it was, asked again on the next turns, POP_TOP_TRIES times for an ask) */
+                int tries = 0;
+                AcquireSRWLockExclusive(&pop_lock);
+                if (p->w == w) tries = pop_top_refused(&p->top, top_gen, top_was);
+                ReleaseSRWLockExclusive(&pop_lock);
+                if (tries) hos_log("display: a pop-out window's stay-on-top (%s) was refused (try %d of %d): %s", top ? "on" : "off",
+                                   tries, (int)POP_TOP_TRIES, hos_sdl_error());
+                else hos_log("display: a pop-out window's stay-on-top (%s) was refused, for an ask since changed: %s", top ? "on" : "off",
+                             hos_sdl_error());
+            }
+        }
         if (pix) {
             if (first) hos_sdl_show_window(w);
             hos_sdl_window_blit(w, pix, (int)pw, (int)ph, (int)pw * 4, POP_BACKGROUND);
@@ -1021,7 +1223,8 @@ void hos_display_loop(void) {
         hos_sdl_pads_pump();
         if (GetTickCount() - refresh_asked >= 1000) {   /* (the window may have moved to another display) */
             refresh_asked = GetTickCount();
-            fullscreen=hos_sdl_is_fullscreen(window); hos_posix_window[3]=fullscreen;
+            /* (fullscreen stays what was asked, not what the compositor reports: see set_fullscreen, issue #3498.
+               refresh_monitors and the retarget below still follow a display change.) */
             refresh_monitors();
             if (fullscreen) set_fullscreen(1);
             int dw,dh;
@@ -1069,7 +1272,10 @@ void hos_display_loop(void) {
                     hos_background_focus_changed();
                     esc_had_capture = 0;
                     mouse_capture(0);
-                    ptr_in = 0, ptr_held = 0;
+                    ptr_in = 0, ptr_held = 0, capture_down = 0;
+                    /* (a game screen's presses dropped with the focus: their up may come to another window, or none
+                       at all; only a down in this window names one again) */
+                    screen_down = 0, screen_buttons_tell();
                     break;
                 case HOS_SDL_EV_MOUSE_LEAVE:
                     /* (Wayland: turning the relative mode on sends a leave in the same millisecond (Mutter), and
@@ -1091,7 +1297,7 @@ void hos_display_loop(void) {
                         const int counts = hos_keyboard_counts(0);
                         if (!e.repeat && !counts) hos_keyboard_note_dropped();
                         if (ui_key_vk(e.key, scancode) == VK_ESCAPE && counts) {   /* Esc, a remapped one too (it may open the Insert menu: the capture comes back) */
-                            if (!menu_open && mouse_captured) esc_had_capture = 1;
+                            if (!menu_open && __atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) esc_had_capture = 1;
                             mouse_capture(0);
                         }
                     }
@@ -1100,22 +1306,57 @@ void hos_display_loop(void) {
                     if (hos_text_focus()) text_key(&e);   /* (a text field of the Insert menu has the keyboard) */
                     break;
                 }
-                case HOS_SDL_EV_MOUSE_DOWN:
+                case HOS_SDL_EV_MOUSE_DOWN: {
+                    game_menu_take();   /* (a screen opened or closed since the last turn: before this press is routed) */
+                    const uint32_t bit = sdl_button_bit(e.button);
+                    ptr_ev_x = e.x, ptr_ev_y = e.y;
                     ptr_in = 1;
-                    ptr_held |= sdl_button_bit(e.button);
+                    ptr_held |= bit;
                     gm_mouse_used();
-                    if (menu_open) pointer_publish_at(e.x, e.y, sdl_button_bit(e.button), 0);   /* (the menu's click) */
-                    else if (renderer && !mouse_captured) mouse_capture(1);
+                    /* (the menu's click, or a UI window's at its point; the side buttons stay their controls' outside the
+                       menu, as on Windows) */
+                    int due = 0;   /* (one look: the UI's rectangles and its answer as they were together) */
+                    if (menu_open || (!(bit & (HOS_MOUSE_X1 | HOS_MOUSE_X2)) && ui_owns(e.x, e.y, &due)) ||
+                        (bit == HOS_MOUSE_LEFT && due)) {   /* (the UI's answer to its last click not in yet) */
+                        ui_held |= bit;
+                        ui_press_ns = hos_now_ns();
+                        pointer_publish_at(e.x, e.y, bit, 0);
+                    } else {
+                        ui_held &= ~bit;   /* (a press of the UI's whose up never came here, lost with the focus) */
+                        if (game_menu_open) screen_down |= bit;   /* (a game screen: its control, never the camera's capture) */
+                        else if (renderer && !__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) {
+                            mouse_capture(1);
+                            if (__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) capture_down |= bit;
+                        }
+                    }
+                    screen_buttons_tell();   /* (the screen's presses and the UI's, as they are now: the input's) */
                     break;
-                case HOS_SDL_EV_MOUSE_UP:
-                    ptr_held &= ~sdl_button_bit(e.button);
+                }
+                case HOS_SDL_EV_MOUSE_UP: {
+                    game_menu_take();
+                    const uint32_t bit = sdl_button_bit(e.button);
+                    ptr_ev_x = e.x, ptr_ev_y = e.y;
+                    ptr_held &= ~bit;
+                    /* (the release of a press the UI took, latched: a tap's press and release between two frames) */
+                    if (menu_open || (ui_held & bit)) pointer_publish_with(e.x, e.y, 0, bit, 0);
+                    ui_held &= ~bit, capture_down &= ~bit, screen_down &= ~bit;
+                    screen_buttons_tell();
                     break;
-                case HOS_SDL_EV_MOUSE_WHEEL:
-                    if (menu_open) pointer_update(0, (int)(e.wheel * 120));
+                }
+                case HOS_SDL_EV_MOUSE_WHEEL:   /* (the UI's over one of its windows, at the point it turned: the event's
+                                                    own where the SDL gives it, else the one the events had reached) */
+                    game_menu_take();
+                    if (e.at) ptr_ev_x = e.x, ptr_ev_y = e.y;
+                    if (ui_owns(ptr_ev_x, ptr_ev_y, NULL)) pointer_publish_at(ptr_ev_x, ptr_ev_y, 0, (int)(e.wheel * 120));
                     break;
-                case HOS_SDL_EV_MOUSE_MOTION:
-                    if (!mouse_captured) ptr_in = 1, gm_mouse_moved(e.x, e.y);
-                    if (mouse_captured) {   /* (SDL3's motion comes in fractions of a pixel: the remainders kept for the next) */
+                case HOS_SDL_EV_MOUSE_MOTION: {
+                    /* (a screen opened or closed since, told first: a motion made while the pointer was free is never
+                       the camera's, the capture taken back meanwhile or not) */
+                    const int captured_before = (int)__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED);
+                    game_menu_take();
+                    ptr_ev_x = e.x, ptr_ev_y = e.y;
+                    if (!__atomic_load_n(&mouse_captured, __ATOMIC_RELAXED)) ptr_in = 1, gm_mouse_moved(e.x, e.y);
+                    else if (captured_before) {   /* (SDL3's motion comes in fractions of a pixel: the remainders kept for the next) */
                         static float rx, ry;
                         rx += e.dx, ry += e.dy;
                         const LONG dx = (LONG)rx, dy = (LONG)ry;
@@ -1124,6 +1365,7 @@ void hos_display_loop(void) {
                         InterlockedExchangeAdd(&mouse_dy, dy);
                     }
                     break;
+                }
                 case HOS_SDL_EV_TEXT:
                     hos_text_put_utf8(e.text, 0);
                     hos_text_compose(NULL, -1);   /* (what was composed is typed: no composition left) */
@@ -1150,6 +1392,7 @@ void hos_display_loop(void) {
         if (asked >= 0) set_fullscreen(asked);
         const int menu = __atomic_exchange_n(&menu_asked, -1, __ATOMIC_ACQ_REL);
         if (menu >= 0) menu_mouse(menu);
+        game_menu_take();
         if (__atomic_load_n(&restart_asked, __ATOMIC_ACQUIRE)) {
             hos_restart_ask();
             rx_close_asked();

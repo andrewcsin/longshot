@@ -199,6 +199,10 @@ on the game's thread every 2 s, so up to 2 s old; null before the first count.""
 containers taken are a mod's count (`provideStat("heartContainers", n)`: the system mod Heart containers reads where \
 they are in the game's own files, off the game's thread, and their flags), so null until one gives it, while none \
 does, and on a save whose numbers do not add up.""", feature = "player.state.heartPieces" },
+  { name = "airPeakY", type = "number?", doc = """The highest y Link reached since he last stood on the ground, in \
+metres, as the game keeps it for his fall damage: his own y while he stands, and the top of his jump or the ledge he \
+dropped from while he is in the air. A fall is measured from it. `resetAirPeak()` sets it to where he is now. Null \
+when it cannot be read.""", feature = "player.state.airPeakY" },
 ]
 
 [[record]]
@@ -1728,7 +1732,7 @@ name = "EffectPoint"
 since = "0.1"
 doc = "Where in the frame a screen effect runs (`gfx.effect`'s `at`)."
 values = [
-  { name = "beforeUpscale", doc = "On the 3D scene at the render size, before the upscaler (DLSS, FSR, XeSS, the game's own) takes it: what the upscaler then sharpens and keeps from frame to frame. Not reached where the scene is kept in a format the renderer cannot write back (some Render resolution shares, a GPU whose upscale network does not translate): `info()` says so." },
+  { name = "beforeUpscale", doc = "On the 3D scene at the render size, before the upscaler (DLSS, FSR, XeSS, the game's own) takes it: what the upscaler then sharpens and keeps from frame to frame. Reached at every Render resolution (the game's own tone map keeps the scene as RGB9E5 bits, which the renderer reads and packs again; where it cannot, `info()` says `unsupported` and why). Not reached at all on a GPU whose upscale network does not translate, nor with Native HDR's PsychoV35 scene and the game's own upscaler: the effect stays `waiting` there." },
   { name = "afterUpscale", doc = "On the upscaled picture at the output size, before the game draws its HUD over it. The default." },
   { name = "beforeHud", doc = "The last moment before the game's HUD: in this game the HUD is drawn right after the upscale, so this is afterUpscale's moment, after the afterUpscale effects." },
   { name = "output", doc = "At present, on the finished picture with the HUD and frame generation's made frames, before Longshot's overlays: an output effect's (`gfx.outputEffect`). `gfx.effect` does not take it." },

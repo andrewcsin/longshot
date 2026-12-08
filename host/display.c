@@ -32,7 +32,7 @@ void rx_close_asked(void);   /* host/rx_backend.c */
 #endif
 #include "game_settings.h"   /* the game's settings snapshot */
 
-void hos_restart_ask(void);        /* (host/hos_close.c) */
+uint32_t hos_restart_window(int foreground);   /* (host/hos_close.c) */
 void hos_window_closed_exit(void);
 int hos_text_focus(void);          /* (host/rx_backend.c: the Insert menu's text fields, MkwVkHost.take_text) */
 void hos_text_put(uint32_t c);
@@ -86,6 +86,12 @@ static int game_menu_open;
    menu takes, stay their controls'. host/nn_hid.c mouse_buttons_arm) */
 static volatile LONG game_menu_mouse;
 int hos_mouse_in_game_menu(void) { return (int)game_menu_mouse; }
+/* (nn_hid.c) Linux's game screens with the mouse let go and no pointing of their own (host/posix/display_sdl.c): here the
+   game's menus point with it, hos_mouse_in_game_menu */
+int hos_mouse_screen_buttons(uint32_t *down) {
+    *down = 0;
+    return 0;
+}
 static volatile LONG64 game_menu_seen_ns;
 static HosPointer game_pointer = HOS_POINTER_INIT;
 /* The cursor over the game's window, in play and in the game's menus (not the Insert menu), is shown until the pads or
@@ -811,7 +817,21 @@ int hos_window_menu_mouse(int free, int esc_opened) {
 void hos_window_restart(void) { if (hwnd) PostMessageA(hwnd, WM_APP + 9, 0, 0); }
 void hos_window_quit(void) { if (hwnd) PostMessageA(hwnd, WM_CLOSE, 0, 0); }
 
+static DWORD foreground_pid(void) {
+    HWND front = GetForegroundWindow();
+    DWORD pid = 0;
+    if (front) GetWindowThreadProcessId(front, &pid);
+    return pid;
+}
+
+static void log_managed_reveal(void) {
+    const DWORD pid = foreground_pid(), ours = GetCurrentProcessId();
+    hos_log("display: managed first reveal (foreground process %lu, game process %lu)",
+            (unsigned long)pid, (unsigned long)ours);
+}
+
 static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    static int restart_waiting_for_enter;
     switch (msg) {
     case WM_APP + 17:   /* (longshot: the pop-out windows asked changed, MkwVkHost.popouts) */
         popouts_sync();
@@ -1033,9 +1053,6 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         }
         pointer_update(w, 0, 0);
         return 0;
-    case WM_ACTIVATEAPP:   /* (Pause in background, host/background_pause.c: a held game looks again at once) */
-        hos_background_focus_changed();
-        break;
     case WM_SETFOCUS:
         gm_focus_changed(1);
         cursor_shape_now(w);
@@ -1088,12 +1105,36 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP + 13:
         show_game_window(w);
         if (hos_monitor_start_fullscreen()) set_fullscreen(w, 1);
+        log_managed_reveal();
         launcher_game_ready();
         return 0;
     case WM_APP + 9:   /* (the Insert menu's Restart now: closed as by the player, then started again by the builder: host/hos_close.c) */
-        hos_restart_ask();
+        /* Enter confirms on key-down. Wait for its key-up while we still own the foreground, since input
+           delivered elsewhere after hiding can revoke the grant. GetKeyState follows this thread's queue. */
+        if (GetKeyState(VK_RETURN) < 0 && foreground_pid() == GetCurrentProcessId()) {
+            restart_waiting_for_enter = 1;
+            return 0;
+        }
+        goto restart;
+    case WM_ACTIVATEAPP:   /* (Pause in background, host/background_pause.c: a held game looks again at once) */
+        hos_background_focus_changed();
+        if (wp || !restart_waiting_for_enter) break;
+        goto restart;
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+        if (wp != VK_RETURN || !restart_waiting_for_enter) break;
+    restart: {
+        restart_waiting_for_enter = 0;
+        const int foreground = msg != WM_ACTIVATEAPP && foreground_pid() == GetCurrentProcessId();
+        const DWORD builder = hos_restart_window(foreground);
+        /* The builder has accepted the restart. Pass it the grant before hiding, provided we still own the
+           foreground. The builder can pass it on when it starts the replacement. */
+        if (builder && foreground && foreground_pid() == GetCurrentProcessId())
+            AllowSetForegroundWindow(builder);
+    }
         /* fall through */
     case WM_CLOSE:
+        restart_waiting_for_enter = 0;
         /* Release cursor capture and hide the window immediately so the player
            doesn't see a frozen game window while pipeline cache save, swapchain
            retirement, and save/pad cleanup finish synchronously. The HWND stays
@@ -1470,6 +1511,11 @@ static LRESULT CALLBACK pop_wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         ReleaseSRWLockExclusive(&pop_lock);
         return 0;
     }
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+        /* The pop-out shares the game window's thread and may have received the confirming Enter. */
+        if (wp == VK_RETURN && hwnd) wndproc(hwnd, msg, wp, lp);
+        break;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
         if (msg == WM_SYSKEYDOWN && wp != VK_F10) break;   /* (Alt+F4 and the rest: Windows') */

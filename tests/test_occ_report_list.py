@@ -499,7 +499,7 @@ std::unordered_map<uint64_t, uint32_t> ev_values, cpu_events;
 uint32_t event_value_in(const std::unordered_map<uint64_t, uint32_t>&, uint64_t) { return 0; }
 uint64_t frame_first_value, st_stops, st_resume_captures, st_forced_waits, st_resumed, done_max, st_submits;
 std::atomic<uint64_t> pushed;
-std::vector<uint64_t> rec_open_values, memory_values;
+std::vector<uint64_t> rec_open_values, memory_values, rec_open_whole;
 const uint8_t* met_resumed_at = nullptr;
 using VkCommandBuffer = int;
 struct { VkCommandBuffer cmd; } recording, *rec_cur = &recording;

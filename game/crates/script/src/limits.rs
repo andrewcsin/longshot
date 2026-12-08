@@ -15,10 +15,11 @@
 //!   function, in the cost line and `inspect()`'s `lastSlow` (`apiCpuMs`, each call's `cpuMs`). The wall clock is only a guard against a real
 //!   hang: [`WALL_FACTOR`] times the budget, at least [`WALL_MIN_NS`] (5 s). Major page faults are logged as
 //!   information, at most every 10 s a mod, and never fault a mod.
-//! - **callback** 5 ms. The interpreter polls the interrupt every 10,000 steps; the watchdog (crate::watchdog) has it
+//! - **callback** 50 ms (hard hang guard). The interpreter polls the interrupt every 10,000 steps; the watchdog (crate::watchdog) has it
 //!   poll at its next step once a call's budget has passed on the wall clock. Time in one builtin is not interrupted:
 //!   a callback that ran past its budget there is a fault when it returns.
-//! - **mod a frame** 2 ms of one mod's script in a game frame is warned about (at most every 10 s), 8 ms faults.
+//! - **mod a frame** 2 ms of one mod's script in a game frame is warned about (at most every 10 s), 50 ms faults;
+//!   sustained overruns past 5 ms/frame are tracked by a wall-time-drained leaky bucket.
 //! - **all a frame** 4 ms of every mod's script together in a frame is warned about.
 //! - **faults** 3 in a minute stop the mod for the session. One call that ran more than [`OVERRUN_STOP_NS`] of CPU past
 //!   its budget stops it at once.

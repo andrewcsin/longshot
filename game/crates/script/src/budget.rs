@@ -398,7 +398,7 @@ pub fn frame_average(avg: i64, spent: i64) -> i64 {
 }
 
 /// Wall-time-drained leaky bucket for sustained per-frame slowdown detection: ignores isolated UI/init spikes,
-/// triggers once per session when accumulated overrun past [`crate::limits::STEADY_FRAME_NS`] crosses
+/// triggers once per mod instance when accumulated overrun past [`crate::limits::STEADY_FRAME_NS`] crosses
 /// [`crate::limits::SLOW_BUCKET_NS`].
 #[derive(Debug, Clone, Default)]
 pub struct SlowBucket {
@@ -406,20 +406,28 @@ pub struct SlowBucket {
     pub overrun_ns: i64,
     /// Last wall-clock timestamp recorded, in nanoseconds.
     pub last_now_ns: i64,
-    /// Whether the sustained-slowdown notice has already fired this session.
+    /// Whether the sustained-slowdown notice has already fired for this mod instance.
     pub prompted: bool,
 }
 
 impl SlowBucket {
+    /// Idle gap threshold above which wall-time decay also applies before an over-budget frame (e.g. long pause).
+    const IDLE_GAP_NS: i64 = 100_000_000;
+
     /// Record `spent_ns` of script CPU at wall time `now_ns`. Returns `true` once when sustained slowdown is detected.
     pub fn record(&mut self, spent_ns: i64, now_ns: i64) -> bool {
+        let excess = (spent_ns - crate::limits::STEADY_FRAME_NS).max(0);
         if self.last_now_ns > 0 && now_ns > self.last_now_ns {
             let dt_ns = now_ns - self.last_now_ns;
-            let drain = (dt_ns as i128 * crate::limits::SLOW_DRAIN_PER_SEC_NS as i128 / 1_000_000_000) as i64;
-            self.overrun_ns = (self.overrun_ns - drain).max(0);
+            // Drain on in-budget frames (and across long idle pauses) so isolated bursts decay, while recurring
+            // over-budget frames at 30 fps or 60 fps are not erased by frame-interval drain.
+            let drain_dt = if excess == 0 { dt_ns } else { dt_ns.saturating_sub(Self::IDLE_GAP_NS) };
+            if drain_dt > 0 {
+                let drain = (drain_dt as i128 * crate::limits::SLOW_DRAIN_PER_SEC_NS as i128 / 1_000_000_000) as i64;
+                self.overrun_ns = (self.overrun_ns - drain).max(0);
+            }
         }
         self.last_now_ns = now_ns;
-        let excess = (spent_ns - crate::limits::STEADY_FRAME_NS).max(0);
         self.overrun_ns = self.overrun_ns.saturating_add(excess);
         if !self.prompted && self.overrun_ns >= crate::limits::SLOW_BUCKET_NS {
             self.prompted = true;
@@ -464,24 +472,25 @@ mod tests {
 
     #[test]
     fn slow_bucket_ignores_spikes_and_catches_sustained_overrun() {
-        let mut b = SlowBucket::default();
-        let mut now = 1_000_000_000;
-        // One-off 15 ms spike does not trigger.
-        assert!(!b.record(15_000_000, now));
-        // Fast frames drain it back to 0.
-        now += 1_000_000_000;
-        assert!(!b.record(1_000_000, now));
-        assert_eq!(b.overrun_ns, 0);
-        // Sustained 12 ms/frame (7 ms over 5 ms steady) at 60 fps (16.67 ms/frame -> 5 ms drain/frame)
-        // nets +2 ms/frame; after ~250 frames (~4.2 s) it crosses 500 ms and triggers once.
-        let mut triggered = 0;
-        for _ in 0..300 {
-            now += 16_666_667;
-            if b.record(12_000_000, now) {
-                triggered += 1;
+        for frame_dt in [16_666_667_i64, 33_333_333_i64] {
+            let mut b = SlowBucket::default();
+            let mut now = 1_000_000_000;
+            // One-off 15 ms spike does not trigger.
+            assert!(!b.record(15_000_000, now));
+            // Fast frames drain it back to 0.
+            now += 1_000_000_000;
+            assert!(!b.record(1_000_000, now));
+            assert_eq!(b.overrun_ns, 0);
+            // Sustained 12 ms/frame (7 ms over 5 ms steady) at both 60 fps and 30 fps crosses 500 ms and triggers once.
+            let mut triggered = 0;
+            for _ in 0..100 {
+                now += frame_dt;
+                if b.record(12_000_000, now) {
+                    triggered += 1;
+                }
             }
+            assert_eq!(triggered, 1, "triggers once per instance at frame_dt={frame_dt}");
         }
-        assert_eq!(triggered, 1, "triggers once per session when sustained");
     }
 
     #[test]

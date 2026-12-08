@@ -1738,8 +1738,9 @@ mod tests {
         assert_eq!(q.counts(), WriteCounts { made: 2, dropped: 0 });
     }
 
-    /// (#3506's: frame N's write and frame N+1's both published before the actor's next update, merged into one
-    /// entry; #3517's test below, each frame's write taken in turn, had the same name)
+    /// A position written in one frame and a rotation in the next (or the other way round), both published before
+    /// the actor's next update: they merge into one pending entry, whose single call to the body's setter carries
+    /// the whole transform, the new rotation and the new position together.
     #[test]
     fn a_position_and_a_rotation_published_before_one_update_set_a_bodys_transform_whole() {
         const P0: [f32; 3] = [1.0, 2.0, 3.0];

@@ -4,9 +4,11 @@ waiting nothing is shown, and on Linux an uncovered or restored window shows the
 not the one before it nor none, and one still waiting is left alone; each buffer keeps the capacity that is its own.
 
 pop_take (host/display.c for Windows, host/posix/display_sdl.c for Linux) and pop_expose (Linux) are cut from the real
-sources and compiled with a Pop holding only the fields they use. What it does not run: the window's thread, the lock,
-PostMessageW and the premultiply (pop_take's `return p->spare` -> `return p->pix`, or its swap of pcap and scap undone,
-is caught here; the thread's timing is not).
+sources and compiled with a Pop holding only the fields they use. On Windows hos_display_popout_show is cut too, with a
+stand-in PostMessageW that can fail: one paint message till the window paints, and one that could not be posted (its
+queue full) leaves the next picture free to post again. What it does not run: the window's thread, the real lock and
+the premultiply (pop_take's `return p->spare` -> `return p->pix`, its swap of pcap and scap undone, or a failed post
+that leaves fresh set, is caught here; the thread's timing is not).
 
 python -I -B tests/test_popout_handoff.py [--cc gcc]
 """
@@ -90,6 +92,88 @@ int main(void) {
 }
 '''
 
+# Windows' hand-off: hos_display_popout_show, pop_of_window and pop_take cut from host/display.c, with stand-ins for the
+# lock and PostMessageW (made to fail when asked): one paint message till the window has painted, and a message that
+# could not be posted leaves the next picture free to post again, so the window is never left waiting for none.
+SHOW = "void hos_display_popout_show(uint64_t key, const void *bgra, uint32_t w, uint32_t h, uint32_t stride) {"
+OF_WINDOW = "static Pop *pop_of_window(HWND w) {"
+SHOW_FIXTURE = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef void *HWND;
+typedef int BOOL;
+#define WM_APP 0x8000u
+typedef struct { void *p; } SRWLOCK;
+#define SRWLOCK_INIT {0}
+static int held;
+static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l, held++; }
+static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l, held--; }
+static int posts, fails;   /* (paint messages asked; how many of the next ones fail, a full queue) */
+static BOOL PostMessageW(HWND w, unsigned m, uintptr_t a, intptr_t b) {
+    (void)w, (void)a, (void)b;
+    if (m != WM_APP + 18 || held) return 0;   /* (posted outside the lock only) */
+    posts++;
+    if (fails) return fails--, 0;
+    return 1;
+}
+#define POP_MAX 8
+typedef struct Pop { uint64_t key; HWND w; int made; uint8_t *pix, *spare; uint32_t pw, ph, pcap, scap; int fresh; } Pop;
+static Pop pops[POP_MAX];
+static SRWLOCK pop_lock = SRWLOCK_INIT;
+@CUT@
+#define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
+int main(void) {
+    static int window;
+    Pop *p = &pops[3];
+    p->key = 7, p->w = (HWND)&window, p->made = 1;
+    uint8_t img[2 * 12];   /* (2 x 2 pixels, rows of 12 bytes: 8 of picture and 4 of padding) */
+    uint32_t w = 0, h = 0;
+    const uint8_t *pic;
+    for (int i = 0; i < (int)sizeof img; i++) img[i] = (uint8_t)i;
+    hos_display_popout_show(7, img, 2, 2, 12);
+    CHECK(posts == 1 && p->fresh && held == 0);
+    CHECK(p->pix && !memcmp(p->pix, img, 8) && !memcmp(p->pix + 8, img + 12, 8));   /* (the rows, not the padding) */
+    hos_display_popout_show(7, img, 2, 2, 8);   /* (another before the paint: no second message) */
+    CHECK(posts == 1 && p->fresh);
+    pic = pop_take(p, &w, &h);                 /* (painted) */
+    CHECK(pic && !memcmp(pic, img, 16) && w == 2 && h == 2 && !p->fresh);
+    hos_display_popout_show(7, img, 2, 2, 8);
+    CHECK(posts == 2 && p->fresh);
+    pop_take(p, &w, &h);
+    /* the message could not be posted: fresh cleared, the next picture posts again and is the one painted */
+    fails = 1;
+    hos_display_popout_show(7, img, 2, 2, 8);
+    CHECK(posts == 3 && !p->fresh && held == 0);
+    img[0] = 99;
+    hos_display_popout_show(7, img, 2, 2, 8);
+    CHECK(posts == 4 && p->fresh);
+    pic = pop_take(p, &w, &h);
+    CHECK(pic && pic[0] == 99);
+    hos_display_popout_show(8, img, 2, 2, 8);   /* (a window not out: nothing) */
+    CHECK(posts == 4 && !p->fresh);
+    puts("ok");
+    return 0;
+}
+'''
+
+
+def run_show(cc):
+    name = "host/display.c: one paint message till painted, and a message not posted lets the next picture post"
+    text = (ROOT / "host/display.c").read_text(encoding="utf-8")
+    cut = "\n".join(block(text, m) for m in (OF_WINDOW, SHOW, TAKE))
+    with tempfile.TemporaryDirectory(prefix="popout-show-") as tmp:
+        c, exe = Path(tmp) / "fixture.c", Path(tmp) / "fixture"
+        c.write_text(SHOW_FIXTURE.replace("@CUT@", cut), encoding="utf-8")
+        subprocess.run([cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-o", str(exe), str(c)], check=True)
+        r = subprocess.run([str(exe)], capture_output=True, text=True)
+        if r.returncode or r.stdout.strip() != "ok":
+            print(f"FAIL {name}: {r.stdout.strip()}")
+            return 1
+    print(f"ok   {name}")
+    return 0
+
 
 def run(cc, name, source, extra):
     text = (ROOT / source).read_text(encoding="utf-8")
@@ -114,7 +198,8 @@ def main():
     a = p.parse_args()
     return run(a.cc, "host/display.c: a pop-out's picture is taken by swapping buffers", "host/display.c", False) \
         | run(a.cc, "host/posix/display_sdl.c: taken by swapping, and an exposed window shows its newest again",
-              "host/posix/display_sdl.c", True)
+              "host/posix/display_sdl.c", True) \
+        | run_show(a.cc)
 
 
 if __name__ == "__main__":

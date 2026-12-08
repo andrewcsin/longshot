@@ -74,6 +74,7 @@ FIXTURE_HEAD = r'''
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 using VkResult = int;
 using VkFence = uint64_t; using VkSemaphore = uint64_t; using VkSwapchainKHR = uint64_t; using VkCommandBuffer = uint64_t;
@@ -689,8 +690,14 @@ BROKEN = [
      "    presenter.ahead = false;   // (acquire ahead: none after a present the caller goes on without)",
      "    // (the ahead acquire left on)"),
     ("present_image's drain of the presenter before its acquire removed",
-     "    present_thread_drain();\n    const int64_t fence_t0 = fps_breakdown_on()",
-     "    const int64_t fence_t0 = fps_breakdown_on()"),
+     "    present_thread_drain();\n    present_drain_wait = drain_t0",
+     "    present_drain_wait = drain_t0"),
+    ("the drain's wait not handed to the pacer without Threaded rendering (#3464)",
+     "presenter.game_wait = async_on() ? present_shown_wait : std::exchange(present_drain_wait, 0);",
+     "presenter.game_wait = present_shown_wait;"),
+    ("the pacer's game_wait timed at the hand-over, after the drain (#3464 at 9086fee6)",
+     "    present_drain_wait = drain_t0 ? fps_clock() - drain_t0 : 0;",
+     "    present_drain_wait = 0;"),
     ("the wait at the present removed",
      "else image_waits.ahead_waited++, ready = image_free(kImageFreeNs);",
      "else image_waits.ahead_waited++;"),

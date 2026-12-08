@@ -16,14 +16,12 @@ depth into another target than the scene's; a draw with no vertex from stream 0;
 frame; a full table; the stencil count; the rule off (RX_VK_DLSS_FADED=0: counted, nothing left out); and the frame
 summaries the log is written from. Then source checks of what draw() gives the rule, where it asks it, and its switches.
 
-A second compiled check (#1529): skin_check() and the lines of draw() that give its answer to the rule and to actor
-motion, cut from vk_draw.cpp, over draws as the trace on #1529 lists them (RX_VK_DLSS_TRACE=300, the camera inside Link:
-their vertex attributes, stride and vertex-stage uniform buffers). A draw whose vertices carry joints is a skinned one for
-the rule, wherever its program takes the bone palette from: Link's largest mesh has a block of the view's in binding 3 and
-his palette in binding 4, and while the rule did not count it skinned, its depth stayed in the scene with the camera in
-him. Actor motion still takes only a draw with its palette in binding 3 (it reads its bones from there), so those two
-meshes get none; a draw with no joints is no skinned one, palette or not. A draw the rule leaves out is skipped before
-actor motion could take it, in every path; with the Upscaler row at Off no draw is skinned, in any mode.
+A second compiled check (#1529) runs skin_check() and the lines of draw() that give its answer to the rule and to actor
+motion, cut from vk_draw.cpp, on synthetic draws. A draw whose vertices carry joints is skinned for the rule wherever its
+program takes the bone palette from. In #1529 the view block in binding 3 kept a mesh with its palette in binding 4 from
+being counted, so its depth stayed in the scene with the camera inside Link. Actor motion still reads the palette from
+binding 3. A draw with no joints is unskinned even with a palette. A draw the rule leaves out is skipped before actor
+motion could take it, in every path. With the Upscaler row at Off no draw is skinned in any mode.
 No game, no GPU, no threads.
 
 python -I -B tests/test_hidden_mesh_depth.py [--cxx g++]
@@ -269,6 +267,7 @@ SKIN_FIXTURE = r'''
 #include <cstring>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
 using VkFormat = int;
+constexpr VkFormat VK_FORMAT_B10G11R11_UFLOAT_PACK32 = 122;
 using VkQueryPool = void*;
 #define VK_NULL_HANDLE nullptr
 /* RX_NVN */
@@ -296,7 +295,7 @@ struct Targets {    // (the fields of vk_draw.cpp's Targets that skin_check read
 namespace upscaler_rows { enum { DLAA = 2, OFF = 6, MAKO = 10 }; }
 static int upscaler_row = upscaler_rows::DLAA;
 bool temporal_scene_size(uint32_t, uint32_t) { return true; }
-bool temporal_scene_format(VkFormat) { return true; }
+bool temporal_scene_format(VkFormat format) { return format == VK_FORMAT_B10G11R11_UFLOAT_PACK32; }
 bool temporal_wanted() { return upscaler_row != upscaler_rows::OFF; }
 bool temporal_fg_inputs() { return false; }
 
@@ -335,8 +334,7 @@ static void draw_part(const NvnState& s, const Program& p, const DrawArgs& d, co
 } // namespace mkwvk
 using namespace mkwvk;
 
-// A draw as the trace on #1529 lists it: va=<format>@<offset> of each vertex attribute (all stream 0), the stride, and the
-// vertex stage's uniform buffers 1, 3 and 4 (<address>/<size>); into the scene (3840x2160, a colour target and depth)
+// A synthetic scene draw with vertex attributes in stream 0 and vertex-stage uniform buffers in bindings 1, 3 and 4.
 struct Va { uint32_t fmt, offset; };
 struct Ub { uint64_t addr, size; };
 static Texture colour{1}, depth{2};
@@ -358,17 +356,17 @@ static void draw_one(uint64_t prog, const Va* va, int nva, uint32_t stride, Ub u
     }
     s.nvattr = nva;
     s.vstream[0].stride = stride;
-    s.vbuf[0].address = 0x7f9a9e7200, s.vbuf[0].size = 1577752;
-    s.ubo[0][0] = {0, 0, 0x114981e500, 13568};   // (the camera's)
+    s.vbuf[0].address = 0x10000, s.vbuf[0].size = 24 * stride;
     s.ubo[0][1] = {0, 1, u1.addr, u1.size};
     s.ubo[0][3] = {0, 3, u3.addr, u3.size};
     s.ubo[0][4] = {0, 4, u4.addr, u4.size};
     Program p;
     p.key = prog;
     DrawArgs d;
-    d.indexed = true, d.itype = 1, d.count = 31608, d.instances = 1, d.ibuf = 0x7f9a7e8a00;
+    d.indexed = true, d.itype = NVN_INDEX_TYPE_UNSIGNED_SHORT, d.count = 18, d.ibuf = 0x11000;
     Targets at;
-    at.n = 1, at.color[0] = &colour, at.color_format[0] = 122, at.depth = &depth, at.width = 3840, at.height = 2160;
+    at.n = 1, at.color[0] = &colour, at.color_format[0] = VK_FORMAT_B10G11R11_UFLOAT_PACK32, at.depth = &depth;
+    at.width = 1280, at.height = 720;
     // (each mode of RX_VK_DRAW_OVERHEAD_LEAN, with the table following a mesh or none: the same answer. Mode 1, the
     // default, asks the rule only of a skinned draw while the table follows none: not asked there is "not skinned")
     int all_told = -2, all_motions = -1;
@@ -388,59 +386,55 @@ static void draw_one(uint64_t prog, const Va* va, int nva, uint32_t stride, Ub u
 #define DRAW(prog, va, stride, u1, u3, u4) draw_one(prog, va, (int)(sizeof va / sizeof va[0]), stride, u1, u3, u4)
 
 int main() {
-    const Ub link_palette{0x105c43a900, 13440};   // (Link's 280 bones)
-    const Ub view_block{0x114980d300, 16960};     // (a block of the view's: also each draw's binding 12, and the colour stage's 3)
-    // (draw 465, 9c80a93c19ca3950: two sets of RGBA8 weights and RGBA16UI joints, the palette in binding 3)
-    const Va link_465[] = {{0x22, 0}, {0x69, 28}, {0x69, 32}, {0, 0}, {0x25, 40}, {0x25, 44}, {0x2c, 12}, {0x2c, 20},
-                           {0x13, 36}};
-    // (draw 482, e56b2a466be24f0f: Link's largest mesh, 31,608 indices. RGBA8 weights and RGBA8UI joints, then an R8
-    // weight and an R8UI joint; the view's block in binding 3, his palette in binding 4)
-    const Va link_482[] = {{0x22, 0}, {0x69, 12}, {0x69, 16}, {0, 0}, {0x25, 36}, {0x1, 41}, {0x27, 32}, {0x3, 40},
-                           {0x11, 24}, {0x12, 28}, {0, 0}, {0, 0}, {0x25, 20}};
+    const Ub object{0x20000, 128};
+    const Ub palette{0x21000, 12 * 48};
+    const Ub view_block{0x22000, 256};   // (not a whole number of 48-byte bone matrices)
+    const Ub rigid_palette{0x23000, 48};
+    const Va two_sets[] = {{NVN_FORMAT_RGB32F, 4}, {}, {}, {}, {NVN_FORMAT_RGBA8, 32}, {NVN_FORMAT_RGBA8, 36},
+                           {NVN_FORMAT_RGBA16UI, 16}, {NVN_FORMAT_RGBA16UI, 24}};
+    const Va extra_influence[] = {{NVN_FORMAT_RGB32F, 0}, {}, {}, {}, {NVN_FORMAT_RGBA8, 16}, {NVN_FORMAT_R8, 24},
+                                  {NVN_FORMAT_RGBA8UI, 20}, {NVN_FORMAT_R8UI, 25}};
     {
-        DRAW(0x9c80a93c19ca3950, link_465, 48, (Ub{0x105c441300, 256}), link_palette, (Ub{0x1171842000, 512}));
+        DRAW(1, two_sets, 44, object, palette, (Ub{}));
         CHECK(told == 1 && motions == 1);
-        CHECK(motion.bones == link_palette.addr && motion.bones_size == 13440 && motion.object == 0x105c441300);
-        CHECK(motion.sets == 2 && motion.weights[0] == 40 && motion.joints[1] == 20 && motion.stride == 48);
+        CHECK(motion.bones == palette.addr && motion.bones_size == palette.size && motion.object == object.addr);
+        CHECK(motion.sets == 2 && motion.weights[0] == 32 && motion.joints[1] == 24 && motion.stride == 44);
     }
     {   // (the same draw when the rule answers that it is a hidden mesh's depth draw: every path leaves it out at once,
         // before actor motion could take it)
         hide = true;
-        DRAW(0x9c80a93c19ca3950, link_465, 48, (Ub{0x105c441300, 256}), link_palette, (Ub{0x1171842000, 512}));
+        DRAW(1, two_sets, 44, object, palette, (Ub{}));
         CHECK(told == 1 && motions == 0);
         hide = false;
     }
-    {   // (draw 490, 26399306c91c02e8: a held thing on one bone, its own palette of one matrix in binding 3 and Link's in
-        // binding 4: actor motion takes binding 3's)
-        const Va va[] = {{0x29, 0}, {0x69, 8}, {0x69, 12}, {0, 0}, {0, 0}, {0, 0}, {0x3, 20}, {0, 0}, {0x12, 16}};
-        DRAW(0x26399306c91c02e8, va, 24, (Ub{0x105c733a00, 256}), (Ub{0x105c733800, 48}), link_palette);
+    {   // (a rigid draw with a one-matrix palette in binding 3 and a second palette in binding 4)
+        const Va va[] = {{NVN_FORMAT_RGBA16F, 4}, {}, {}, {}, {}, {}, {NVN_FORMAT_R8UI, 12}};
+        DRAW(2, va, 16, object, rigid_palette, palette);
         CHECK(told == 1 && motions == 1);
-        CHECK(motion.bones == 0x105c733800 && motion.bones_size == 48);
+        CHECK(motion.bones == rigid_palette.addr && motion.bones_size == rigid_palette.size);
         CHECK(motion.formats == (dlss_actor::kHalfPosition | dlss_actor::kSingle | dlss_actor::kNoWeight | dlss_actor::kByteJoints));
     }
     {   // (no joints and no weights, with a palette-sized buffer in binding 3: no skinned draw)
-        const Va va[] = {{0x22, 0}, {0x69, 12}, {0x69, 16}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0x12, 20}};
-        DRAW(0x5eed, va, 28, (Ub{0x105c442b00, 256}), link_palette, (Ub{0x1171842000, 512}));
+        const Va va[] = {{NVN_FORMAT_RGB32F, 0}, {}, {}, {}, {}, {}, {}};
+        DRAW(3, va, 12, object, palette, (Ub{}));
         CHECK(told == 0 && motions == 0);
     }
-    {   // (draw 482, Link's largest mesh. With the camera in him its depth draw is one of his 31 the rule must count: a
-        // skinned draw for the rule, and none for actor motion)
-        DRAW(0xe56b2a466be24f0f, link_482, 44, (Ub{0x105c443500, 256}), view_block, link_palette);
-        CHECK(told == 1);      // (#1529: Link's largest mesh is a skinned draw for the hidden-mesh rule)
+    {   // (a draw with an extra single influence and its palette in binding 4, as in #1529)
+        DRAW(4, extra_influence, 28, object, view_block, palette);
+        CHECK(told == 1);
         CHECK(motions == 0);   // (and gets no actor motion: its bones are not in binding 3)
     }
-    {   // (draw 4 of frame 3750, a6d37b703547222a: another character's mesh, 141 bones in binding 4)
-        const Va va[] = {{0x22, 0}, {0x69, 20}, {0x69, 24}, {0, 0}, {0x25, 36}, {0, 0}, {0x27, 32}, {0, 0}, {0x11, 28},
-                         {0, 0}, {0, 0}, {0, 0}, {0x29, 12}};
-        DRAW(0xa6d37b703547222a, va, 40, (Ub{0x105c7a3600, 256}), view_block, (Ub{0x105c79fa00, 6768}));
+    {   // (a single set of four influences with its palette in binding 4)
+        const Va va[] = {{NVN_FORMAT_RGB32F, 4}, {}, {}, {}, {NVN_FORMAT_RGBA8, 16}, {}, {NVN_FORMAT_RGBA8UI, 20}};
+        DRAW(5, va, 24, object, view_block, (Ub{0x24000, 7 * 48}));
         CHECK(told == 1 && motions == 0);
     }
     {   // (the Upscaler row at Off, no frame generation: nothing takes the scene's skinned draws, so in every mode, the
         // lean path's gate included, the rule is told of none and actor motion gets none)
         upscaler_row = upscaler_rows::OFF;
-        DRAW(0x9c80a93c19ca3950, link_465, 48, (Ub{0x105c441300, 256}), link_palette, (Ub{0x1171842000, 512}));
+        DRAW(1, two_sets, 44, object, palette, (Ub{}));
         CHECK(told == 0 && motions == 0);
-        DRAW(0xe56b2a466be24f0f, link_482, 44, (Ub{0x105c443500, 256}), view_block, link_palette);
+        DRAW(4, extra_influence, 28, object, view_block, palette);
         CHECK(told == 0 && motions == 0);
         upscaler_row = upscaler_rows::DLAA;
     }
@@ -523,7 +517,7 @@ def main():
         subprocess.run([a.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + str(VK), str(cpp), "-o", str(exe)],
                        check=True)
         subprocess.run([str(exe)], check=True)
-        # (#1529: what skin_check and draw() tell the rule and actor motion, for the draws of the trace on #1529)
+        # (#1529: what skin_check and draw() tell the rule and actor motion for synthetic draws)
         skin_cpp = Path(tmp) / "skin.cpp"
         skin_exe = Path(tmp) / "skin"
         skin_cpp.write_text(skin_fixture(draw_cpp, draw), encoding="utf-8")

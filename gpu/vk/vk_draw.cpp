@@ -11119,8 +11119,8 @@ static void dlss_trace_draw(const NvnState& s, const Program& p, const DrawArgs&
 /// motion only after hidden_depth_draw: a draw left out there has no motion to draw again.
 /// (longshot) Returns whether the draw is a skinned one into the scene by its vertices (the position, joints and weights
 /// below), wherever its program takes the bone palette from: what hidden_depth_draw counts as skinned. Some programs take
-/// it from binding 4, with a block of the view's in binding 3 (Link's largest mesh, 31,608 indices, and one mesh of
-/// another character): `k` stays empty for those, as actor motion reads the bones from binding 3
+/// it from binding 4, with a block of the view's in binding 3 (Link's largest mesh and a mesh of another character).
+/// Actor motion reads the bones from binding 3, so `k` stays empty for those draws.
 static bool skin_check(const NvnState& s, const Program& p, const DrawArgs& d, const Targets& at, SkinnedDraw& k) {
     k = SkinnedDraw{};
     if (d.mesh || !d.indexed || d.indirect || d.instances != 1 || !at.n || !at.color[0] || !at.depth ||

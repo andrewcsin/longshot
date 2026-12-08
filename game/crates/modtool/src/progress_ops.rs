@@ -2,8 +2,9 @@
 //! profile, for the launcher's Progress page (docs/dev/reference/mod-ops.md, "A save's progress"). Not from the game: its
 //! own window, `system/progress`, reads the live game.
 //!
-//! A mark writes the save while nothing plays the profile: its playing lock (`.longshot.lock`, build_core's
-//! ProfileLock) is taken for the write, so the game cannot start in the middle of it; the save is copied to
+//! A mark writes the save while nothing plays the profile: its save lock (`.longshot-save-transfer.lock`, build_core's
+//! SaveLock, which the builder's play holds for the game's run and the launcher for its own save changes) is taken for
+//! the write, so neither the game nor a launcher transfer runs in the middle of it; the save is copied to
 //! `saves/progress-backups/` first, then replaced whole through a temporary file.
 
 use std::fs;
@@ -78,13 +79,15 @@ pub(crate) fn save_progress(profile: &Path, a: &SaveProgressArgs) -> Result<Valu
     }))
 }
 
-/// Line `a.line` marked done in the slot's save, the profile's playing lock held throughout.
+/// Line `a.line` marked done in the slot's save, the profile's save lock held throughout.
 pub(crate) fn save_progress_mark(profile: &Path, a: &SaveProgressMarkArgs) -> Result<Value, OpError> {
     let c = catalogue()?;
     let item = c.items.get(a.line).ok_or_else(|| OpError::new("bad_args", format!("no line {}", a.line)))?;
     let file = save_file(profile, a.slot)?;
-    let Some(_playing) = build_core::lock::ProfileLock::take(profile).map_err(|e| failed(e.to_string()))? else {
-        return Err(OpError::refused("Close the game first: it is playing this profile."));
+    let Some(_saves) = build_core::lock::SaveLock::take(profile).map_err(|e| failed(e.to_string()))? else {
+        return Err(OpError::refused(
+            "Close the game first: it is playing this profile, or the launcher is changing its saves.",
+        ));
     };
     // (a save the game left half written is put back by the game from its journal at its next start, over a mark)
     if pending_journal(profile) {
@@ -131,13 +134,13 @@ fn write_synced(path: &Path, d: &[u8]) -> std::io::Result<()> {
 }
 
 /// Whether the game left a save journal to replay (`saves/save-work/*.journal`): it writes its saves through one and
-/// puts them in place again from it at its next start.
+/// puts them in place again from it at its next start. A `save-work` that is there but can't be read counts as one,
+/// as build_core's user folder counts it.
 fn pending_journal(profile: &Path) -> bool {
-    fs::read_dir(profile.join("saves").join("save-work"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|e| e.path().extension().is_some_and(|x| x == "journal"))
+    match fs::read_dir(profile.join("saves").join("save-work")) {
+        Ok(rd) => rd.flatten().any(|e| e.path().extension().is_some_and(|x| x == "journal")),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 #[cfg(test)]

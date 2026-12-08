@@ -8447,7 +8447,7 @@ void present_hand_off(uint32_t index, VkFence done, uint64_t reflex_id, uint64_t
     if (async_on()) {
         presenter.game_wait = present_shown_wait;
     } else {
-        static int64_t game_last = 0;   // (the game's present handed over before, under presenter.mu; 0 not known)
+        static int64_t game_last = 0;   // (the present handed over before, under presenter.mu; 0: not the game's)
         presenter.game_wait = present_pace::own_thread_wait(present_drain_wait, present_shown_at, game_last, presenter.pace_period);
         game_last = present_shown_at;
     }

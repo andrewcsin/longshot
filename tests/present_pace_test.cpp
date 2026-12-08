@@ -159,7 +159,7 @@ int main() {
         steady(l, kP60, 2 * kMs, 100, t0);
         int64_t game_at = t0, last = t0;
         for (int i = 0; i < 200; i++) {
-            game_at += kP60 + (i & 1) * 500 * kUs - 250 * kUs;   // (a period apart, give or take 0.25 ms)
+            game_at += kP60 + (i & 1) * 1000 * kUs - 500 * kUs;   // (a period apart, give or take 0.5 ms)
             due(l, game_at + 3 * kMs, game_at, own_thread_wait(2 * kMs, game_at, last, kP60), kP60);
             last = game_at;
         }

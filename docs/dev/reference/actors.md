@@ -89,11 +89,30 @@ in it and makes the write on the thread about to update it, before anything of t
   until the life apply takes it (and puts it back to 0); a pause between the two holds it. The life apply takes its
   hit from elsewhere (a held hit with 0 written there still took Link's life), so the word is only read. A stopped
   mod's `player.kill` hit still held there is refused when the life apply makes it, at `player.lifeHit` (by its life
-  component and its amount), as heart protection refuses a hit.
+  component and its amount), as heart protection refuses a hit;
+- Link's air peak (`player.resetAirPeak`, his address only): his y into his player object's fall start (+0x18d4 and
+  +0x18ec) and the life component's air peak (+0x1898), the highest y since he stood, which his update then grows or
+  resets ([game-events.md](game-events.md#links-air-peak)). A write of its own, as a hit is, at both queues (the API's
+  frame list and the pending table): never merged with another field, so a move that cannot be made does not hold it
+  back, and it never joins an entry a table published before it holds (a site could take that entry without it). All
+  three destinations are checked before the first store.
 
 A write not taken within 3 frames (`WRITE_FRAMES`: the actor frozen or gone) is dropped. Each pending write has a
 ticket, `(epoch << 2) | state`, taken by compare-and-swap, so a site holding an older table never takes a write the main
 thread has handed on or dropped, and two sites never take one.
+
+A later setter on the same actor joins its pending entry, one setter entry an actor (`WriteQueue::queue`). One a
+published table holds is taken back first: its waiting ticket compare-and-swapped to dropped, as a site takes one, so
+no site makes that table's entry without the new field; it is armed again in the next table. One a site took first is
+that update's, and the later setter gets an entry and ticket of its own. A joining setter starts the 3 frames again
+for the whole entry, the fields already in it too, so a setter never expires before a hit of its frame. Hits and Link's
+air peak reset are never joined. In each table an actor's setter comes before its hits; a site that cannot take a
+setter writing the life (taken back, handed on, or made already) leaves the actor's hits of that table, so a hit is
+made at or after the update that takes the life it was queued after, never before it. It can come at a later update:
+when the main thread hands the hit's ticket on to the next table after a site took the setter but before it reached
+the hit, the hit goes on in that table. Each hit keeps its own age, so it is made within its three frames or dropped.
+A missed setter of other fields holds back no hit, and an air peak reset is made at the update it reaches
+(`take_writes`).
 
 ## Bombs
 

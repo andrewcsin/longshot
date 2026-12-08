@@ -97,7 +97,9 @@ Read the GPU numbers as shares, not as an unprofiled frame's time, and never tak
   core (`main_vcore_ms`); the rest is time runnable but off the CPU; and its CPU time in the acquire phase
   (`acquire_cpu_ms`: the game side's frame, every mod's frame and the services' steps, `host/nn_vi.c`). Both count the
   thread's cycles on Windows, so a single frame's value holds (before, `main_cpu_ms` stepped by the scheduler's 15.6 ms
-  tick and only a run's mean meant anything);
+  tick and only a run's mean meant anything). Where the system keeps no count of a thread's cycles (the log says
+  `clock: no count of a thread's cycles here`), `main_cpu_ms` is back to the 15.6 ms tick and `acquire_cpu_ms` reads the
+  monotonic clock;
 - `at_ns` (the present on the host's clock) and `ab_side` ([an A/B within one run](../developing.md#an-ab-within-one-run)).
 
 Texture step columns `create_ms`, `reuse_ms`, `astc_stage_ms`, `astc_record_ms`, `astc_view_ms`, and `astc_flush_ms` are CPU wall-time deltas in milliseconds since the preceding present; `astc_flushes` and `create_n` are count deltas. View and flush time are excluded from record time. Pool columns `pool_reused` (exact images), `pool_resized` (new images on pooled memory), `pool_new` (new allocations for pool-eligible images), `pool_put`, `pool_idle`, and `pool_destroyed` are count deltas. `pool_holds` and `dead_waiting` are image-count snapshots, and `compact_pass` is a 0/1 snapshot.
@@ -114,8 +116,8 @@ Texture step columns `create_ms`, `reuse_ms`, `astc_stage_ms`, `astc_record_ms`,
   a frame. A low value does not prove the GPU is idle; read it with GPU timestamps, present intervals and CPU profiles.
 - The pass-timing block's `by kind` lines group spans by their label's first word. Where task and mesh programs run as
   compute shaders (`vk: mesh shaders:` says the compute path), the work before each fallback draw is kind `fallback`
-  (`fallback prog <key>` among the labels), and an indirect mesh draw's argument conversion is kind `meshconv`: neither
-  is counted in `dispatch` or `barrier`.
+  (`fallback prog <key>` among the labels; a batch's, `RX_VK_FALLBACK_OVERLAP`, is one span, `fallback batch`), and an
+  indirect mesh draw's argument conversion is kind `meshconv`: neither is counted in `dispatch` or `barrier`.
 
 ## The start-up timeline
 

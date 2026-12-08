@@ -887,8 +887,6 @@ struct Mouse {
     last_cur: i32,
     arrive_ns: i64,
     keys: Keys,
-    /// When the last press the item choice queued has been let go.
-    dpad_free_ns: i64,
     /// The panel's wheel turn waiting (its direction, 0 none): the current turn and one waiting are the most that can
     /// be outstanding, and the next press waits for the page to settle.
     panel_pending: i32,
@@ -923,7 +921,6 @@ impl Mouse {
             last_cur: -9,
             arrive_ns: 0,
             keys: Keys { adult: false, keys_ns: 0, click_ns: 0, click_item: -1 },
-            dpad_free_ns: 0,
             panel_pending: 0,
             panel_next_ns: 0,
         }
@@ -1021,22 +1018,7 @@ impl Mouse {
         if wheel == 0 {
             return;
         }
-        let now = host_sys::time::now_ns();
-        let k = wheel.unsigned_abs();
-        self.dpad_free_ns = self.dpad_free_ns.max(now);
-        let dir = if wheel < 0 { "RIGHT" } else { "LEFT" };
-        let mut taps = String::new();
-        let mut i = 0;
-        #[allow(clippy::cast_precision_loss, reason = "under a second of nanoseconds")]
-        while i < k && i < 6 && self.dpad_free_ns - now < 720_000_000 {
-            let comma = if taps.is_empty() { "" } else { "," };
-            taps.push_str(&format!("{comma}{:.3}:{dir}/60", (self.dpad_free_ns - now) as f64 / 1e9));
-            self.dpad_free_ns += 120_000_000;
-            i += 1;
-        }
-        if !taps.is_empty() {
-            host_sys::input::tap(&taps);
-        }
+        host_sys::mouse::item_wheel(wheel);
         if trace() {
             let way = if wheel < 0 { "right" } else { "left" };
             host_sys::log::info(&format!("menu: wheel {wheel}: the item choice turned {way}"));
@@ -1694,7 +1676,9 @@ impl Screens {
 
     /// Tracks the screen's update; whether the mouse is for it, whether the menus have closed, and whether the panel is
     /// in front.
-    fn update(&mut self, screen: u64, now: i64) -> (bool, bool, bool) {
+    /// `pointing`: the platform's menus point with the mouse (Windows): the Map page is told to the pointing too
+    /// (`MAP_PAGE`).
+    fn update(&mut self, screen: u64, now: i64, pointing: bool) -> (bool, bool, bool) {
         let me = self.place(screen, now);
         if !self.seen[me].running {
             self.seen[me].running = true;
@@ -1735,7 +1719,9 @@ impl Screens {
                 ));
             }
         }
-        // (the Map page: the panel's frame running alone)
+        // (the Map page: the panel's frame running alone. It shows no focused button, so it is in front by this alone,
+        // on every platform: without it the menus would seem closed on it where the menus don't point (Linux), and the
+        // camera would take the mouse back. `MAP_PAGE`, for the pointing's wheel and turns, is told only where they run)
         let running = self.seen.iter().filter(|s| s.screen != 0 && s.running);
         let (mut frame, mut other) = (false, false);
         for s in running {
@@ -1743,7 +1729,7 @@ impl Screens {
             other |= s.vt == layout::KEY_ITEMS_VTABLE || s.vt == layout::THREADS_VTABLE || s.screen == pause_screen();
         }
         let map = frame && !other;
-        if MAP_PAGE.swap(map, Ordering::Relaxed) != map && trace() {
+        if pointing && MAP_PAGE.swap(map, Ordering::Relaxed) != map && trace() {
             host_sys::log::info(&format!("menu: the panel's Map page {}", if map { "shown" } else { "gone" }));
         }
         // The mouse is for the one in front: of those that ran in the last 100 ms with a focused button shown (or one
@@ -1754,6 +1740,7 @@ impl Screens {
             let takes = s.focus
                 || now - s.lost_ns < 500_000_000
                 || panel_page_vt(s.vt) >= 0
+                || (map && s.vt == layout::PANEL_FRAME_VTABLE)
                 || s.vt == layout::ITEM_CHOICE_VTABLE;
             if s.screen != 0
                 && takes
@@ -1781,6 +1768,11 @@ impl Screens {
         };
         (front == Some(me), gone, front.is_some_and(|f| panel_page_vt(self.seen[f].vt) >= 0))
     }
+
+    /// The screen in front is the item carousel (L or R held in play), by its vtable as read when it came.
+    fn front_is_item_choice(&self) -> bool {
+        self.seen.iter().any(|s| s.screen != 0 && s.screen == self.front_was && s.vt == layout::ITEM_CHOICE_VTABLE)
+    }
 }
 
 /// Every menu screen's update (`hos_game_menu_tick`): the screens tracked, and the mouse for the one in front. While
@@ -1793,14 +1785,28 @@ pub fn tick(c: &mut impl Caller, screen: u64) {
     }
     sprint_menu_tick(screen);
     title_tick(screen);
-    if !MOUSE_MENUS {
-        return;
-    }
+    // (before the mouse menus' gate: the mouse's motion turns the item carousel on every platform, host/nn_hid.c)
     if peek64(screen) == layout::ITEM_CHOICE_VTABLE {
         host_sys::mouse::item_choice_shown();
     }
+    if !MOUSE_MENUS {
+        // (no pointing in the game's menus here, but the host hears a screen in front or none, as `mouse_tick` and the
+        //  gone below tell it on Windows: a mouse the camera holds is let go on a screen, so a mod window there takes
+        //  its clicks, and given back after; the item carousel, L or R held in play, is no such screen)
+        let mut screens = lock(&SCREENS);
+        let (mine, gone, _) = screens.update(screen, host_sys::time::now_ns(), false);
+        let carousel = screens.front_is_item_choice();
+        drop(screens);
+        if mine && !carousel {
+            host_sys::mouse::game_menu();
+        }
+        if gone {
+            host_sys::mouse::game_menu_gone();
+        }
+        return;
+    }
     let now = host_sys::time::now_ns();
-    let (mine, gone, panel) = lock(&SCREENS).update(screen, now);
+    let (mine, gone, panel) = lock(&SCREENS).update(screen, now, true);
     // (a turn dropped even when no screen owns the mouse, so it cannot survive closing and reopening the panel)
     if !panel || host_sys::movie::playing() {
         PANEL_CANCEL.store(true, Ordering::Relaxed);
@@ -2331,9 +2337,61 @@ mod tests {
         let choice = screen(0x8000_0000, layout::ITEM_CHOICE_VTABLE);
         let mut s = Screens { seen: [Seen::EMPTY; 24], front_was: 0, none_since: 0 };
         // (past the half second in which any screen's focus gone counts)
-        assert_eq!(s.update(choice, 10_000_000_000), (true, false, false));
+        assert_eq!(s.update(choice, 10_000_000_000, true), (true, false, false));
+        assert!(s.front_is_item_choice(), "the carousel in front, as the tracker read its vtable");
         let other = screen(0x8000_0200, 0x8400_0000);
-        assert!(!s.update(other, 10_000_000_000).0, "a screen with no focused button");
+        assert!(!s.update(other, 10_000_000_000, false).0, "a screen with no focused button");
+    }
+
+    #[test]
+    fn where_the_menus_do_not_point_the_map_page_is_not_told_to_the_pointing_and_the_screens_type_is_kept() {
+        // (Linux: `tick` runs the tracker with the pointing off, for the screen in front and the carousel. The Map page
+        // still counts as a screen there (the next test), but `MAP_PAGE`, the pointing's, stays unset; #3501)
+        let _alone = lock(&MENU_STATE);
+        host_sys::fake::reset();
+        host_sys::fake::map(0x8000_0000, 0x1000);
+        MAP_PAGE.store(false, Ordering::Relaxed);
+        let panel = screen(0x8000_0200, layout::PANEL_FRAME_VTABLE);
+        let mut s = Screens { seen: [Seen::EMPTY; 24], front_was: 0, none_since: 0 };
+        s.update(panel, 10_000_000_000, false);
+        assert!(!MAP_PAGE.load(Ordering::Relaxed), "the panel's frame alone: no Map page told with no pointing");
+        s.update(panel, 10_000_000_000, true);
+        assert!(MAP_PAGE.load(Ordering::Relaxed), "... and told where the menus point (Windows)");
+        MAP_PAGE.store(false, Ordering::Relaxed);
+        // (the carousel by the vtable the tracker read as it came, not read again from the screen)
+        let choice = screen(0x8000_0000, layout::ITEM_CHOICE_VTABLE);
+        let mut s = Screens { seen: [Seen::EMPTY; 24], front_was: 0, none_since: 0 };
+        assert!(s.update(choice, 10_000_000_000, false).0);
+        host_sys::fake::write_u64(choice, 0x8400_0000);
+        assert!(s.front_is_item_choice(), "the carousel in front, by the tracker's own record of its type");
+    }
+
+    #[test]
+    fn the_map_page_alone_is_the_screen_in_front_where_the_menus_do_not_point() {
+        // (Linux: the panel's frame running alone, with no focused button and no `MAP_PAGE`, keeps the mouse let go as
+        // long as it runs, and its close is the menus' close; #3501)
+        let _alone = lock(&MENU_STATE);
+        host_sys::fake::reset();
+        host_sys::fake::map(0x8000_0000, 0x1000);
+        MAP_PAGE.store(false, Ordering::Relaxed);
+        let panel = screen(0x8000_0200, layout::PANEL_FRAME_VTABLE);
+        let mut s = Screens { seen: [Seen::EMPTY; 24], front_was: 0, none_since: 0 };
+        let mut now = 10_000_000_000;
+        for _ in 0..60 {
+            let (mine, gone, _) = s.update(panel, now, false);
+            assert!(mine && !gone, "the Map page in front, frame after frame, at {now}");
+            now += 16_666_667;
+        }
+        assert!(!MAP_PAGE.load(Ordering::Relaxed), "the pointing's Map page untold");
+        // (with a page of its own running beside it, the frame is no screen in front by itself)
+        let keys = screen(0x8000_0400, layout::KEY_ITEMS_VTABLE);
+        s.update(keys, now, false);
+        assert!(!s.update(panel, now, false).0, "Key Items over the frame: the page in front");
+        // (closed: no screen runs; past 50 ms of others' updates the menus are gone)
+        let hud = screen(0x8000_0600, 0x8400_0000);
+        now += 300_000_000;
+        s.update(hud, now, false);
+        assert!(s.update(hud, now + 60_000_000, false).1, "the menus gone once the frame stops");
     }
 
     #[test]

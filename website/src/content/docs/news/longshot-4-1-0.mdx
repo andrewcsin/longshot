@@ -39,18 +39,18 @@ v4.0.0 against 4.1, at native resolution with no upscaler, uncapped, V-Sync off,
 
 | Setup | Area | Average fps | 1% low |
 |---|---|---|---|
-| RTX 3090, 1080p | River valley | 125 → 130 (+5%) | 106 → 113 (+6%) |
+| RTX 3090, 1080p | Zora's River | 125 → 130 (+5%) | 106 → 113 (+6%) |
 | | Market | 125 → 131 (+5%) | 102 → 105 (+3%) |
-| RTX 3090, 4K | River valley | 83 → 84 (+2%) | 74 → 76 (+2%) |
+| RTX 3090, 4K | Zora's River | 83 → 84 (+2%) | 74 → 76 (+2%) |
 | | Market | 87 → 89 (+3%) | 75 → 78 (+4%) |
-| RX 580, 720p | River valley | 43 → 57 (+32%) | 40 → 51 (+29%) |
+| RX 580, 720p | Zora's River | 43 → 57 (+32%) | 40 → 51 (+29%) |
 | | Market | 57 → 60 (+5%) | 51 → 54 (+6%) |
-| RX 580, 1440p | River valley | 32 → 38 (+21%) | 29 → 36 (+22%) |
+| RX 580, 1440p | Zora's River | 32 → 38 (+21%) | 29 → 36 (+22%) |
 | | Market | 41 → 42 (+2%) | 37 → 38 (+1%) |
-| Steam Deck | River valley | 31 → 34 (+8%) | 27 → 30 (+11%) |
+| Steam Deck | Zora's River | 31 → 34 (+8%) | 27 → 30 (+11%) |
 | | Market | 27 → 27 (+1%) | 16 → 16 (+1%) |
 
-The RTX 3090 ran with a Ryzen 9 7900X, the RX 580 with a Core i7-9700K, both on Linux; the Steam Deck was measured separately, on a different build. Most of these gains are small. The big one is the RX 580 in the river valley, an area full of plants. A large part of it comes from a change for GPUs without mesh shaders (RX 400 and 500, Vega, RX 5000, older NVIDIA and Intel cards): many of the grass and plant draws now run in batches, which costs those cards far less. Batching is off with ray tracing on, and isn't on yet with Mesa's Intel driver and some of AMD's Windows drivers. On the Steam Deck, the river valley went from 31 to 34 fps (+8%), with the 1% low up 11%, and the market stayed about the same.
+The RTX 3090 ran with a Ryzen 9 7900X, the RX 580 with a Core i7-9700K, both on Linux; the Steam Deck was measured separately, on a different build. Most of these gains are small. The big one is the RX 580 in Zora's River, an area full of plants. A large part of it comes from a change for GPUs without mesh shaders (RX 400 and 500, Vega, RX 5000, older NVIDIA and Intel cards): many of the grass and plant draws now run in batches, which costs those cards far less. Batching is off with ray tracing on, and isn't on yet with Mesa's Intel driver and some of AMD's Windows drivers. On the Steam Deck, Zora's River went from 31 to 34 fps (+8%), with the 1% low up 11%, and the market stayed about the same.
 
 Other performance work:
 

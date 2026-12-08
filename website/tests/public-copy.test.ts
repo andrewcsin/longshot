@@ -35,3 +35,8 @@ test('new report titles neutralize alternate location spelling and item names', 
   assert.equal(publicGameText('Zora River water; Zora’s Domain'), 'the water region water; the water region');
   assert.equal(publicGameText('Deku Stick preview'), 'wooden stick preview');
 });
+
+test("the check allows the area's name Zora's River, and nothing more of that name", () => {
+  for (const text of ["Zora's River", 'Zora’s River, 43 to 57 fps']) assert.doesNotMatch(text, GAME_BRANDING);
+  for (const text of ['Zora', 'Zora River', 'Zora’s Domain', 'Zora’s Fountain']) assert.match(text, GAME_BRANDING);
+});

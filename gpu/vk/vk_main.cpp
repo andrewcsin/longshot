@@ -1411,7 +1411,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
         static bool told;
         if (!told)
             told = true, logf("vk: V-Sync Auto: FIFO, as On (vsync_auto_fifo: %s; RX_VK_VSYNC_AUTO_FIFO=0: Auto's own choice)",
-                              dev.policy.set(Sw::vsync_auto_fifo) ? "RX_VK_VSYNC_AUTO_FIFO" : "NVIDIA's driver on Linux");
+                              dev.policy.set(Sw::vsync_auto_fifo) ? "its switch" : "NVIDIA's driver on Linux");
     } else if (vsync == 0 && swapchain_framegen() >= 2 && dlss_fg_wanted() && dlss_why() == DLSS_OK)
         logf("vk: V-Sync Auto with frame generation at %dx, its frames the renderer's own (DLSS-G does not make them): Auto's "
              "mode, as without DLSS-G", framegen_now());
@@ -2438,6 +2438,7 @@ void mkwvk_close_asked(void) {
             logf("vk: renderer close finished in %lld ms", (long long)ms);
         }
     } close_timer{close_t0};
+    logf("vk: renderer close started");
     programs_census_log("close");
     perf_report_final(-1);    // (the performance summary's last: ExitProcess is _exit on Linux, so no atexit runs there)
     descriptor_arrays_log("close");   // (the indexed descriptor arrays of the programs translated or read: vk_programs.cpp)
@@ -2452,6 +2453,9 @@ void mkwvk_close_asked(void) {
     import_stats_log("close");        // (guest-memory imports made, refused by the driver, held after a refusal: vk_memory.cpp)
     fsr4_close();             // (AMD FSR 4's tuned layers: their background builds stopped first, what they made then saved below)
     xess_close();             // (XeSS's pipeline cache, after its context initializations)
+    const auto close_xess_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - close_t0).count();
+    logf("vk: renderer close continuing after XeSS at %lld ms", (long long)close_xess_ms);
     pipeline_cache_close();   // (in play: the pipelines made since the last save, kept for the next start)
     if (prep_running.load() && !prepare_stopped()) {
         logf("vk: the window was closed while the shaders were prepared: stopping, what is done is kept");

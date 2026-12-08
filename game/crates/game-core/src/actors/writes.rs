@@ -1738,8 +1738,10 @@ mod tests {
         assert_eq!(q.counts(), WriteCounts { made: 2, dropped: 0 });
     }
 
+    /// (#3506's: frame N's write and frame N+1's both published before the actor's next update, merged into one
+    /// entry; #3517's test below, each frame's write taken in turn, had the same name)
     #[test]
-    fn a_position_and_a_rotation_of_consecutive_frames_set_a_bodys_transform_whole() {
+    fn a_position_and_a_rotation_published_before_one_update_set_a_bodys_transform_whole() {
         const P0: [f32; 3] = [1.0, 2.0, 3.0];
         const R0: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
         const P1: [f32; 3] = [4.0, 5.0, 6.0];

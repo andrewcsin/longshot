@@ -81,9 +81,11 @@ and is applied at the game's next update. Either way the next frame reads it.
 
 **A speed rate is a hold, not a queued write.** `player.setSpeedRate` follows the first rule (taken in play only, `false`
 outside it), but nothing waits for the frame's writes: a taken call sets the rate at once, in Longshot's own state, and
-Link's next update takes it, and each update after it, across maps and loads, until it is cleared. `player.clearSpeedRate` is not a write either: it ends the mod's own hold at
-any time, in a load or on the title screen too, and his speed is his own from his next update. Neither counts toward
-the 256 writes of a frame, and the table below is the flags' and `player.set`'s.
+Link's next update takes it, and each update after it, across maps and loads, until it is cleared.
+`player.clearSpeedRate` is not a write either: it ends the mod's own hold at any time, in a load or on the title
+screen too. From his next update his speed is what the Cheats mod's Movement speed alone makes it: his own at 100%,
+twice it at 200%, as before the hold (the two multiply while it lasts). Neither counts toward the frame's 64 writes,
+and the table below is the flags' and `player.set`'s.
 
 **What is refused, and how.** In this order (the game and the fake game alike):
 
@@ -95,7 +97,7 @@ the 256 writes of a frame, and the table below is the flags' and `player.set`'s.
 | the flag does not exist in this game build | `UnknownNameError` (`player.set`: `false`, its flags are not there now) |
 | the flag is not a switch or a counter (an option, a text, a float...) | `WriteRefusedError`, `reason` `"kind"` |
 | the value is outside the flag's kind, or its [range](#ranges) | `ArgumentError` |
-| more than 256 writes queued in one frame, all mods together | `LimitError`, nothing of the call written |
+| more than 64 writes queued in one frame, all mods together | `LimitError`, nothing of the call written |
 
 `WriteRefusedError`'s `flag` names the flag (for `player.set`, the flag its field is) and `reason` says why. (It is
 `flag`, not `name`: an error's `name` is its class's.)

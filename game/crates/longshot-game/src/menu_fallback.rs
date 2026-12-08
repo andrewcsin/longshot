@@ -353,8 +353,9 @@ fn resolution_of(services: &Services) -> Option<((Vec<String>, Vec<i32>, i32), O
     let mut texts: Vec<String> = choices.iter().map(|c| (*c).to_owned()).collect();
     let mut native = None;
     if let Some(caps) = host_sys::settings_link::capabilities() {
-        native = caps.sizes().iter().position(|z| z.native == 1).map(|i| i + texts.len());
-        texts.extend(caps.sizes().iter().map(size_text));
+        let sizes = offered_sizes(caps.sizes());
+        native = sizes.iter().position(|z| z.native == 1).map(|i| i + texts.len());
+        texts.extend(sizes.iter().map(size_text));
     }
     texts.truncate(CHOICES);
     let values = (0..i32::try_from(texts.len()).unwrap_or(0)).collect();
@@ -363,6 +364,15 @@ fn resolution_of(services: &Services) -> Option<((Vec<String>, Vec<i32>, i32), O
         _ => 0,
     };
     Some(((texts, values, now), native.filter(|i| *i < CHOICES)))
+}
+
+/// The listed sizes the page offers: an empty Custom (no size of the player's own yet, always the list's last) left
+/// out, so the others keep their values.
+fn offered_sizes(sizes: &[host_sys::settings_link::LsSize]) -> &[host_sys::settings_link::LsSize] {
+    match sizes.split_last() {
+        Some((z, rest)) if z.custom == 1 && z.w == 0 => rest,
+        _ => sizes,
+    }
 }
 
 /// An output size as the page names it, `WxH`. (The Aspect ratio's widening of a 16:9 size to the monitor's shape,
@@ -512,6 +522,10 @@ mod tests {
         };
         let b = build_in("en", &f, false, false);
         assert!(b.ops.contains("\"3840x2160 (Native)\""), "{}", b.ops);
+        // (an empty Custom, the list's last, is no size to choose; one of the player's own is)
+        let custom = |w, h| host_sys::settings_link::LsSize { w, h, custom: 1, ..Default::default() };
+        assert_eq!(offered_sizes(&[z(1920, 1080, 0), custom(0, 0)]).len(), 1, "an empty Custom left out");
+        assert_eq!(offered_sizes(&[z(1920, 1080, 0), custom(3000, 1248)]).len(), 2, "a Custom with a size offered");
     }
 
     use super::*;

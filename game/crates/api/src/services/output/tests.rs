@@ -219,6 +219,53 @@ fn custom_is_last_empty_or_the_players_own_size() {
     assert_eq!(custom(&started), (3000, 1248), "the size started with, rounded down to 8");
 }
 
+/// The window moved to another monitor: its shapes are offered, Custom stays as it was (a size of the player's own
+/// its size, an empty one empty), whatever modes that monitor has.
+#[test]
+fn a_monitor_followed_leaves_custom_as_it_was() {
+    let custom = |o: &Output| {
+        let mut c = LsCapabilities::default();
+        o.capabilities(&mut c);
+        let last = *c.sizes().last().expect("a Custom entry");
+        (u32::from(last.w), u32::from(last.h))
+    };
+    let other = || Screens {
+        modes: parse_list("3440x1440,2560x1080,3840x1600"),
+        window: Some((3440, 1440)),
+        main: Some((1920, 1080)),
+    };
+    let mut set = run("", (1920, 1080), (1920, 1080), false, true, (3000, 1250));
+    set.follow(other());
+    assert_eq!(custom(&set), (3000, 1248), "a size of the player's own keeps its size");
+    let mut empty = run("", (1920, 1080), (1920, 1080), false, true, (0, 0));
+    empty.follow(other());
+    assert_eq!(custom(&empty), (0, 0), "an empty Custom stays empty");
+    let mut c = LsCapabilities::default();
+    empty.capabilities(&mut c);
+    assert!(c.aspects().iter().any(|a| a.0 == "21:9"), "the monitor's shape offered");
+}
+
+/// More sizes than the menu's 64 choices hold (the game's own and Custom with them): the largest LISTED kept, and a
+/// size chosen past them is Custom.
+#[test]
+fn past_the_menus_choices_the_largest_are_listed_and_a_size_past_them_is_custom() {
+    let list: Vec<String> =
+        (0..80).map(|i| format!("{}x{}", 1280 + 32 * i, (1280 + 32 * i) * 9 / 16 / 8 * 8)).collect();
+    let smallest = (1280, 720);
+    let start = Start { ultrawide: true, size: smallest, forced_modes: Some(list.join(",")), ..Start::default() };
+    let o = Output::new(start, Screens { modes: Vec::new(), window: Some((1920, 1080)), main: Some((1920, 1080)) });
+    let mut c = LsCapabilities::default();
+    o.capabilities(&mut c);
+    assert_eq!(c.sizes().len(), LISTED + 1, "the sizes listed and Custom");
+    let last = c.sizes()[LISTED];
+    assert_eq!(
+        (last.custom, u32::from(last.w), u32::from(last.h)),
+        (1, smallest.0, smallest.1),
+        "the size cut is Custom"
+    );
+    assert!(c.sizes()[..LISTED].iter().all(|z| u32::from(z.w) > 1280 + 32 * 17), "the largest kept");
+}
+
 #[test]
 fn a_wide_picture_keeps_a_native_size_past_the_budget() {
     assert_eq!(wide_picture((7680, 2160), 32.0 / 9.0, 5120.0 * 2160.0, false), (7680, 2160));

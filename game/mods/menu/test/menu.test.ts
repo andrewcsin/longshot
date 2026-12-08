@@ -2588,6 +2588,24 @@ export default {
     await reread(game);
     assert.equal(chosen(), "Custom", `Custom chosen: ${JSON.stringify(options())}`);
     assert.ok(drawnKeys(game).includes("custom_output_size"), `its field under the row: ${drawnKeys(game)}`);
+    // (Reset from a just-picked Custom, the value already the default: the field gone, the default shown)
+    game.menu.setRow("output_res", { value: 0 });
+    await reread(game);
+    game.ui.change(input(game, "output_res"), 0);
+    await reread(game);
+    assert.equal(chosen(), "Custom", "Custom picked");
+    game.ui.reset(input(game, "output_res"));
+    await reread(game);
+    assert.equal(chosen(), "2048x1152 (Original)", "Reset: the default");
+    assert.equal(drawnKeys(game).includes("custom_output_size"), false, "Reset: the field gone");
+    // (a size typed in the field and submitted: Custom output size set, as its own row would)
+    game.ui.change(input(game, "output_res"), 0);
+    await reread(game);
+    const from = game.menu.asked.length;
+    game.ui.submit(input(game, "custom_output_size"), "3440x1440");
+    await reread(game);
+    assert.ok(game.menu.asked.slice(from).some((a: string) => a.includes("3440x1440")),
+      `the size typed set: ${JSON.stringify(game.menu.asked.slice(from))}`);
   },
 
   "the restart question is the menu's own: the settings it applies, Later or Restart Now": async (game: Game,

@@ -415,12 +415,12 @@ holds workarounds to try when a helper asks you to. The **FPS counter** is on th
   **Intel shader compiles** (Intel graphics on Windows): One at a time is the safe choice; Side by side builds faster
   on many cores but can crash in Intel's driver. Auto is side by side on the Arc B-series with driver 101.9154 or newer,
   and for the graphics pipelines the build prepares on every Intel GPU with driver 101.9175 or newer.
-- **FPS counter** (Debug, after Cheats) has five levels: **FPS**; **Frame time** (with the 1% low, green at the cap's rate, amber under it,
+- **FPS counter** (Graphics, Global) has five levels: **FPS**; **Frame time** (with the 1% low, green at the cap's rate, amber under it,
   red under two thirds of it); **Graph** (the last 4 seconds, red marks over frames that took twice the cap's time);
   **Breakdown** (where each frame's time went: the game, the renderer, the waits); **Dev** (the renderer's own numbers,
   for bug reports). Its footer shows the version, CPU, GPU and driver, then the resolution the 3D was drawn at and what
-  upscaled and anti-aliased it, as the last frame drew them. **FPS counter details** turns the Dev level's lines on or off
-  and can show the footer at every level. The counter is the system mod *FPS counter*: turning it off in the Mods tab
+  upscaled and anti-aliased it, as the last frame drew them. **Customize FPS Counter** (shown while the counter is on)
+  sets its position and size, turns the Dev level's lines on or off and can show the footer at every level. The counter is the system mod *FPS counter*: turning it off in the Mods tab
   takes the counter and its rows away.
 - **Game speed:** Per frame slows the game whenever it is below 60 fps; Real time keeps normal speed down to 15 fps.
 - **Field of view** changes the gameplay camera's angle: 100% is the game's. Cutscenes, the HUD and movies keep theirs.

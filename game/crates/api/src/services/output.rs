@@ -11,13 +11,16 @@
 
 use std::hash::{Hash as _, Hasher as _};
 
-use host_sys::settings_link::LsCapabilities;
+use host_sys::settings_link::{CAPS_SIZES, LsCapabilities};
 
 /// A size in pixels, `(width, height)`.
 pub type Size = (u32, u32);
 
 /// The game's own reduced size: the Output resolution's choice 0.
 pub const GAME: Size = (2048, 1152);
+/// The most sizes listed after the game's own: with it and Custom, the menu's 64 choices (`CAPS_SIZES` holds them and
+/// Custom). A size past them is the player's own (Custom) when it is the one chosen.
+const LISTED: usize = CAPS_SIZES - 2;
 /// The most pixels an output takes: 7680 x 2160's.
 const MOST_PIXELS: u64 = 7680 * 2160;
 /// The sizes offered where the screen's modes are not known.
@@ -290,6 +293,21 @@ impl Output {
             o.sizes.extend(BEFORE);
             o.sizes[1..].sort_unstable();
         }
+        // (past LISTED: the largest kept, in their order)
+        if o.sizes.len() > 1 + LISTED {
+            let mut by_size: Vec<Size> = o.sizes[1..].to_vec();
+            by_size.sort_unstable_by_key(|&s| std::cmp::Reverse(pixels(s)));
+            let cut = pixels(by_size[LISTED - 1]);
+            let mut ties = LISTED - o.sizes[1..].iter().filter(|&&s| pixels(s) > cut).count();
+            let mut kept = vec![GAME];
+            for &s in &o.sizes[1..] {
+                if pixels(s) > cut || (pixels(s) == cut && ties > 0) {
+                    ties -= usize::from(pixels(s) == cut);
+                    kept.push(s);
+                }
+            }
+            o.sizes = kept;
+        }
         let started = rounded(o.start.size);
         if valid(started) && !o.sizes.contains(&started) {
             o.custom = Some(started);
@@ -381,8 +399,9 @@ impl Output {
         let Some(window) = self.screens.window else { return };
         let mut modes = self.screens.modes.clone();
         add_screen(&mut modes, window, self.max_pixels());
+        // (its shapes offered; Custom stays the player's own)
         for s in with_common(&offered(&modes)) {
-            self.chose(s);
+            self.keep(s);
         }
     }
 

@@ -8,6 +8,7 @@ python -I -B tests/test_gpu_clock.py [--cxx g++]
 """
 import argparse
 import re
+from collections import Counter
 import subprocess
 import tomllib
 import tempfile
@@ -104,6 +105,32 @@ def log_then(where, text, cond, stmt):
     code = squash(LITERAL.sub('""', block[block.index("{"):]))
     if not (code.startswith("{logf(") and code.endswith(";" + squash(stmt) + "}") and code.count(";") == 2):
         raise SystemExit(where + ": " + cond + " no longer a log line and " + stmt + ", alone: " + block)
+
+
+def drop_log_lines(code):
+    """Code without its logf(...) statements (literals already blank)"""
+    out, i = [], 0
+    while m := re.search(r"\blogf\s*\(", code[i:]):
+        out.append(code[i:i + m.start()])
+        j, depth = i + m.end(), 1
+        while depth:
+            depth += (code[j] == "(") - (code[j] == ")")
+            j += 1
+        i = code.index(";", j) + 1
+    return "".join(out) + code[i:]
+
+
+def shape(text):
+    """A unit's shape as its effects read: its statements but log lines and named conditions (`const bool x = ...;`), its
+    assignments, and its words and operators of control, counted (comments out, literals blank)"""
+    code = drop_log_lines(LITERAL.sub('""', text))
+    conds = re.findall(r"\bconst\s+bool\b[^;]*;", code)
+    one = r"(?<![=!<>+\-*/%&|^])=(?!=)"   # (an assignment: not ==, !=, <=, >= nor a compound one)
+    words = re.findall(r"\b(?:if|else|switch|case|default|for|while|do|goto|return|and|or|not|bitand|bitor|xor|and_eq|or_eq|"
+                       r"xor_eq|try|catch|throw|break|continue|close)\b", code)
+    ops = re.findall(r"&&|\|\||\|=|&=|\^=|\+=|-=|\*=|/=|<<=|>>=|\+\+|--|!(?!=)|\?", code)
+    return (code.count(";") - sum(c.count(";") for c in conds), len(re.findall(one, code)) - sum(len(re.findall(one, c)) for c in conds),
+            dict(sorted(Counter(words).items())), dict(sorted(Counter(ops).items())))
 
 
 def in_order(where, text, *needles):
@@ -209,7 +236,7 @@ def check_source():
              "fd >= 0", "::close(fd);", "return -1;", "return fd;")
     if squash(opened).count("close(") != 1:   # (the node's file closed only where it is not the node: the start asks on it)
         raise SystemExit("DrmStart::open: closes the file other than when it is not the node")
-    if "&&" in squash(LITERAL.sub('""', opened)):   # (any one of the four makes it not the node: none of them joined to another)
+    if re.search(r"&&|\band\b", LITERAL.sub('""', opened)):   # (any one of the four makes it not the node: none joined to another)
         raise SystemExit("DrmStart::open: a check of the node joined to another by &&")
     # (each request's answer heeded: a refusal answers false, before the answer that it was made)
     context = body(drm, "bool context(int fd, uint32_t& id) const {")
@@ -225,7 +252,7 @@ def check_source():
     log_then("DrmStart::node", body(drm, "bool node() {"), "if (!props.hasRender)", "return false;")
     # (the level read again after the start's request, from the level's path: the log says what the driver took)
     in_order("DrmStart::held", body(drm, "void held(const gpu_clock::Choice& c, const char* level) const {"),
-             "read_line(path, now, sizeof now);", "logf(")
+             "read_line(path, now, sizeof now);", "logf(", 'level ? level : "not read", now[0] ? now : "not read");')
     need("DrmStart::close", body(drm, "static void close(int fd) {"), ["::close(fd);"])
     need("DrmStart::adapt", body(drm, "void adapt(int fd, uint32_t id, unsigned pstate) const {"),
          ["adapt_start(fd, id, path, pstate);"])
@@ -259,6 +286,21 @@ def check_source():
     # (the descriptor as the ioctl's argument alone: start's, 0 among them, is valid; nothing in set() decides on it)
     if len(re.findall(r"\bfd\b", asks)) != 1:
         raise SystemExit("DrmIo::set: the descriptor used other than as the ioctl's: " + asks)
+    # (and nothing more in the units that talk to the system than the calls checked above, each as reviewed: their shape,
+    # the statements, assignments and words of control they have. A statement, a guard, a close or an assignment added to
+    # one changes it; reformatting, braces, comments, a log line or a condition given a name does not. A reviewed change
+    # of these units updates its numbers here)
+    for marker, want in (
+            ("bool read_line(const char* path, char* out, size_t n) {", (5, 2, {"if": 2, "return": 2}, {"!": 1})),
+            ("struct DrmIo {", (12, 5, {"else": 1, "if": 2, "return": 5}, {})),
+            ("void adapt_start(int fd, uint32_t id, const char* path, unsigned start) {",
+             (13, 0, {"break": 4, "case": 4, "catch": 1, "do": 1, "switch": 1, "try": 1, "while": 1}, {})),
+            ("struct DrmStart {", (30, 10, {"close": 3, "if": 6, "return": 10}, {"!": 2, "||": 3})),
+            ("void gpu_clock_device_created(bool drm) {", (8, 5, {}, {}))):
+        got = shape(body(clock, marker))
+        if got != want:
+            raise SystemExit(f"vk_gpu_clock.cpp: {marker} has another shape than reviewed (statements, assignments, words, "
+                             f"operators): {got}, not {want}")
 
     # (its documentation is the gpu_clock setting's help (system/renderer-settings, RX_VK_GPU_CLOCK's SETTING row in
     # gpu/vk/switches.def), which names the values that hold a clock, and its switch values map to them)

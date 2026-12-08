@@ -1182,6 +1182,29 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn a_driver_s_console_host_is_no_compiler() {
+        use std::io::BufRead;
+        // (started as the builder starts a compiler, with no window: Windows gives it a console host, conhost.exe, as
+        // a child. The holder starts nothing itself, as llvm-mingw's driver before its compiler or after it ended)
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["sys::tests::tree_holder", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+            .env(ROLE, "holder")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        tie(&mut cmd);
+        let mut holder = cmd.spawn().unwrap();
+        let mut lines = std::io::BufReader::new(holder.stdout.take().unwrap()).lines();
+        assert!(lines.any(|l| l.is_ok_and(|l| l.trim_end().ends_with("holding"))), "the holder holds its memory");
+        let read = compiler_resident(holder.id());
+        let now = tree_resident(holder.id());
+        drop(holder.stdin.take());
+        holder.wait().unwrap();
+        assert_eq!(read, None, "the driver and its console host: no compiler, no peak");
+        assert!(now.is_some(), "what the driver holds is still read");
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn a_tree_reading_needs_a_process_list_that_shows_the_process() {
         use std::time::{Duration, Instant};
         // (each holds 10 x its pid; 5 and 7 were made before 1, everything else after its parent)

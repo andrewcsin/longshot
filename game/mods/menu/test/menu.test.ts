@@ -2608,6 +2608,16 @@ export default {
       `the size typed set: ${JSON.stringify(game.menu.asked.slice(from))}`);
   },
 
+  "the power button's word is the menu's language's, and follows a change of it": async (game: Game, assert: Assert) => {
+    await started(game, menuDecls(game));
+    assert.equal(game.ui.find({ focusKey: "@power" }).props.label, "Exit");
+    game.menu.setLang("de");
+    await reread(game);
+    assert.equal(game.ui.find({ focusKey: "@power" }).props.label, "Beenden", "in German");
+    game.menu.setLang("en");
+    await reread(game);
+  },
+
   "the restart question is the menu's own: the settings it applies, Later or Restart Now": async (game: Game,
     assert: Assert) => {
     await started(game, [{ page: "graphics", kind: "choice", key: "gpu_device", label: "GPU", opens: "" }]);

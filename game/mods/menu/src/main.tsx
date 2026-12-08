@@ -82,9 +82,11 @@ const own = styles({
   searched: { padding: { top: "$space.2" } },
 });
 
-/** The banner's power menu: Save, Restart and Quit; its declaration read when picked. Save saves at once; Restart and
- *  Quit ask first, with or without a save (questions.tsx PowerQuestion). */
+/** The banner's power menu: its word Exit, then Save, Restart and Quit; its declaration read when picked. Save saves at
+ *  once; Restart and Quit ask first, with or without a save (questions.tsx PowerQuestion). */
 function PowerMenu({ go }: { go: Go }) {
+  // (drawn again at a new generation: the menu's language changed, its word and its list's with it)
+  useMenu();
   const pick = (i: number) => {
     const key = POWER_KEYS[i];
     if (!key)

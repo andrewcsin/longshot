@@ -385,7 +385,7 @@ bool create_image(const VkImageCreateInfo& ci, VkImage& image, VmaAllocation& al
                 // (a vkAllocateMemory each, ~170 ms on AMD's driver: the first 16 told, then the 32nd, 64th...)
                 static std::atomic<int> own{0};
                 if (const int k = ++own; k <= 16 || !(k & (k - 1)))
-                    logf("vk: a %ux%u image (format %d, %llu MB) not in the images' pool's 8 MB blocks: "
+                    logf("vk: a %ux%u image (format %d, %llu MB) not taken by the images' pool (8 MB blocks): "
                          "a memory object of its own in %.1f ms (%d so far)", ci.extent.width, ci.extent.height, (int)ci.format,
                          (unsigned long long)(allocation_size(allocation) >> 20),
                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), k);

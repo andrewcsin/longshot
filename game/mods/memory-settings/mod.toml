@@ -291,7 +291,7 @@ max = 1000001
 step = 1
 default = 0
 label = "Texture prepare ahead"
-help = "The time, in microseconds, a light frame may spend preparing textures ahead of their first draw (with RX_VK_TEX_AHEAD=1). 0 Auto: 12000; else the value minus one. Applies after a restart."
+help = "The time, in microseconds, a light frame may spend preparing textures ahead of their first draw (unless RX_VK_TEX_AHEAD=0). 0 Auto: 12000; else the value minus one. Applies after a restart."
 store = "options"
 restart = true
 presetExempt = true

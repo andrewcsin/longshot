@@ -1,0 +1,167 @@
+
+name: Build Longshot 4.1 Windows x64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      LONGSHOT_VERSION: v4.1.0
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: '1'
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify exact upstream 4.1 source
+        run: |
+          BASE=73526462ec8e38f7a9a5abdb7300331e9cf8d5dc
+          git merge-base --is-ancestor "$BASE" HEAD
+          git diff --name-status "$BASE" HEAD
+          git diff --exit-code "$BASE" HEAD -- . ':!.github/workflows/build-windows.yml'
+          git log -1 --oneline
+
+      - name: Prepare runner and report available resources
+        run: |
+          df -h
+          free -h
+          nproc
+          # These SDKs are not used by Longshot's Linux cross-build.
+          # This is an ephemeral GitHub-hosted runner, not your PC.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3 cmake ninja-build \
+            pkg-config curl unzip xz-utils zstd libssl-dev libclang-dev
+          df -h
+
+      - name: Install pinned Rust
+        run: bash scripts/ci_rust.sh
+
+      - name: Download pinned Linux LLVM-MinGW
+        run: |
+          MINGW=$(python3 -I scripts/longshot_builder.py \
+            llvm-mingw "$RUNNER_TEMP/llvm" --host linux)
+          test -x "$MINGW/bin/x86_64-w64-mingw32-clang"
+          echo "LONGSHOT_MINGW=$MINGW" >> "$GITHUB_ENV"
+
+      - name: Generate shaders
+        run: |
+          bash scripts/ci_shaders.sh
+          df -h
+
+      - name: Compile Linux packager
+        run: |
+          python3 -I scripts/longshot_builder.py packager \
+            --work "$RUNNER_TEMP/builder-work" --jobs 2
+          test -x build-linux/longshot-packager
+          df -h
+
+      - name: Download and verify Windows tools
+        run: |
+          build-linux/longshot-packager tools check
+          build-linux/longshot-packager tools install \
+            "$RUNNER_TEMP/windows-bundle" --system windows-x64 \
+            --cache "$RUNNER_TEMP/tools-cache"
+          for tool in llvm-mingw headers ffmpeg sdl; do
+            test -d "$RUNNER_TEMP/windows-bundle/tools/$tool"
+          done
+          df -h
+
+      - name: Compile Windows builder
+        run: |
+          python3 -I scripts/longshot_builder.py build \
+            --target windows --profile dist \
+            --work "$RUNNER_TEMP/builder-work" --jobs 2
+          test -s build-windows/longshot-builder.exe
+          df -h
+          # Both programs have been copied out of this intermediate folder.
+          rm -rf "$RUNNER_TEMP/builder-work"
+          df -h
+
+      - name: Compile third-party objects from source
+        env:
+          RX_TARGET: windows
+          LONGSHOT_OWN_TOOLS: '1'
+          LONGSHOT_THIRD_PARTY_OBJECTS: '0'
+        run: |
+          export LONGSHOT_HEADERS="$RUNNER_TEMP/windows-bundle/tools/headers"
+          export LONGSHOT_FFMPEG="$RUNNER_TEMP/windows-bundle/tools/ffmpeg"
+          export LONGSHOT_SDL_DIR="$RUNNER_TEMP/windows-bundle/tools/sdl"
+          build-linux/longshot-packager compile \
+            --root "$PWD" --work "$RUNNER_TEMP/compile-work" \
+            --third-party-objects "$RUNNER_TEMP/objects" --jobs 2
+          df -h
+
+      - name: Compile game Rust library
+        run: |
+          python3 -I scripts/longshot_builder.py game-rust \
+            --target windows --out "$RUNNER_TEMP/game-rust" \
+            --work "$RUNNER_TEMP/game-rust-work" --jobs 2
+          test -s "$RUNNER_TEMP/game-rust/liblongshot_rs.a"
+          rm -rf "$RUNNER_TEMP/game-rust-work"
+          df -h
+
+      - name: Create standalone source and tool package
+        run: |
+          build-linux/longshot-packager release sources \
+            --root "$PWD" --version "$LONGSHOT_VERSION" \
+            --out "$RUNNER_TEMP/sources.pack" \
+            --third-party-objects "$RUNNER_TEMP/objects" \
+            --add "longshot-rs/prebuilt/windows-x64/liblongshot_rs.a=$RUNNER_TEMP/game-rust/liblongshot_rs.a" \
+            --tools "$RUNNER_TEMP/windows-bundle/tools"
+          test -s "$RUNNER_TEMP/sources.pack"
+          df -h
+
+      - name: Assemble standalone Windows builder
+        run: |
+          mkdir -p dist
+          build-linux/longshot-packager release attach \
+            build-windows/longshot-builder.exe "$RUNNER_TEMP/sources.pack" \
+            --out dist/longshot-builder-windows-x64.exe
+
+      - name: Verify executable and embedded package
+        run: |
+          python3 -I scripts/longshot_builder.py check \
+            dist/longshot-builder-windows-x64.exe --target windows
+          build-linux/longshot-packager release unpack \
+            "$RUNNER_TEMP/sources.pack" "$RUNNER_TEMP/verify-pack"
+          for tool in llvm-mingw headers ffmpeg sdl; do
+            test -d "$RUNNER_TEMP/verify-pack/tools/$tool"
+          done
+          test -s "$RUNNER_TEMP/verify-pack/longshot-rs/prebuilt/windows-x64/liblongshot_rs.a"
+          rm -rf "$RUNNER_TEMP/verify-pack"
+          git rev-parse HEAD > dist/BUILD-COMMIT.txt
+          printf '%s\n' 73526462ec8e38f7a9a5abdb7300331e9cf8d5dc > dist/UPSTREAM-COMMIT.txt
+          cd dist
+          sha256sum longshot-builder-windows-x64.exe > SHA256SUMS
+          ls -lh
+          cat SHA256SUMS
+
+      - name: Upload Windows builder
+        uses: actions/upload-artifact@v4
+        with:
+          name: Longshot-4.1-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Final runner diagnostics
+        if: ${{ always() }}
+        run: |
+          df -h
+          free -h
+          du -sh build target build-linux build-windows "$RUNNER_TEMP" 2>/dev/null || true
